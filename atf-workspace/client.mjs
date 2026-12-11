@@ -44,6 +44,21 @@ export async function openFile(atf, root, file, opts) {
   pending.push(go);
 }
 
+/**
+ * A folder of a project in an IDE tab ("opens": ["folder"]): a task directory, a repository.
+ * `dir` is relative to the project's folder (`root` is its .atf). A task directory with one
+ * repository opens that repository (its git, its build), with several the directory.
+ */
+export async function openFolder(atf, root, dir, opts = {}) {
+  await atf.switchTo(NAME);
+  const base = root.replace(/\/+$/, '').replace(/\/[^/]+$/, '');
+  let abs = dir ? `${base}/${dir}` : base;
+  if (opts?.repos?.length === 1) abs += `/${opts.repos[0]}`;
+  const go = () => api.openDir(abs);
+  if (api) return go();
+  pending.push(go);
+}
+
 /** atf-web's search (⌘K): classes and members of the IDEs that run. */
 export async function search(atf, q) {
   if (!q || q.length < 2) return [];

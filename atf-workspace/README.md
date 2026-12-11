@@ -46,6 +46,11 @@ how many idle minutes an IDE stops (default 30), how many IDEs run at most (defa
 - **Open in IDE** on a file or a diff in the cockpit's details (a task's *Changes*) opens
   the file in the IDE of the **git repository** that holds it. For a task directory, that is
   the task's own worktree.
+- **Open in IDE** on a **task directory** (its task page, the plan's *Task directories*) and
+  on a repository in the project folder (*Repositories*): atf-web offers it because the
+  workspace declares `"opens": ["folder"]`. A task directory with one repository opens that
+  repository; with several, the directory. Files offers the same; `▾` next to the button
+  picks the other, and the last pick is remembered.
 - **⌘K** (atf-web's search) also finds classes and members in the IDEs that run (☕ rows).
 - **The plan in view**: an IDE on a plan's project or task directory makes that plan the
   current one. The frame's `g` (go to coordinator) and asking it go to that plan.
@@ -98,6 +103,7 @@ client.mjs ── atf.fetch ──────► /api/ws/java-ide/<route>  (ser
 3. **The IDE runs under a sub-path.** Its page uses relative URLs only (`vs/`, `css/`, `js/`,
    `api/…`, the WebSocket `ws`), so `/app/java-ide/i/<id>/` works like `/`.
 4. **The bridge.** The iframe has atf-web's origin, so the two pages can call each other:
+   - `client.mjs` exports `openFile` and `openFolder` (`"opens": ["file", "folder"]`);
    - the workspace page sets `window.__javaIdeHost` (`ready`, `ask`, `shell`, and for git `openFolder`, `atfContext`, `atfWorktree`);
    - the IDE finds it as `window.parent.__javaIdeHost`, adds the embedded actions, and
      hands back `window.ideBridge` (`open(rel, {line})`, `active()`, `project`).
@@ -140,7 +146,7 @@ The options considered, and where each one needs atf-web to change.
 | What a task changed, marked in the IDE (gutter/tree) | later | no: `atf.changes(key)` / `atf.diff(key, task, file)` in the page, handed to the IDE through the bridge |
 | Diagnostics (jdtls errors) as a badge, or a "Needs you" item | later | badge: no (`atf.badge`). Needs you items from a workspace are not in the API yet (`atf.needs`, in ATF's design) |
 | Agents' edits shown live in open editors | works already | no: the IDE watches its folder and reloads files that change on disk (unsaved edits are kept and flagged) |
-| Open the IDE from a task's page (a button "Open task directory in IDE") | later | **yes**: detail kinds or actions of a workspace (`atf.detailKind`, still to come in ATF). Until then: ⌘K "IDE: open the project of the plan in view" |
+| Open the IDE from a task's page or a task directory | **done** | **yes, small and generic**: `"opens": ["folder"]` and `openFolder` (any workspace can declare it; Files does). Tasks name no workspace: atf-web shows "Open in …" for whatever is installed. |
 | Keyboard: frame keys while the IDE has focus | limitation | keys pressed inside the iframe stay in the IDE (⌘K, `g` work once the focus is outside it). A key bridge (IDE → `atf.onKey`) would need ATF to expose the frame's key handling to iframes. |
 | The IDE's theme follows atf-web's | later | no: read atf-web's theme variables and pick the IDE's dark/light theme |
 

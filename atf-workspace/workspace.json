@@ -4,7 +4,10 @@
   "version": "0.1",
   "api": 1,
   "search": true,
-  "opens": ["file"],
+  "opens": [
+    "file",
+    "folder"
+  ],
   "settings": [
     {
       "key": "lsp",

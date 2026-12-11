@@ -136,7 +136,9 @@ async function boot() {
     el.className = 'sb-item ' + (st.state || '');
     const label = { ready: 'Java: ready', starting: 'Java: starting', error: 'Java: error', unavailable: 'Java: no LSP', stopped: 'Java: stopped' }[st.state] || 'Java';
     el.querySelector('.txt').textContent = label + (st.state === 'starting' && st.message ? ` – ${st.message}` : '');
-    el.title = `Eclipse JDT Language Server\n${st.state}: ${st.message || ''}\n${st.launcher ? 'launcher: ' + st.launcher : ''}`;
+    el.title = `Eclipse JDT Language Server\n${st.state}: ${st.message || ''}\n${st.launcher ? 'launcher: ' + st.launcher : ''}`
+      + (st.lombok ? `\nLombok ${st.lombok}` : st.lombokMissing ? '\nThe project uses Lombok, but no Lombok jar was found: build it once (mvn / gradle) or set LOMBOK_JAR' : '');
+    el.classList.toggle('warn-lombok', !!st.lombokMissing);
   }
   $('#sb-lsp').onclick = (e) => {
     const r = e.currentTarget.getBoundingClientRect();

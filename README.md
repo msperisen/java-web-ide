@@ -72,6 +72,7 @@ npm test                           # unit tests for the Java/Groovy index
   reports it as `{type: 'listening', port}`.
 * `--fixed-root` (or `IDE_FIXED_ROOT=1`) – stays on its folder (no *Open Folder…*).
 * Env vars: `PORT`, `HOST`, `IDE_ROOT`, `JDTLS_HOME` (unpacked jdtls), `JDTLS_CMD` (custom launcher),
+  `LOMBOK_JAR` (the Lombok jar for jdtls; `off`: none; default: the newest in `~/.m2` or Gradle's cache),
   `IDE_TOKEN` (every request, the page and the WebSocket included, must carry the header
   `X-IDE-Token` with this value: for a parent that proxies to the IDE).
 * The page uses relative URLs only, so the IDE also works under a sub-path behind a proxy.
@@ -270,6 +271,12 @@ Indexing the demo takes ~20 ms; expect well under a second for a few thousand fi
 
 * finds jdtls via `JDTLS_CMD`, `JDTLS_HOME` (launches the Equinox launcher jar directly) or
   `jdtls` on `PATH` (Homebrew wrapper);
+* **Lombok**: jdtls sees what Lombok generates (getters, setters, builders, `log`, …) only with
+  Lombok's jar as a Java agent, as VS Code's Java extension does it. The bridge adds
+  `-javaagent:<lombok.jar>` (with `JDTLS_HOME`), or `--jvm-arg=-javaagent:…` (the `jdtls`
+  script), using `LOMBOK_JAR` or the newest Lombok release in the local Maven repository or
+  Gradle's cache. With `JDTLS_CMD`, add it to your own command. The status bar's tooltip shows
+  the Lombok version in use;
 * the jdtls workspace data lives in `~/.cache/java-web-ide/jdtls/<project>-<hash>`, and
   `java.import.generatesMetadataFilesAtProjectRoot=false` keeps `.project`/`.classpath`/
   `.settings` **out of your repositories**;
@@ -372,6 +379,10 @@ is no authentication — put it behind something that adds it before exposing it
 * **A Gradle project shows an import error in Problems** – jdtls runs Gradle with the JDK it was
   started with; a `java.toolchain` pinning a JDK version that isn't installed fails. Install that
   JDK or remove the toolchain block.
+* **Lombok code shows errors (`cannot find symbol getName()`, `builder()`, `log`)** – jdtls runs
+  without Lombok: no Lombok jar was found (the status-bar tooltip says so). Build the project
+  once (`mvn -q dependency:resolve` / `gradle build`) so Lombok lands in `~/.m2` or Gradle's
+  cache, or set `LOMBOK_JAR`, then *Restart* the language server from the status-bar menu.
 * **"jdtls not found"** – install it (`brew install jdtls`) or set `JDTLS_HOME`. Start with
   `--no-lsp` to silence it.
 * **Launching from a sandboxed tool on macOS hangs before printing anything** – the process may

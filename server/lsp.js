@@ -46,6 +46,38 @@ export function findJdtls() {
   return null;
 }
 
+/**
+ * Lombok for jdtls: jdtls knows what Lombok generates (getters, builders, `log`, …) only with
+ * Lombok's jar as a Java agent, as VS Code's Java extension starts it. LOMBOK_JAR picks the jar
+ * (`off`: none); otherwise the newest one in the local Maven repository or Gradle's cache (where
+ * any build of a Lombok project puts it).
+ */
+const vparts = (v) => v.split(/[.-]/).map((x) => (/^\d+$/.test(x) ? Number(x) : -1));
+const vcmp = (a, b) => { const x = vparts(a), y = vparts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; } return 0; };
+export function findLombok() {
+  const env = process.env.LOMBOK_JAR;
+  if (env === 'off' || env === '0') return null;
+  if (env) return fs.existsSync(env) ? { jar: env, version: path.basename(env).replace(/^lombok-?|\.jar$/g, '') || '?', via: 'LOMBOK_JAR' } : null;
+  const found = [];
+  const m2 = path.join(process.env.MAVEN_REPO || path.join(os.homedir(), '.m2', 'repository'), 'org', 'projectlombok', 'lombok');
+  const gradle = path.join(process.env.GRADLE_USER_HOME || path.join(os.homedir(), '.gradle'), 'caches', 'modules-2', 'files-2.1', 'org.projectlombok', 'lombok');
+  const ls = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+  for (const v of ls(m2)) { const jar = path.join(m2, v, `lombok-${v}.jar`); if (fs.existsSync(jar)) found.push({ jar, version: v, via: 'maven' }); }
+  for (const v of ls(gradle)) for (const h of ls(path.join(gradle, v))) { const jar = path.join(gradle, v, h, `lombok-${v}.jar`); if (fs.existsSync(jar)) found.push({ jar, version: v, via: 'gradle' }); }
+  // no snapshots or edge builds when a release is there
+  const releases = found.filter((f) => /^\d+(\.\d+)*$/.test(f.version));
+  const pick = (releases.length ? releases : found).sort((a, b) => vcmp(b.version, a.version))[0];
+  return pick || null;
+}
+/** Whether the folder's build mentions Lombok (its own build files and one level below). */
+function usesLombok(root) {
+  const files = ['pom.xml', 'build.gradle', 'build.gradle.kts'];
+  const dirs = [root];
+  try { for (const d of fs.readdirSync(root, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules') dirs.push(path.join(root, d.name)); } catch { /* none */ }
+  for (const d of dirs) for (const f of files) { try { if (fs.readFileSync(path.join(d, f), 'utf8').includes('lombok')) return true; } catch { /* none */ } }
+  return false;
+}
+
 const CLIENT_CAPABILITIES = {
   workspace: {
     applyEdit: true,
@@ -142,13 +174,14 @@ export class JdtlsBridge extends EventEmitter {
     this.diagnostics = new Map(); // uri -> diagnostics[]
     this.progress = new Map();
     this.launcher = findJdtls();
+    this.lombok = this.launcher ? findLombok() : null;
     if (!this.launcher) { this.state = 'unavailable'; this.message = 'jdtls not found (install with: brew install jdtls, or set JDTLS_HOME)'; }
   }
 
   get available() { return !!this.launcher; }
 
   status() {
-    return { state: this.state, message: this.message, launcher: this.launcher ? this.launcher.via : null, progress: [...this.progress.values()] };
+    return { state: this.state, message: this.message, launcher: this.launcher ? this.launcher.via : null, lombok: this.lombok ? this.lombok.version : null, lombokMissing: !!this.lombokMissing, progress: [...this.progress.values()] };
   }
 
   setStatus(state, message = '') {
@@ -167,7 +200,16 @@ export class JdtlsBridge extends EventEmitter {
   async start() {
     if (!this.launcher || this.proc) return;
     const dataDir = this.workspaceDataDir();
-    const args = [...this.launcher.args, '-data', dataDir];
+    let args = [...this.launcher.args, '-data', dataDir];
+    // Lombok as a Java agent: before -jar (a java command line), or through the jdtls script
+    if (this.lombok) {
+      const agent = `-javaagent:${this.lombok.jar}`;
+      if (this.launcher.via === 'JDTLS_HOME') { const i = args.indexOf('-jar'); args.splice(i, 0, agent); }
+      else if (this.launcher.via === 'PATH') args = [`--jvm-arg=${agent}`, ...args];
+      else this.lombok = null; // JDTLS_CMD: its own command line
+    }
+    this.lombokMissing = !this.lombok && usesLombok(this.root);
+    if (this.lombokMissing) this.log.warn?.('[jdtls] the project uses Lombok, but no Lombok jar was found: build it once (mvn / gradle), or set LOMBOK_JAR');
     this.log.info?.(`[jdtls] starting: ${this.launcher.cmd} ${args.join(' ')}`);
     this.setStatus('starting', 'Launching Java language server…');
     const logFile = fs.createWriteStream(path.join(dataDir, 'bridge.log'), { flags: 'a' });

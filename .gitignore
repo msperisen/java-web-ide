@@ -1,0 +1,11 @@
+node_modules
+node_modules.nosync
+# build output / IDE metadata created when jdtls or Gradle import the samples
+samples/**/target/
+samples/**/build/
+samples/**/bin/
+samples/**/.gradle/
+samples/**/.project
+samples/**/.classpath
+samples/**/.settings/
+.DS_Store

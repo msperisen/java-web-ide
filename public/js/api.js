@@ -1,0 +1,75 @@
+// HTTP + WebSocket access to the IDE server.
+
+export class Emitter {
+  constructor() { this.handlers = new Map(); }
+  on(ev, fn) { if (!this.handlers.has(ev)) this.handlers.set(ev, new Set()); this.handlers.get(ev).add(fn); return () => this.handlers.get(ev).delete(fn); }
+  emit(ev, ...args) { for (const fn of this.handlers.get(ev) || []) { try { fn(...args); } catch (e) { console.error(e); } } }
+}
+
+async function call(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'X-IDE': '1', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+export const api = {
+  get: (url) => call('GET', url),
+  post: (url, body) => call('POST', url, body ?? {}),
+  put: (url, body) => call('PUT', url, body),
+
+  project: () => call('GET', '/api/project'),
+  openProject: (root) => call('POST', '/api/project', { root }),
+  browse: (dir) => call('GET', '/api/browse?dir=' + encodeURIComponent(dir || '')),
+  tree: (path) => call('GET', '/api/tree?path=' + encodeURIComponent(path || '')),
+  files: () => call('GET', '/api/files'),
+  read: (path) => call('GET', '/api/file?path=' + encodeURIComponent(path)),
+  write: (path, text) => call('PUT', '/api/file', { path, text }),
+  create: (path, dir) => call('POST', '/api/file/create', { path, dir }),
+  rename: (from, to) => call('POST', '/api/file/rename', { from, to }),
+  remove: (path) => call('POST', '/api/file/delete', { path }),
+  search: (opts) => call('POST', '/api/search', opts),
+  index: (what, body) => call('POST', '/api/index/' + what, body),
+  workspaceSymbols: (q, limit) => call('GET', `/api/index/workspace-symbols?q=${encodeURIComponent(q)}&limit=${limit || 200}`),
+  endpoints: () => call('GET', '/api/index/endpoints'),
+};
+
+// Single multiplexed socket: {type:'lsp'|'lspStatus'|'fs'|'index'|...}
+export class Socket extends Emitter {
+  constructor() {
+    super();
+    this.ws = null;
+    this.queue = [];
+    this.connected = false;
+    this.connect();
+  }
+  connect() {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.connected = true;
+      for (const m of this.queue.splice(0)) ws.send(m);
+      this.emit('open');
+    };
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      this.emit(msg.type, msg);
+    };
+    ws.onclose = () => {
+      const was = this.connected;
+      this.connected = false;
+      if (was) this.emit('close');
+      setTimeout(() => this.connect(), 1500);
+    };
+  }
+  send(obj) {
+    const s = JSON.stringify(obj);
+    if (this.connected) this.ws.send(s); else this.queue.push(s);
+  }
+}

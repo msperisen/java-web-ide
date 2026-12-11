@@ -1,0 +1,321 @@
+# Java Web IDE
+
+A browser-based code editor/viewer for **Java and Groovy Spring Boot microservices**, modelled on
+IntelliJ IDEA: project view, tabs, syntax and semantic highlighting, code completion, go to
+declaration / implementation, find usages, call and type hierarchy, find in files, Search
+Everywhere, quick fixes, rename, and a Spring endpoints view.
+
+Point it at a directory that holds one or more Maven/Gradle services and open it in a browser.
+
+```bash
+cd java-web-ide
+npm install
+node server/index.js /path/to/your/services     # then open http://127.0.0.1:8090
+```
+
+Everything is open source: [Monaco Editor](https://github.com/microsoft/monaco-editor) (MIT) for
+the editor, [Eclipse JDT Language Server](https://github.com/eclipse-jdtls/eclipse.jdt.ls) (EPL)
+for Java intelligence, [Express](https://expressjs.com) and [ws](https://github.com/websockets/ws)
+on the server, and [ripgrep](https://github.com/BurntSushi/ripgrep) (if installed) for search.
+
+---
+
+## Contents
+
+1. [Requirements & setup](#requirements--setup)
+2. [Running it](#running-it)
+3. [Features](#features)
+4. [Keyboard shortcuts](#keyboard-shortcuts)
+5. [How it works](#how-it-works)
+6. [The built-in index (Groovy + fallback)](#the-built-in-index-groovy--fallback)
+7. [The jdtls bridge](#the-jdtls-bridge)
+8. [HTTP / WebSocket API](#http--websocket-api)
+9. [Project layout](#project-layout)
+10. [Security](#security)
+11. [Limitations & ideas for v2](#limitations--ideas-for-v2)
+12. [Troubleshooting](#troubleshooting)
+
+---
+
+## Requirements & setup
+
+| Component | Needed for | Install |
+|---|---|---|
+| Node.js ≥ 20 | the server | `brew install node` |
+| npm packages | UI + server | `npm install` (express, ws, monaco-editor) |
+| **jdtls** (optional, recommended) | full Java intelligence: type-aware completion, diagnostics, quick fixes, rename, formatting, library sources | `brew install jdtls`, or download a [milestone build](https://download.eclipse.org/jdtls/milestones/) and set `JDTLS_HOME` |
+| Java 21+ | to run jdtls | comes with the Homebrew formula |
+| ripgrep (optional) | fast Find in Files | `brew install ripgrep` (otherwise a JS search is used) |
+
+Without jdtls everything still works through the built-in index; you just lose
+diagnostics, quick fixes, rename, formatting and library navigation.
+
+> **iCloud Drive note:** this folder lives in iCloud Drive, so `node_modules` is a symlink to
+> `node_modules.nosync` (iCloud does not sync `*.nosync`). If you clone the project elsewhere, a
+> normal `npm install` is fine.
+
+## Running it
+
+```bash
+node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]
+
+npm start -- /path/to/services     # same thing via npm
+npm run demo                       # opens the bundled samples/demo-services
+npm test                           # unit tests for the Java/Groovy index
+```
+
+* `directory` – the workspace root (default: current directory). It may contain many services;
+  every `pom.xml` / `build.gradle` below it is imported by jdtls.
+* `--no-lsp` – don't start jdtls (index only, instant start-up).
+* Env vars: `PORT`, `HOST`, `IDE_ROOT`, `JDTLS_HOME` (unpacked jdtls), `JDTLS_CMD` (custom launcher).
+* You can switch folders at runtime: click the project name (top left) → **Open Folder…**.
+
+On first open of a project jdtls imports the Maven/Gradle builds (downloads dependencies into
+`~/.m2` / `~/.gradle`). That can take a minute; the status bar shows *Java: starting – …* and the
+built-in index answers in the meantime. When it switches to **Java: ready**, jdtls takes over
+for `.java` files.
+
+## Features
+
+**Project view** – lazily loaded tree; Maven/Gradle modules (`m` / `g` badges), source roots
+(blue), test roots (green), resource roots, excluded build output (orange: `target`, `build`, …);
+IntelliJ-style compacted packages (`com.example.orders`); auto-reveals the active file (toggle);
+keyboard navigation; context menu with **New Java/Groovy Class** (package is derived from the
+source root), New File/Directory, Rename, Delete, Find in Directory, Copy Path. Live updates via
+a file watcher.
+
+**Editor & tabs** – Monaco with an IntelliJ "Dark" / "Light" palette, multiple tabs (drag to
+reorder, middle-click to close, close others/all, dirty markers), per-tab view state, breadcrumbs
+(path › class › method at caret), navigation history (back/forward), recent files, session
+restore of open tabs, external-change reload, read-only tabs for library sources (`jdt://`).
+
+**Highlighting** – Monarch grammars (Java built-in, Groovy custom with GStrings, `${…}`
+interpolation, triple-quoted and dollar-slashy strings, Gradle files, Jenkinsfile); semantic
+tokens on top: fields purple, method declarations blue, statics italic, enum constants,
+annotations, parameters — from jdtls or from the built-in index.
+
+**Code intelligence**
+
+| Feature | Java (jdtls ready) | Java (no jdtls) / Groovy |
+|---|---|---|
+| Completion | ✔ type-aware, auto-import, guessed args | ✔ members via receiver type inference, locals, project types with auto-import, keywords, live templates (`psvm`, `sout`, `fori`, `iter`, `getmap`, `test` …), Spring annotations with auto-import |
+| Go to declaration (⌘B / ⌘-click) | ✔ incl. JDK/Spring sources | ✔ project symbols |
+| ⌘B on a declaration → usages | ✔ | ✔ |
+| Go to implementation(s) | ✔ | ✔ (subtypes, overriding methods) |
+| Find usages (panel, grouped by file, read/write/call) | ✔ | ✔ (+ "possible" name-based matches) |
+| Call hierarchy (callers / callees, lazily expandable) | ✔ | ✔ |
+| Type hierarchy | ✔ | ✔ |
+| Hover (signature + Javadoc) | ✔ | ✔ |
+| File structure / outline / breadcrumbs | ✔ | ✔ |
+| Diagnostics + Problems view | ✔ | – |
+| Quick fixes / context actions (⌥⏎) | ✔ | – |
+| Rename (⇧F6, across files) | ✔ | – |
+| Reformat (⌥⌘L), optimize imports, parameter info, inlay hints | ✔ | – |
+
+**Search** – *Search Everywhere* (double ⇧) across classes (project + libraries via jdtls),
+files (fuzzy, camel-hump, `File.java:42` jumps to a line), symbols and actions; *Find in Files*
+(⇧⌘F) with case/word/regex toggles, file masks, live results and preview, and "Open in Find
+Window" for a persistent result list.
+
+**Spring Endpoints view** – lists every `@GetMapping`/`@PostMapping`/… handler (class-level
+`@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
+grouped by service; click to jump to the handler.
+
+## Keyboard shortcuts
+
+Mac keymap (use Ctrl instead of ⌘ on Windows/Linux). Browser-reserved keys like ⌘W/⌘T/⌘N cannot
+be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows the full list.
+
+| Action | Key | | Action | Key |
+|---|---|---|---|---|
+| Search Everywhere | ⇧ ⇧ | | Go to Declaration | ⌘B / ⌘-click |
+| Go to Class | ⌘O | | Go to Implementation | ⌥⌘B |
+| Go to File | ⇧⌘O | | Find Usages | ⌥F7 |
+| Go to Symbol | ⌥⌘O | | Show Usages popup | ⌥⌘F7 |
+| Find Action | ⇧⌘A | | Call Hierarchy | ⌃⌥H |
+| Recent Files | ⌘E | | Type Hierarchy | ⌃H |
+| Find in Files | ⇧⌘F | | File Structure | ⌘F12 |
+| Save / Save All | ⌘S / ⌥⌘S | | Quick Definition | ⌥Space |
+| Close Tab | ⌥W | | Rename | ⇧F6 |
+| Next / Prev Tab | ⌥⇧→ / ⌥⇧← | | Context Actions / Quick Fix | ⌥⏎ |
+| Back / Forward | ⌘[ / ⌘] | | Reformat Code | ⌥⌘L |
+| Project / Structure view | ⌘1 / ⌘7 | | Optimize Imports | ⌃⌥O |
+| Endpoints view | ⌘8 | | Parameter Info | ⌘P |
+| Find / Problems window | ⌘3 / ⌘6 | | Duplicate / Delete line | ⌘D / ⌘⌫ |
+| Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
+| Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
+
+## How it works
+
+```
+ Browser (no build step; ES modules + Monaco AMD build)                     Node server (server/)
+┌──────────────────────────────────────────────────────────┐   HTTP /api/*  ┌───────────────────────────────┐
+│ main.js      bootstrap, actions & keymap, status bar     │ ─────────────▶ │ index.js     Express + ws     │
+│ editors.js   Monaco instance, models, tabs, history      │                │ workspace.js safe fs access,  │
+│ tree.js      project view                                │                │              tree, watcher ───┼──▶ fs.watch (recursive)
+│ panels.js    Find/Usages/Hierarchy/Problems/Structure/   │                │ search.js    ripgrep / JS     │
+│              Endpoints tool windows                       │                │ indexer/     Java+Groovy      │
+│ dialogs.js   Search Everywhere, Find in Files, …         │                │              tokenizer,parser,│
+│ intel.js     code-intelligence facade + Monaco providers │                │              ProjectIndex     │
+│   ├─ jdtls available & ready for this file? ──▶ LSP      │   WebSocket    │ lsp.js       JdtlsBridge ─────┼──▶ jdtls (stdio, LSP)
+│   └─ otherwise ──────────────────────────────▶ /api/index│ ◀────────────▶ │              (one process,    │
+│ lsp-client.js JSON-RPC over the socket, doc sync,        │   /ws          │               shared by tabs) │
+│               LSP⇄Monaco conversions                      │                └───────────────────────────────┘
+│ languages.js Groovy grammar, themes                      │
+└──────────────────────────────────────────────────────────┘
+```
+
+1. **The server** is pointed at a directory. It serves the UI, Monaco (`/vs/*` straight from
+   `node_modules/monaco-editor/min`), a small file API, project search, the built-in index and a
+   WebSocket.
+2. **The UI** has a single Monaco editor; each open file is a Monaco *model* keyed by its
+   `file://` URI, and switching tabs swaps the model and restores the view state.
+3. **`intel.js`** is the one place that decides who answers a question: for a `.java` model it
+   uses jdtls once jdtls reports *ready* (requests sent while jdtls is still importing would just
+   queue), otherwise the built-in index. The same functions feed the Monaco providers
+   (completion, hover, definition, references, symbols, highlights, semantic tokens, rename,
+   formatting, code actions, inlay hints, signature help) **and** the IDE's own tool windows.
+4. **Unsaved edits** are visible to both engines: Java models are synced to jdtls with
+   incremental `didChange`; index requests carry the current buffer text, which the server
+   parses as an overlay (reverted when a dirty tab is closed).
+5. **File changes on disk** (git checkout, build, other editors) are picked up by a recursive
+   `fs.watch`; the server reindexes, notifies jdtls (`workspace/didChangeWatchedFiles`) and
+   pushes `fs` events so the tree refreshes and unmodified open tabs reload.
+
+## The built-in index (Groovy + fallback)
+
+`server/indexer/` is a dependency-free, "semantic-lite" engine (~1,800 lines) that makes Groovy
+navigable (jdtls does not understand Groovy) and keeps Java usable before/without jdtls:
+
+* **`tokenizer.js`** – a forgiving lexer for Java/Groovy: comments, Javadoc capture, char/strings,
+  text blocks, GStrings with nested `${…}`, dollar-slashy strings, Groovy ranges and operators.
+* **`parser.js`** – a structural parser over the tokens. It does not build a full AST; it
+  extracts package/imports, (nested) classes, interfaces, enums, records, traits, annotation
+  types, `extends`/`implements`, methods/constructors with parameters and body ranges, fields
+  (Groovy newline-terminated properties included), enum constants, record components,
+  annotations with their arguments, and local variable declarations with lexical scopes.
+* **`index.js` – `ProjectIndex`** keeps those per file plus global maps (FQN → type, simple
+  name → types, name → symbols, identifier → files). Resolution of an identifier works like a
+  small compiler front-end:
+  * **type names** – nested types of the enclosing chain (incl. inherited), same file, single
+    imports (Groovy `as` aliases too), same package, wildcard imports, fully qualified names;
+  * **receiver typing** for `a.b().c` chains – locals/params (nearest visible declaration),
+    fields, `this`/`super`, static type references, method return types, `new X()`, and
+    `var`/`def` initialisers;
+  * **member lookup** through the project's `extends`/`implements` graph, JavaBean/Groovy
+    property ↔ getter/setter mapping, record accessors, overloads by argument count;
+  * a **name-based fallback** when the receiver type is unknown (e.g. a library type); such hits
+    are flagged and shown as *possible* usages rather than mixed into resolved ones.
+* **Find usages** scans only files that contain the identifier, resolves every candidate token
+  and compares it to the target, including the *method family* (overridden and overriding
+  methods), constructor calls for types, and accessor calls for fields.
+* **Call hierarchy** = usages grouped by enclosing member (callers) or resolved calls inside a
+  method body (callees). **Completion** = receiver members (respecting `private` and
+  static-only access), locals in scope, enclosing members, project types with an
+  `import` edit. **Endpoints** are read from the Spring mapping annotations.
+
+Indexing the demo takes ~20 ms; expect well under a second for a few thousand files.
+`npm test` runs `test/index.test.js` against `samples/demo-services`.
+
+## The jdtls bridge
+
+`server/lsp.js` runs **one** jdtls process per workspace and lets every browser tab share it:
+
+* finds jdtls via `JDTLS_CMD`, `JDTLS_HOME` (launches the Equinox launcher jar directly) or
+  `jdtls` on `PATH` (Homebrew wrapper);
+* the jdtls workspace data lives in `~/.cache/java-web-ide/jdtls/<project>-<hash>`, and
+  `java.import.generatesMetadataFilesAtProjectRoot=false` keeps `.project`/`.classpath`/
+  `.settings` **out of your repositories**;
+* performs `initialize` itself (with `classFileContentsSupport` so library classes can be
+  opened as `jdt://` URIs, and settings for Maven/Gradle import, source download, favourite
+  static imports for JUnit/Mockito/AssertJ/MockMvc, inlay hints);
+* re-maps request ids per client, ref-counts `didOpen`/`didClose`, rewrites document versions,
+  answers server→client requests (`workspace/configuration`, `registerCapability`, progress),
+  forwards `workspace/applyEdit` to a browser tab, caches diagnostics for late joiners, and maps
+  `language/status` to *starting → ready*;
+* keeps running across page reloads (jdtls start-up is the slow part); restart or "clean
+  workspace" from the status-bar menu.
+
+## HTTP / WebSocket API
+
+All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions are 1-based.
+
+| Method & path | Body / query | Returns |
+|---|---|---|
+| `GET /api/project` · `POST /api/project` | `{root}` to switch folder | root, name, LSP + index status |
+| `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
+| `GET /api/files` | | all non-excluded files |
+| `GET/PUT /api/file` | `?path=` / `{path,text}` | file contents / save |
+| `POST /api/file/create · rename · delete` | `{path,dir}` · `{from,to}` · `{path}` | |
+| `POST /api/search` | `{query, regex, caseSensitive, wholeWord, include, exclude}` | matches |
+| `POST /api/index/{definition,references,hover,completion,implementations,type-hierarchy}` | `{path, line, col, text?}` | |
+| `POST /api/index/{symbols,semantic}` | `{path, text?}` | outline / semantic tokens |
+| `POST /api/index/hierarchy/{prepare,incoming,outgoing}` | position or `{id}` | call hierarchy |
+| `GET /api/index/workspace-symbols?q=` · `/endpoints` · `/stats` | | |
+| `POST /api/lsp/restart` · `/api/lsp/clean` | | |
+| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `index`, `projectChanged` | |
+
+## Project layout
+
+```
+java-web-ide/
+├── server/
+│   ├── index.js          CLI, HTTP routes, WebSocket, wiring
+│   ├── workspace.js      path safety, tree listing, file ops, watcher
+│   ├── search.js         ripgrep / JS search
+│   ├── lsp.js            jdtls process + multiplexing bridge
+│   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
+├── public/
+│   ├── index.html, css/app.css
+│   └── js/  main, editors, tree, panels, dialogs, intel, lsp-client, languages, api, util
+├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
+└── test/index.test.js
+```
+
+No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
+
+## Security
+
+The server can read and **write** files, so by default it:
+
+* binds to `127.0.0.1` only;
+* rejects requests whose `Host` header is not a loopback name (DNS-rebinding protection);
+* requires the custom `X-IDE: 1` header on every `/api` call — a cross-site page cannot send it
+  without a CORS preflight, which the server never approves;
+* rejects WebSocket connections from non-loopback origins;
+* resolves every path against the workspace root (also after following symlinks) and refuses
+  anything outside it; deleting the root itself is refused.
+
+`--host 0.0.0.0` turns the host check off (e.g. inside a container behind your own proxy). There
+is no authentication — put it behind something that adds it before exposing it on a network.
+
+## Limitations & ideas for v2
+
+* **Groovy** intelligence comes from the built-in index only (no type checking, no dynamic
+  dispatch / closures delegate resolution, no Groovy diagnostics). A next step is wiring
+  [GroovyLanguageServer](https://github.com/GroovyLanguageServer/groovy-language-server)
+  through the same bridge for `.groovy` files.
+* The index has no generics-aware typing (`List<Order>.get(0).` is unknown) and doesn't see
+  library types; jdtls covers that for Java.
+* Rename, quick fixes, formatting and diagnostics require jdtls.
+* No VCS integration (git status colours, diff, blame), no run/debug, no "Replace in Files".
+* Very large monorepos: the index is in memory and rebuilt at start-up; persisting it and
+  making the tree virtualised would be the next optimisations.
+* `application.yml`/`.properties` get syntax highlighting only (no Spring Boot property
+  completion — the Spring Boot language server from spring-tools could be added the same way).
+
+## Troubleshooting
+
+* **Status bar stays on "Java: starting"** – first import downloads dependencies; check
+  `~/.cache/java-web-ide/jdtls/<project>-*/bridge.log`. Status-bar menu → *Clean Workspace &
+  Restart* wipes jdtls' metadata.
+* **A Gradle project shows an import error in Problems** – jdtls runs Gradle with the JDK it was
+  started with; a `java.toolchain` pinning a JDK version that isn't installed fails. Install that
+  JDK or remove the toolchain block.
+* **"jdtls not found"** – install it (`brew install jdtls`) or set `JDTLS_HOME`. Start with
+  `--no-lsp` to silence it.
+* **Launching from a sandboxed tool on macOS hangs before printing anything** – the process may
+  be waiting for permission to read iCloud Drive (`~/Library/Mobile Documents`). Start it from a
+  terminal, or keep the project outside iCloud.
+* **Find in Files is slow** – install ripgrep; the status of the engine is shown in the result
+  footer (`ripgrep` / `builtin`).

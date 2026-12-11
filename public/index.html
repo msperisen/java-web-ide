@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Java Web IDE</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%233574f0'/%3E%3Ctext x='8' y='12' font-size='10' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EJ%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header id="toolbar">
+    <div class="tb-left">
+      <button id="btn-project" class="tb-project" title="Open Folder…"><span class="ico ico-folder"></span><span id="project-name">…</span><span class="caret">▾</span></button>
+      <div id="breadcrumbs" class="breadcrumbs"></div>
+    </div>
+    <div class="tb-right">
+      <button class="tb-btn" id="btn-back" title="Back (⌘[)">←</button>
+      <button class="tb-btn" id="btn-forward" title="Forward (⌘])">→</button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="btn-find" title="Find in Files (⇧⌘F)">⌕ Find</button>
+      <button class="tb-btn" id="btn-search" title="Search Everywhere (Double ⇧)">⇧⇧ Search</button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="btn-theme" title="Toggle light/dark theme">◐</button>
+      <button class="tb-btn" id="btn-help" title="Keyboard shortcuts">?</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <aside id="sidebar">
+      <div class="tw-header">
+        <div class="tw-tabs" id="side-tabs">
+          <button data-view="project" class="active">Project</button>
+          <button data-view="structure">Structure</button>
+          <button data-view="endpoints">Endpoints</button>
+        </div>
+        <div class="tw-actions" id="side-actions"></div>
+      </div>
+      <div class="tw-body">
+        <div class="side-view active" id="view-project"><div id="tree" class="tree" tabindex="0"></div></div>
+        <div class="side-view" id="view-structure"><div id="structure" class="tree" tabindex="0"></div></div>
+        <div class="side-view" id="view-endpoints">
+          <input id="endpoint-filter" class="filter" placeholder="Filter endpoints…" spellcheck="false">
+          <div id="endpoints" class="tree" tabindex="0"></div>
+        </div>
+      </div>
+    </aside>
+    <div class="splitter v" id="split-side"></div>
+
+    <section id="center">
+      <div id="tabs" class="tabs"></div>
+      <div id="editor-wrap">
+        <div id="editor"></div>
+        <div id="welcome">
+          <div class="welcome-inner">
+            <h1>Java Web IDE</h1>
+            <p class="muted" id="welcome-root"></p>
+            <table class="shortcuts">
+              <tr><td>Search Everywhere</td><td><kbd>⇧</kbd> <kbd>⇧</kbd></td></tr>
+              <tr><td>Go to Class</td><td><kbd>⌘O</kbd></td></tr>
+              <tr><td>Go to File</td><td><kbd>⇧⌘O</kbd> / <kbd>⌘P</kbd></td></tr>
+              <tr><td>Recent Files</td><td><kbd>⌘E</kbd></td></tr>
+              <tr><td>Find in Files</td><td><kbd>⇧⌘F</kbd></td></tr>
+              <tr><td>Go to Declaration</td><td><kbd>⌘B</kbd> / <kbd>⌘</kbd>+click</td></tr>
+              <tr><td>Find Usages</td><td><kbd>⌥F7</kbd></td></tr>
+              <tr><td>Call Hierarchy</td><td><kbd>⌃⌥H</kbd></td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="splitter h" id="split-bottom"></div>
+      <div id="bottom" class="collapsed">
+        <div class="tw-header">
+          <div class="tw-tabs" id="bottom-tabs">
+            <button data-view="find">Find</button>
+            <button data-view="usages">Usages</button>
+            <button data-view="hierarchy">Hierarchy</button>
+            <button data-view="problems">Problems <span class="badge" id="problem-count"></span></button>
+          </div>
+          <div class="tw-actions"><button class="tb-btn" id="bottom-close" title="Hide (⇧Esc)">✕</button></div>
+        </div>
+        <div class="tw-body">
+          <div class="bottom-view" id="bview-find"></div>
+          <div class="bottom-view" id="bview-usages"></div>
+          <div class="bottom-view" id="bview-hierarchy"></div>
+          <div class="bottom-view" id="bview-problems"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="statusbar">
+    <div class="sb-left">
+      <button class="sb-item" id="sb-lsp" title="Java language server"><span class="dot"></span><span class="txt">LSP</span></button>
+      <span class="sb-item" id="sb-index"></span>
+      <span class="sb-item" id="sb-msg"></span>
+    </div>
+    <div class="sb-right">
+      <span class="sb-item" id="sb-pos"></span>
+      <span class="sb-item" id="sb-lang"></span>
+      <span class="sb-item">UTF-8</span>
+      <span class="sb-item" id="sb-ro"></span>
+    </div>
+  </footer>
+
+  <div id="overlay" hidden></div>
+  <div id="ctxmenu" class="menu" hidden></div>
+  <div id="toast"></div>
+
+  <script src="/vs/loader.js"></script>
+  <script>
+    require.config({ paths: { vs: '/vs' } });
+    require(['vs/editor/editor.main'], function () { import('/js/main.js'); });
+  </script>
+</body>
+</html>

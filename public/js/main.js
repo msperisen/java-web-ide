@@ -1,0 +1,328 @@
+// Application bootstrap: wires the editor, project tree, tool windows,
+// LSP client, keyboard shortcuts (IntelliJ-style, Mac keymap) and status bar.
+
+import { api, Socket } from './api.js';
+import { h, $, basename, debounce, toast, contextMenu, splitter, isMac, localGet, localSet, symIcon } from './util.js';
+import { registerLanguages, defineThemes } from './languages.js';
+import { LspClient } from './lsp-client.js';
+import { Intel, registerProviders } from './intel.js';
+import { Editors } from './editors.js';
+import { ProjectTree } from './tree.js';
+import { BottomPanel, StructureView, EndpointsView } from './panels.js';
+import { Dialogs } from './dialogs.js';
+
+const monaco = window.monaco;
+const KM = monaco.KeyMod, KC = monaco.KeyCode;
+
+async function boot() {
+  registerLanguages();
+  defineThemes();
+
+  const project = await api.project();
+  document.title = `${project.name} – Java Web IDE`;
+  $('#project-name').textContent = project.name;
+  $('#welcome-root').textContent = project.root;
+  const recentProjects = [project.root, ...localGet('recentProjects', []).filter((p) => p !== project.root)].slice(0, 10);
+  localSet('recentProjects', recentProjects);
+
+  const ide = { project, theme: localGet('theme', 'dark'), toast };
+  window.ide = ide; // handy for debugging
+  document.documentElement.dataset.theme = ide.theme;
+
+  ide.socket = new Socket();
+  ide.lsp = new LspClient(ide.socket);
+  ide.dialogs = new Dialogs(ide);
+  ide.editors = new Editors(ide);
+  ide.intel = new Intel(ide);
+  registerProviders(ide.intel);
+  ide.bottom = new BottomPanel(ide);
+  ide.tree = new ProjectTree(ide, $('#tree'));
+  ide.structure = new StructureView(ide, $('#structure'));
+  ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
+  ide.actions = createActions(ide);
+
+  // ------------------------------------------------------------ sidebar
+  const sideViews = { project: ide.tree, structure: ide.structure, endpoints: ide.endpoints };
+  ide.showSide = (name) => {
+    ide.sideView = name;
+    for (const b of $('#side-tabs').children) b.classList.toggle('active', b.dataset.view === name);
+    for (const v of document.querySelectorAll('.side-view')) v.classList.toggle('active', v.id === 'view-' + name);
+    const actions = $('#side-actions');
+    actions.innerHTML = '';
+    for (const a of sideViews[name].actions ? sideViews[name].actions() : []) {
+      const b = h('button', { title: a.title, class: a.on && a.on() ? 'on' : '' }, a.label);
+      b.onclick = () => { if (a.toggle) b.classList.toggle('on', a.toggle()); else a.run(); };
+      actions.append(b);
+    }
+    if (name === 'endpoints' && !ide.endpoints.list.length) ide.endpoints.load();
+    if (name === 'structure') ide.structure.load();
+    localSet('sideView', name);
+  };
+  $('#side-tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) ide.showSide(b.dataset.view); });
+  splitter($('#split-side'), $('#sidebar'), { axis: 'x', min: 160, max: 700, key: 'sideWidth' });
+  splitter($('#split-bottom'), $('#bottom'), { axis: 'y', min: 80, max: 900, invert: true, key: 'bottomHeight' });
+
+  // ------------------------------------------------------------ toolbar
+  $('#btn-project').onclick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    contextMenu(r.left, r.bottom + 4, [
+      { label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
+      '-',
+      ...recentProjects.slice(1, 8).map((p) => ({ label: basename(p) + '  —  ' + p, run: async () => { await api.openProject(p); location.reload(); } })),
+    ]);
+  };
+  $('#btn-back').onclick = () => ide.editors.goBack();
+  $('#btn-forward').onclick = () => ide.editors.goForward();
+  $('#btn-find').onclick = () => ide.dialogs.findInFiles();
+  $('#btn-search').onclick = () => ide.dialogs.searchEverywhere();
+  $('#btn-help').onclick = () => ide.dialogs.shortcuts();
+  $('#btn-theme').onclick = () => {
+    ide.theme = ide.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = ide.theme;
+    monaco.editor.setTheme(ide.theme === 'light' ? 'ide-light' : 'ide-dark');
+    localSet('theme', ide.theme);
+  };
+  const updateNavButtons = () => { $('#btn-back').disabled = !ide.editors.back.length; $('#btn-forward').disabled = !ide.editors.fwd.length; };
+
+  // ------------------------------------------------------------ editor events
+  const saveSession = debounce(() => {
+    localSet('session:' + project.root, { tabs: ide.editors.tabs.filter((t) => t.rel).map((t) => t.rel), active: ide.editors.active?.rel });
+  }, 300);
+  ide.editors.on('tabs', () => { saveSession(); ide.tree.markActive(); updateNavButtons(); });
+  ide.editors.on('active', (tab) => {
+    if (tab && tab.rel != null && ide.tree.autoscroll) ide.tree.reveal(tab.rel);
+    updateStatus();
+    renderBreadcrumbs();
+  });
+  ide.editors.on('navigate', updateNavButtons);
+  ide.editors.on('cursor', debounce(() => { updateStatus(); renderBreadcrumbs(); }, 60));
+  ide.editors.on('saved', () => ide.tree.render());
+
+  // ------------------------------------------------------------ socket events
+  ide.socket.on('fs', ({ changes }) => {
+    ide.dialogs.invalidateFiles();
+    ide.tree.onFsChanges(changes);
+    for (const c of changes) if (!c.dir) ide.editors.externalChange(c.path, c.kind);
+    if (changes.some((c) => /\.(java|groovy)$/.test(c.path))) { ide.endpoints.reload(); }
+  });
+  ide.socket.on('projectChanged', () => location.reload());
+  ide.socket.on('index', (st) => {
+    const el = $('#sb-index');
+    if (st.running) el.textContent = `Indexing ${st.done}/${st.total}…`;
+    else if (st.stats) el.textContent = `Index: ${st.stats.types} types · ${st.stats.files} files`;
+    el.title = 'Built-in Java/Groovy index (navigation, usages, completion fallback)';
+    if (!st.running && ide.sideView === 'endpoints') ide.endpoints.load();
+  });
+  ide.socket.on('lspMessage', (m) => toast(m.message, m.level === 1 ? 'error' : 'warn', 6000));
+  ide.socket.on('close', () => setMsg('Disconnected from server – reconnecting…'));
+  ide.socket.on('open', () => setMsg(''));
+  ide.lsp.on('status', renderLspStatus);
+  ide.lsp.on('ready', () => { ide.structure.load(); toast('Java language server ready'); });
+  ide.lsp.on('diagnostics', debounce(() => ide.bottom.renderProblems(), 300));
+  ide.lsp.on('progress', debounce((p) => { if (p.value && p.value.kind !== 'end') setMsg(`${p.value.title || ''} ${p.value.message || ''}`.trim()); else setMsg(''); }, 100));
+  ide.lsp.on('message', (m) => { if (m.type <= 2) toast(m.message, m.type === 1 ? 'error' : 'warn', 6000); });
+  ide.lsp.on('applyEdit', async (edit, reply) => { try { await ide.intel.applyWorkspaceEdit(edit); reply(true); } catch { reply(false); } });
+
+  function setMsg(t) { $('#sb-msg').textContent = t; }
+  function renderLspStatus(st) {
+    const el = $('#sb-lsp');
+    el.className = 'sb-item ' + (st.state || '');
+    const label = { ready: 'Java: ready', starting: 'Java: starting', error: 'Java: error', unavailable: 'Java: no LSP', stopped: 'Java: stopped' }[st.state] || 'Java';
+    el.querySelector('.txt').textContent = label + (st.state === 'starting' && st.message ? ` – ${st.message}` : '');
+    el.title = `Eclipse JDT Language Server\n${st.state}: ${st.message || ''}\n${st.launcher ? 'launcher: ' + st.launcher : ''}`;
+  }
+  $('#sb-lsp').onclick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const st = ide.lsp.status || {};
+    contextMenu(r.left, r.top - 120, [
+      { label: `Status: ${st.state || '?'} ${st.message ? '– ' + st.message.slice(0, 60) : ''}`, run: () => toast(st.message || st.state || 'unknown') },
+      '-',
+      { label: st.state === 'ready' || st.state === 'starting' ? 'Restart Language Server' : 'Start Language Server', run: () => api.post('/api/lsp/restart') },
+      { label: 'Clean Workspace & Restart', run: async () => { if (await ide.dialogs.confirm('Delete the jdtls workspace cache (project import metadata) and restart?\nSources are not touched.', 'Clean & Restart')) api.post('/api/lsp/clean'); } },
+    ]);
+  };
+
+  function updateStatus() {
+    const ed = ide.editors.editor;
+    const tab = ide.editors.active;
+    const pos = ed.getPosition();
+    $('#sb-pos').textContent = tab && pos ? `${pos.lineNumber}:${pos.column}` : '';
+    $('#sb-lang').textContent = tab ? tab.model.getLanguageId() : '';
+    $('#sb-ro').textContent = tab && tab.readOnly ? 'read-only' : '';
+  }
+
+  function renderBreadcrumbs() {
+    const bc = $('#breadcrumbs');
+    bc.innerHTML = '';
+    const tab = ide.editors.active;
+    if (!tab) return;
+    const parts = tab.rel != null ? tab.rel.split('/') : [basename(tab.uri.path)];
+    // shorten long package paths: show module + ... + file
+    const n = parts.length;
+    const idxs = n > 6 ? [0, 1, -1, n - 3, n - 2, n - 1] : parts.map((_, i) => i);
+    idxs.forEach((pi, i) => {
+      if (i) bc.append(h('span', { class: 'sep' }, '›'));
+      const full = pi < 0 ? null : parts.slice(0, pi + 1).join('/');
+      bc.append(h('span', { class: 'crumb', onclick: () => full && tab.rel != null && ide.tree.reveal(full, { focus: true }) }, pi < 0 ? '…' : parts[pi]));
+    });
+    const pos = ide.editors.editor.getPosition();
+    if (!pos) return;
+    const chain = [];
+    const walk = (list) => { for (const s of list) if (s.range.containsPosition(pos)) { chain.push(s); walk(s.children || []); break; } };
+    walk(ide.structure.syms || []);
+    for (const s of chain) {
+      bc.append(h('span', { class: 'sep' }, '›'));
+      bc.append(h('span', { class: 'crumb', onclick: () => ide.editors.open(tab.uri, { selection: s.selection, noHistory: true }) }, symIcon(s.kind), s.name));
+    }
+  }
+
+  // ------------------------------------------------------------ keyboard
+  installKeys(ide);
+
+  // ------------------------------------------------------------ start
+  ide.showSide(localGet('sideView', 'project'));
+  await ide.tree.init();
+  renderLspStatus(project.lsp || {});
+  const session = localGet('session:' + project.root, null);
+  if (session && session.tabs) {
+    for (const rel of session.tabs) await ide.editors.open(rel, { noHistory: true, focus: false }).catch(() => {});
+    if (session.active) await ide.editors.open(session.active, { noHistory: true });
+  }
+  ide.editors.back = []; ide.editors.fwd = [];
+  updateNavButtons();
+}
+
+// ====================================================================== actions
+function createActions(ide) {
+  const ed = () => ide.editors.editor;
+  const withEditor = (fn) => () => { const e = ed(); const m = e.getModel(); const p = e.getPosition(); if (m && p) fn(m, p, e); };
+  // Monaco contributes some commands (go to definition, peek, organize imports …)
+  // as global commands, which editor.trigger() cannot reach – use the command service.
+  const trigger = (id) => () => {
+    const e = ed();
+    e.focus();
+    if (e.getAction(id)) return e.getAction(id).run();
+    if (e._commandService) return e._commandService.executeCommand(id);
+    return e.trigger('ide', id, null);
+  };
+  const navigate = (title, find) => withEditor(async (m, p) => {
+    const locs = await find(m, p);
+    if (!locs.length) { ide.toast(`No ${title.toLowerCase()} found`); return; }
+    if (locs.length === 1) { await ide.editors.open(locs[0].uri, { selection: locs[0].range }); return; }
+    ide.dialogs.locationsPopup(locs.usages ? 'Usages' : title, locs);
+  });
+  // IntelliJ: ⌘B on a declaration shows its usages
+  const declarationOrUsages = async (m, p) => {
+    const locs = await ide.intel.definition(m, p);
+    const self = locs.length === 1 && locs[0].uri.toString() === m.uri.toString() && locs[0].range.startLineNumber === p.lineNumber &&
+      locs[0].range.startColumn <= p.column && locs[0].range.endColumn >= p.column;
+    if (!self) return locs;
+    const r = await ide.intel.references(m, p, { includeDeclaration: false });
+    const usages = r.refs.map((x) => ({ uri: x.uri, range: x.range }));
+    usages.usages = true;
+    return usages;
+  };
+  const C = isMac ? '⌘' : 'Ctrl+';
+  const A = isMac ? '⌥' : 'Alt+';
+  const S = isMac ? '⇧' : 'Shift+';
+  const Ct = isMac ? '⌃' : 'Ctrl+';
+  const list = [
+    // global
+    { id: 'searchEverywhere', label: 'Search Everywhere', key: `${S}${S}`, run: () => ide.dialogs.searchEverywhere('all') },
+    { id: 'gotoClass', label: 'Go to Class…', key: `${C}O`, global: { mod: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('classes') },
+    { id: 'gotoFile', label: 'Go to File…', key: `${S}${C}O`, global: { mod: true, shift: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('files') },
+    { id: 'gotoSymbol', label: 'Go to Symbol…', key: `${A}${C}O`, global: { mod: true, alt: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('symbols') },
+    { id: 'findAction', label: 'Find Action…', key: `${S}${C}A`, global: { mod: true, shift: true, code: 'KeyA' }, run: () => ide.dialogs.searchEverywhere('actions') },
+    { id: 'recentFiles', label: 'Recent Files', key: `${C}E`, global: { mod: true, code: 'KeyE' }, run: () => ide.dialogs.recentFiles() },
+    { id: 'findInFiles', label: 'Find in Files…', key: `${S}${C}F`, global: { mod: true, shift: true, code: 'KeyF' }, run: () => ide.dialogs.findInFiles() },
+    { id: 'save', label: 'Save', key: `${C}S`, global: { mod: true, code: 'KeyS' }, run: () => ide.editors.save() },
+    { id: 'saveAll', label: 'Save All', key: `${A}${C}S`, global: { mod: true, alt: true, code: 'KeyS' }, run: () => ide.editors.saveAll() },
+    { id: 'closeTab', label: 'Close Tab', key: `${A}W`, global: { alt: true, code: 'KeyW' }, run: () => ide.editors.close(ide.editors.active) },
+    { id: 'closeOthers', label: 'Close Other Tabs', run: () => ide.editors.active && ide.editors.closeOthers(ide.editors.active) },
+    { id: 'nextTab', label: 'Next Tab', key: `${A}${S}→`, global: { alt: true, shift: true, code: 'ArrowRight' }, run: () => ide.editors.nextTab(1) },
+    { id: 'prevTab', label: 'Previous Tab', key: `${A}${S}←`, global: { alt: true, shift: true, code: 'ArrowLeft' }, run: () => ide.editors.nextTab(-1) },
+    { id: 'back', label: 'Navigate Back', key: `${C}[`, global: { mod: true, code: 'BracketLeft' }, run: () => ide.editors.goBack() },
+    { id: 'forward', label: 'Navigate Forward', key: `${C}]`, global: { mod: true, code: 'BracketRight' }, run: () => ide.editors.goForward() },
+    { id: 'projectView', label: 'Project View', key: `${C}1`, global: { mod: true, code: 'Digit1' }, run: () => { ide.showSide('project'); $('#tree').focus(); } },
+    { id: 'structureView', label: 'Structure View', key: `${C}7`, global: { mod: true, code: 'Digit7' }, run: () => { ide.showSide('structure'); $('#structure').focus(); } },
+    { id: 'endpointsView', label: 'Spring Endpoints', key: `${C}8`, global: { mod: true, code: 'Digit8' }, run: () => ide.showSide('endpoints') },
+    { id: 'findView', label: 'Find Tool Window', key: `${C}3`, global: { mod: true, code: 'Digit3' }, run: () => ide.bottom.toggle('find') },
+    { id: 'problemsView', label: 'Problems', key: `${C}6`, global: { mod: true, code: 'Digit6' }, run: () => ide.bottom.toggle('problems') },
+    { id: 'hideBottom', label: 'Hide Tool Window', key: `${S}Esc`, global: { shift: true, code: 'Escape' }, run: () => ide.bottom.hide() },
+    { id: 'selectInProject', label: 'Select Opened File in Project View', key: `${A}F1`, global: { alt: true, code: 'F1' }, run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
+    { id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
+    { id: 'shortcuts', label: 'Keyboard Shortcuts', run: () => ide.dialogs.shortcuts() },
+    { id: 'restartLsp', label: 'Restart Java Language Server', run: () => api.post('/api/lsp/restart') },
+    // editor
+    { id: 'gotoDeclaration', label: 'Go to Declaration or Usages', key: `${C}B`, editor: [KM.CtrlCmd | KC.KeyB], run: navigate('Declarations', declarationOrUsages) },
+    { id: 'gotoImplementation', label: 'Go to Implementation(s)', key: `${A}${C}B`, editor: [KM.CtrlCmd | KM.Alt | KC.KeyB], run: navigate('Implementations', (m, p) => ide.intel.implementations(m, p)) },
+    { id: 'peekDefinition', label: 'Quick Definition', key: `${A}Space`, editor: [KM.Alt | KC.Space], run: trigger('editor.action.peekDefinition') },
+    { id: 'findUsages', label: 'Find Usages', key: `${A}F7`, editor: [KM.Alt | KC.F7], run: withEditor((m, p) => ide.bottom.findUsages(m, p)) },
+    { id: 'showUsages', label: 'Show Usages (popup)', key: `${A}${C}F7`, editor: [KM.CtrlCmd | KM.Alt | KC.F7], run: navigate('Usages', async (m, p) => (await ide.intel.references(m, p, { includeDeclaration: false })).refs.map((x) => ({ uri: x.uri, range: x.range }))) },
+    { id: 'peekUsages', label: 'Peek Usages (inline)', key: `${S}F12`, run: trigger('editor.action.referenceSearch.trigger') },
+    { id: 'callHierarchy', label: 'Call Hierarchy', key: `${Ct}${A}H`, editor: [KM.WinCtrl | KM.Alt | KC.KeyH], run: withEditor((m, p) => ide.bottom.callHierarchy(m, p, 'incoming')) },
+    { id: 'calleeHierarchy', label: 'Callee Hierarchy', run: withEditor((m, p) => ide.bottom.callHierarchy(m, p, 'outgoing')) },
+    { id: 'typeHierarchy', label: 'Type Hierarchy', key: `${Ct}H`, editor: [KM.WinCtrl | KC.KeyH], run: withEditor((m, p) => ide.bottom.typeHierarchy(m, p)) },
+    { id: 'fileStructure', label: 'File Structure', key: `${C}F12`, editor: [KM.CtrlCmd | KC.F12], run: trigger('editor.action.quickOutline') },
+    { id: 'rename', label: 'Rename…', key: `${S}F6`, editor: [KM.Shift | KC.F6], run: trigger('editor.action.rename') },
+    { id: 'reformat', label: 'Reformat Code', key: `${A}${C}L`, editor: [KM.CtrlCmd | KM.Alt | KC.KeyL], run: trigger('editor.action.formatDocument') },
+    { id: 'optimizeImports', label: 'Optimize Imports', key: `${Ct}${A}O`, editor: [KM.WinCtrl | KM.Alt | KC.KeyO], run: trigger('editor.action.organizeImports') },
+    { id: 'quickFix', label: 'Show Context Actions', key: `${A}⏎`, editor: [KM.Alt | KC.Enter], run: trigger('editor.action.quickFix') },
+    { id: 'paramInfo', label: 'Parameter Info', key: `${C}P`, editor: [KM.CtrlCmd | KC.KeyP], run: trigger('editor.action.triggerParameterHints') },
+    { id: 'duplicateLine', label: 'Duplicate Line', key: `${C}D`, editor: [KM.CtrlCmd | KC.KeyD], run: trigger('editor.action.copyLinesDownAction') },
+    { id: 'deleteLine', label: 'Delete Line', key: `${C}⌫`, editor: [KM.CtrlCmd | KC.Backspace], run: trigger('editor.action.deleteLines') },
+    { id: 'moveLineUp', label: 'Move Line Up', key: `${S}${C}↑`, editor: [KM.CtrlCmd | KM.Shift | KC.UpArrow], run: trigger('editor.action.moveLinesUpAction') },
+    { id: 'moveLineDown', label: 'Move Line Down', key: `${S}${C}↓`, editor: [KM.CtrlCmd | KM.Shift | KC.DownArrow], run: trigger('editor.action.moveLinesDownAction') },
+    { id: 'expandSelection', label: 'Extend Selection', key: `${A}↑`, editor: [KM.Alt | KC.UpArrow], run: trigger('editor.action.smartSelect.expand') },
+    { id: 'shrinkSelection', label: 'Shrink Selection', key: `${A}↓`, editor: [KM.Alt | KC.DownArrow], run: trigger('editor.action.smartSelect.shrink') },
+    { id: 'gotoLine', label: 'Go to Line…', key: `${C}L`, editor: [KM.CtrlCmd | KC.KeyL], run: trigger('editor.action.gotoLine') },
+    { id: 'commentLine', label: 'Comment with Line Comment', key: `${C}/`, run: trigger('editor.action.commentLine') },
+    { id: 'completion', label: 'Basic Completion', key: `${Ct}Space`, run: trigger('editor.action.triggerSuggest') },
+  ];
+  // editor actions (also appear in Monaco's context menu / F1 palette)
+  const e = ide.editors.editor;
+  const menuGroups = { gotoDeclaration: 'navigation', findUsages: 'navigation', callHierarchy: 'navigation', typeHierarchy: 'navigation', gotoImplementation: 'navigation' };
+  for (const a of list) {
+    if (!a.editor) continue;
+    e.addAction({
+      id: 'ide.' + a.id, label: a.label, keybindings: a.editor,
+      contextMenuGroupId: menuGroups[a.id] ? '0_ide' : undefined,
+      contextMenuOrder: Object.keys(menuGroups).indexOf(a.id),
+      run: () => a.run(),
+    });
+  }
+  return { list: () => list, byId: (id) => list.find((x) => x.id === id) };
+}
+
+function installKeys(ide) {
+  const actions = ide.actions.list().filter((a) => a.global);
+  let lastShift = 0;
+  window.addEventListener('keydown', (e) => {
+    // double shift = Search Everywhere
+    if (e.key === 'Shift' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const now = Date.now();
+      if (now - lastShift < 350) { lastShift = 0; e.preventDefault(); if (!ide.dialogs.isOpen) ide.dialogs.searchEverywhere(); return; }
+      lastShift = now;
+      return;
+    }
+    if (e.key !== 'Shift') lastShift = 0;
+    if (ide.dialogs.isOpen) return;
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    for (const a of actions) {
+      const g = a.global;
+      if (e.code !== g.code) continue;
+      if (!!g.mod !== mod || !!g.shift !== e.shiftKey || !!g.alt !== e.altKey) continue;
+      if (!isMac && e.metaKey) continue;
+      e.preventDefault();
+      e.stopPropagation();
+      a.run();
+      return;
+    }
+  }, true);
+  window.addEventListener('keyup', (e) => { if (e.key !== 'Shift') lastShift = 0; });
+}
+
+boot().catch((e) => {
+  console.error(e);
+  document.body.innerHTML = `<pre style="padding:20px;color:#f66">Failed to start: ${e.message}</pre>`;
+});

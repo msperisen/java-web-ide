@@ -1,0 +1,24 @@
+{
+  "name": "java-web-ide",
+  "version": "0.1.0",
+  "description": "Browser-based code editor/viewer for Java and Groovy Spring Boot microservices (Monaco + Eclipse JDT LS + built-in indexer)",
+  "type": "module",
+  "main": "server/index.js",
+  "bin": {
+    "java-web-ide": "server/index.js"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "demo": "node server/index.js samples/demo-services",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.22.3",
+    "monaco-editor": "^0.52.2",
+    "ws": "^8.23.2"
+  }
+}

@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+// java-web-ide server: serves the UI, the workspace file API, project search,
+// the built-in Java/Groovy index, and a WebSocket bridge to Eclipse JDT LS.
+//
+// Usage: node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]
+
+import express from 'express';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { Workspace, httpError } from './workspace.js';
+import { searchProject, searchEngine } from './search.js';
+import { ProjectIndex, langOf } from './indexer/index.js';
+import { JdtlsBridge } from './lsp.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.join(here, '..');
+
+// ------------------------------------------------------------------ CLI
+const argv = process.argv.slice(2);
+const opt = { port: Number(process.env.PORT) || 8090, host: process.env.HOST || '127.0.0.1', lsp: true, dir: null };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--port' || a === '-p') opt.port = Number(argv[++i]);
+  else if (a === '--host') opt.host = argv[++i];
+  else if (a === '--no-lsp') opt.lsp = false;
+  else if (a === '--help' || a === '-h') {
+    console.log('Usage: java-web-ide [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]');
+    process.exit(0);
+  } else if (!a.startsWith('-')) opt.dir = a;
+}
+const startDir = path.resolve(opt.dir || process.env.IDE_ROOT || process.cwd());
+
+// ------------------------------------------------------------------ state
+const log = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
+let ws = new Workspace(startDir);
+let index = new ProjectIndex();
+let lsp = null;
+let indexing = { running: false, done: 0, total: 0 };
+const sockets = new Set();
+
+function broadcast(msg) {
+  const s = JSON.stringify(msg);
+  for (const c of sockets) if (c.readyState === 1) c.send(s);
+}
+
+async function buildIndex() {
+  const myWs = ws;
+  indexing = { running: true, done: 0, total: 0, started: Date.now() };
+  index = new ProjectIndex();
+  const files = (await myWs.files()).filter((f) => langOf(f));
+  indexing.total = files.length;
+  broadcast({ type: 'index', ...indexing });
+  for (const f of files) {
+    if (myWs !== ws) return; // workspace switched
+    try { index.update(f, await fsp.readFile(path.join(myWs.root, f), 'utf8')); } catch { /* vanished */ }
+    indexing.done++;
+    if (indexing.done % 200 === 0) { broadcast({ type: 'index', ...indexing }); await new Promise((r) => setImmediate(r)); }
+  }
+  indexing.running = false;
+  indexing.ms = Date.now() - indexing.started;
+  log.info(`[index] ${files.length} files, ${index.stats().types} types in ${indexing.ms} ms`);
+  broadcast({ type: 'index', ...indexing, stats: index.stats() });
+}
+
+function startLsp() {
+  if (lsp) { lsp.stop(); for (const s of sockets) lsp.detach(s.client); }
+  lsp = new JdtlsBridge({ root: ws.root, log });
+  for (const s of sockets) lsp.attach(s.client);
+  if (opt.lsp && lsp.available && hasJavaProject(ws.root)) lsp.start();
+  else if (!opt.lsp) lsp.setStatus('unavailable', 'Disabled with --no-lsp');
+  else if (lsp.available) lsp.setStatus('stopped', 'No Maven/Gradle project found under this folder');
+}
+
+function hasJavaProject(root) {
+  // look up to 3 levels deep for a build file
+  const check = (dir, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    if (entries.some((e) => /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?)$/.test(e.name))) return true;
+    if (depth >= 3) return false;
+    return entries.some((e) => e.isDirectory() && !e.name.startsWith('.') && !['node_modules', 'target', 'build'].includes(e.name) && check(path.join(dir, e.name), depth + 1));
+  };
+  return check(root, 0);
+}
+
+function wireWorkspace() {
+  const batch = [];
+  let timer = null;
+  ws.on('change', async (ev) => {
+    if (!ev.excluded && langOf(ev.path)) {
+      if (ev.kind === 'deleted') index.remove(ev.path);
+      else { try { index.update(ev.path, await fsp.readFile(path.join(ws.root, ev.path), 'utf8')); } catch { /* */ } }
+    }
+    batch.push(ev);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const evs = batch.splice(0);
+      broadcast({ type: 'fs', changes: evs });
+      lsp && lsp.filesChanged(evs);
+    }, 150);
+  });
+}
+
+// ------------------------------------------------------------------ http
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '20mb' }));
+
+// Basic protection for a localhost tool that can write files:
+//  * Host header must be a loopback name (DNS-rebinding)
+//  * /api requests must carry X-IDE (forces a CORS preflight for cross-site pages)
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+function hostOk(req) {
+  if (opt.host !== '127.0.0.1' && opt.host !== 'localhost' && opt.host !== '::1') return true; // user opted in to remote access
+  const h = String(req.headers.host || '').replace(/:\d+$/, '');
+  return LOOPBACK.has(h);
+}
+app.use((req, res, next) => {
+  if (!hostOk(req)) return res.status(403).send('Forbidden host');
+  if (req.path.startsWith('/api/') && req.get('X-IDE') !== '1') return res.status(403).json({ error: 'Missing X-IDE header' });
+  next();
+});
+
+app.use('/vs', express.static(path.join(appRoot, 'node_modules', 'monaco-editor', 'min', 'vs'), { maxAge: '7d' }));
+app.use(express.static(path.join(appRoot, 'public'), { maxAge: 0 }));
+
+const route = (fn) => async (req, res) => {
+  try {
+    const out = await fn(req, res);
+    if (out !== undefined && !res.headersSent) res.json(out);
+  } catch (e) {
+    if (e.code === 'ENOENT') e.status = 404;
+    res.status(e.status || 500).json({ error: e.message });
+  }
+};
+
+app.get('/api/project', route(() => ({
+  root: ws.root,
+  name: ws.name,
+  sep: path.sep,
+  home: os.homedir(),
+  rootUri: pathToFileURL(ws.root).href,
+  search: searchEngine(),
+  lsp: lsp ? lsp.status() : null,
+  index: { ...indexing, stats: index.stats() },
+})));
+
+app.post('/api/project', route(async (req) => {
+  const dir = path.resolve(String(req.body.root || '').replace(/^~(?=$|\/)/, os.homedir()));
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw httpError(400, 'Not a directory: ' + dir);
+  ws.close();
+  ws = new Workspace(dir);
+  wireWorkspace();
+  buildIndex();
+  startLsp();
+  broadcast({ type: 'projectChanged', root: ws.root });
+  return { root: ws.root, name: ws.name };
+}));
+
+// directory chooser for "Open Folder…"
+app.get('/api/browse', route(async (req) => {
+  const dir = path.resolve(String(req.query.dir || os.homedir()).replace(/^~(?=$|\/)/, os.homedir()));
+  const entries = await fsp.readdir(dir, { withFileTypes: true });
+  const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => {
+    let marker = null;
+    try { const k = fs.readdirSync(path.join(dir, e.name)); marker = k.includes('pom.xml') ? 'maven' : k.some((x) => x.startsWith('build.gradle') || x.startsWith('settings.gradle')) ? 'gradle' : null; } catch { /* */ }
+    return { name: e.name, path: path.join(dir, e.name), module: marker };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  return { dir, parent: path.dirname(dir), dirs };
+}));
+
+app.get('/api/tree', route((req) => ws.list(String(req.query.path || ''))));
+app.get('/api/files', route(() => ws.files()));
+app.get('/api/file', route((req) => ws.readFile(String(req.query.path))));
+app.put('/api/file', route(async (req) => {
+  const { path: rel, text } = req.body;
+  if (typeof text !== 'string') throw httpError(400, 'text required');
+  const out = await ws.writeFile(rel, text);
+  if (langOf(rel)) index.update(rel, text);
+  return out;
+}));
+app.post('/api/file/create', route(async (req) => { await ws.create(req.body.path, !!req.body.dir); return { ok: true }; }));
+app.post('/api/file/rename', route(async (req) => { await ws.rename(req.body.from, req.body.to); return { ok: true }; }));
+app.post('/api/file/delete', route(async (req) => { await ws.remove(req.body.path); return { ok: true }; }));
+
+app.post('/api/search', route((req) => searchProject(ws, req.body || {})));
+
+// ---- built-in index (fallback / Groovy intelligence)
+const q = (req) => {
+  const b = req.body || {};
+  return [String(b.path), Number(b.line), Number(b.col), b.text];
+};
+app.post('/api/index/definition', route((req) => index.definition(...q(req))));
+app.post('/api/index/references', route((req) => index.references(...q(req), { includeDeclaration: req.body.includeDeclaration !== false })));
+app.post('/api/index/hover', route((req) => index.hover(...q(req))));
+app.post('/api/index/completion', route((req) => index.completion(...q(req))));
+app.post('/api/index/symbols', route((req) => index.documentSymbols(String(req.body.path), req.body.text)));
+app.post('/api/index/semantic', route((req) => index.semanticTokens(String(req.body.path), req.body.text)));
+app.post('/api/index/hierarchy/prepare', route((req) => index.prepareHierarchy(...q(req))));
+app.post('/api/index/hierarchy/incoming', route((req) => index.incomingCalls(String(req.body.id))));
+app.post('/api/index/hierarchy/outgoing', route((req) => index.outgoingCalls(String(req.body.id))));
+app.post('/api/index/type-hierarchy', route((req) => index.typeHierarchy(...q(req))));
+app.post('/api/index/implementations', route((req) => index.implementations(...q(req))));
+app.post('/api/index/revert', route(async (req) => {
+  const rel = String(req.body.path);
+  try { index.update(rel, await fsp.readFile(ws.resolve(rel), 'utf8')); } catch { index.remove(rel); }
+  return { ok: true };
+}));
+app.get('/api/index/workspace-symbols', route((req) => index.workspaceSymbols(String(req.query.q || ''), Number(req.query.limit) || 200)));
+app.get('/api/index/endpoints', route(() => index.endpoints()));
+app.get('/api/index/stats', route(() => ({ ...indexing, stats: index.stats() })));
+
+app.post('/api/lsp/restart', route(() => { startLsp(); return { ok: true }; }));
+app.post('/api/lsp/clean', route(async () => {
+  // wipe the jdtls workspace data (fixes most "stuck import" problems)
+  const dir = lsp ? lsp.workspaceDataDir() : null;
+  if (lsp) lsp.stop();
+  await new Promise((r) => setTimeout(r, 2500));
+  if (dir) await fsp.rm(dir, { recursive: true, force: true });
+  startLsp();
+  return { ok: true, removed: dir };
+}));
+
+// ------------------------------------------------------------------ websocket
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+wss.on('connection', (sock, req) => {
+  const origin = req.headers.origin;
+  const loopbackBind = ['127.0.0.1', 'localhost', '::1'].includes(opt.host);
+  if (!hostOk(req) || (loopbackBind && origin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin))) {
+    sock.close(1008, 'forbidden origin');
+    return;
+  }
+  sockets.add(sock);
+  sock.client = { send: (m) => { if (sock.readyState === 1) sock.send(JSON.stringify(m)); } };
+  lsp && lsp.attach(sock.client);
+  sock.client.send({ type: 'index', ...indexing, stats: index.stats() });
+  sock.on('message', (data) => {
+    let msg;
+    try { msg = JSON.parse(data.toString()); } catch { return; }
+    if (msg.type === 'lsp' && lsp) {
+      try { lsp.fromClient(sock.client, msg.payload); } catch (e) {
+        if (msg.payload.id !== undefined) sock.client.send({ type: 'lsp', payload: { jsonrpc: '2.0', id: msg.payload.id, error: { code: -32603, message: e.message } } });
+      }
+    } else if (msg.type === 'lspStart' && lsp && !lsp.proc && lsp.available) {
+      lsp.start();
+    }
+  });
+  sock.on('close', () => { sockets.delete(sock); lsp && lsp.detach(sock.client); });
+});
+
+wireWorkspace();
+buildIndex();
+startLsp();
+
+server.listen(opt.port, opt.host, () => {
+  const url = `http://${opt.host === '0.0.0.0' ? 'localhost' : opt.host}:${opt.port}/`;
+  console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  jdtls         ${lsp && lsp.available ? (opt.lsp ? 'enabled (' + lsp.launcher.via + ')' : 'disabled') : 'not found – built-in index only'}\n  search        ${searchEngine()}\n`);
+});
+
+const shutdown = () => { try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

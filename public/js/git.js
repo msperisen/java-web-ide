@@ -392,10 +392,12 @@ export class Git {
     const view = this.ide.bottom.views.compare;
     const tot = cs.files.reduce((s, f) => [s[0] + (f.added || 0), s[1] + (f.deleted || 0)], [0, 0]);
     const head = h('div', { class: 'rv-head git-head' },
-      h('span', { html: `<b>${esc(cs.title)}</b> — ${cs.files.length} file${cs.files.length === 1 ? '' : 's'} <span class="git-stat"><span class="add">+${tot[0]}</span> <span class="del">−${tot[1]}</span></span>${this.repos.length > 1 ? ` <span class="muted">in ${esc(this.repoName(cs.repo))}</span>` : ''}` }),
+      cs.kind === 'files' ? h('span', { html: `<b>${esc(cs.title)}</b> <span class="muted">${esc(cs.labelA)} ↔ ${esc(cs.labelB)}</span>` }) : h('span', { html: `<b>${esc(cs.title)}</b> — ${cs.files.length} file${cs.files.length === 1 ? '' : 's'} <span class="git-stat"><span class="add">+${tot[0]}</span> <span class="del">−${tot[1]}</span></span>${this.repos.length > 1 ? ` <span class="muted">in ${esc(this.repoName(cs.repo))}</span>` : ''}` }),
       h('span', { class: 'spacer' }),
-      h('button', { title: 'Swap the sides', onclick: () => cs.b !== WT && this.compare(cs.b, cs.a, cs.mode) }, '⇄ Swap'),
-      h('button', { onclick: () => this.compareDialog({ a: cs.a, b: cs.b }) }, 'Change…'));
+      cs.kind === 'files'
+        ? (cs.swap ? h('button', { title: 'Swap the sides', onclick: () => cs.swap() }, '⇄ Swap') : null)
+        : h('button', { title: 'Swap the sides', onclick: () => cs.b !== WT && this.compare(cs.b, cs.a, cs.mode) }, '⇄ Swap'),
+      cs.kind === 'files' ? null : h('button', { onclick: () => this.compareDialog({ a: cs.a, b: cs.b }) }, 'Change…'));
     const list = h('div', { class: 'git-files', tabindex: '0' });
     // grouped by folder, as IntelliJ's changes tree
     let dir = null;
@@ -405,7 +407,7 @@ export class Git {
       const row = this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
         { label: 'Show Diff', run: () => this.diff.open(i) },
         this.ideRel(cs.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File (working tree)', run: () => this.ide.editors.open(this.ideRel(cs.repo, f.path)) },
-        { label: 'Show History', run: () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) },
+        cs.kind !== 'files' && { label: 'Show History', run: () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) },
       ]) });
       row.dataset.i = i;
       list.append(row);
@@ -431,6 +433,64 @@ export class Git {
       r.classList.toggle('selected', on);
       if (on) r.scrollIntoView({ block: 'nearest' });
     }
+  }
+
+  // ---------------------------------------------------------------- files and the clipboard (no git)
+  /** A file's text as the IDE has it: an open editor's (unsaved edits too), else from disk. */
+  async textOf(rel) {
+    const tab = this.ide.editors.tabs.find((t) => t.rel === rel);
+    if (tab?.model) return { text: tab.model.getValue() };
+    const r = await api.read(rel);
+    return r.binary ? { text: null, binary: true } : { text: r.text };
+  }
+  /** Two files of the folder, side by side (IntelliJ: Compare Files, ⌘D on two files). */
+  compareTwoFiles(a, b) {
+    this.compareState = {
+      kind: 'files', repo: this.ide.project.root, files: [{ path: b, kind: 'modified' }], index: 0,
+      title: `${basename(a)} ↔ ${basename(b)}`, labelA: a, labelB: b,
+      load: async () => Promise.all([this.textOf(a), this.textOf(b)]),
+      swap: () => this.compareTwoFiles(b, a),
+    };
+    this.diff.open(0);
+  }
+  /** A file (its text in the editor, unsaved edits too) against the clipboard. */
+  async compareWithClipboard(rel) {
+    let clip;
+    try { clip = await navigator.clipboard.readText(); } catch { clip = null; }
+    if (clip == null) clip = await this.pasteDialog();
+    if (clip == null) return;
+    this.compareState = {
+      kind: 'files', repo: this.ide.project.root, files: [{ path: rel, kind: 'modified' }], index: 0,
+      title: `${basename(rel)} ↔ clipboard`, labelA: rel, labelB: 'Clipboard',
+      load: async () => [await this.textOf(rel), { text: clip }],
+    };
+    this.diff.open(0);
+  }
+  /** Where the browser does not let the page read the clipboard: paste it here. */
+  pasteDialog() {
+    return new Promise((resolve) => {
+      const ta = h('textarea', { class: 'git-paste', spellcheck: 'false', placeholder: `Paste here (${isMac ? '⌘' : 'Ctrl+'}V)` });
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; this.ide.dialogs.close(); resolve(v); };
+      const dlg = h('div', { class: 'dialog small' },
+        h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Compare with Clipboard')),
+        h('div', { class: 'dlg-body' }, h('label', {}, 'The browser does not let the page read the clipboard: paste it below.'), ta),
+        h('div', { class: 'dlg-foot' }, h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => finish(null) }, 'Cancel'), h('button', { class: 'primary', onclick: () => finish(ta.value) }, 'Compare')));
+      this.ide.dialogs.open(dlg, () => { if (!done) { done = true; resolve(null); } });
+      ta.focus();
+    });
+  }
+  /** One file: pick the other file to compare it with (IntelliJ: Compare With…). */
+  async compareFileWithPicked(rel) {
+    const all = await this.ide.dialogs.fileList();
+    this.ide.dialogs.listPopup({
+      tabs: [{ id: 'files', title: `Compare ${basename(rel)} with…`, search: async (s) => {
+        const ql = s.toLowerCase();
+        return all.filter((p) => p !== rel && (!ql || p.toLowerCase().includes(ql))).slice(0, 200)
+          .map((p) => ({ icon: h('span', { class: 'ico ' + fileIconClass(basename(p)) }), label: esc(basename(p)), hint: esc(dirname(p)), run: () => this.compareTwoFiles(rel, p) }));
+      } }],
+      placeholder: 'File name or path',
+    });
   }
 
   // ---------------------------------------------------------------- history
@@ -722,10 +782,10 @@ class DiffViewer {
     const repo = cs.repo;
     this.git.markCompare();
     const get = (rev, p) => (p ? api.get(`api/git/show?${q({ repo, rev, path: p })}`) : Promise.resolve({ text: null, missing: true }));
-    const [A, B] = await Promise.all([
+    const [A, B] = await (cs.load ? cs.load(f) : Promise.all([
       f.kind === 'added' || f.kind === 'untracked' ? { text: '', missing: true } : get(cs.a, f.from || f.path),
       f.kind === 'deleted' ? { text: '', missing: true } : get(cs.b, f.path),
-    ]).catch((e) => { toast(e.message, 'error'); return [null, null]; });
+    ])).catch((e) => { toast(e.message, 'error'); return [null, null]; });
     if (my !== this.seq || !A) return;
     this.ensureEditor();
     const lang = languageFor(f.path);

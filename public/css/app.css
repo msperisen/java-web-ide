@@ -361,3 +361,4 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .diff-box { flex: 1; min-height: 0; }
 #btn-git .git-ab { color: var(--accent); }
 #btn-git .git-icon { color: var(--fg-muted); }
+.git-paste { width: 100%; min-height: 220px; box-sizing: border-box; font-family: var(--mono); font-size: 12px; background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 6px; resize: vertical; }

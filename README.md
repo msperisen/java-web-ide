@@ -151,6 +151,13 @@ nested ones):
   project with an open plan, a worktree can also be made **as an ATF task directory**, for an
   existing task or a new one (see [atf-workspace/README.md](atf-workspace/README.md)).
 
+**Compare files** – without git, in the same diff viewer: select two files in the project tree
+(click the first, ⌘-click the second; Ctrl-click on Linux and Windows) and choose *Compare
+Files* in the context menu or press ⌘D (Ctrl+D). On one file, ⌘D or *Compare With…* asks for the
+other file. *Compare with Clipboard* (the tree's context menu, the editor's context menu, *Find
+Action*) compares a file, with its unsaved edits, to the clipboard. Where the browser does not
+let the page read the clipboard, a field to paste it into appears.
+
 Git runs as the server's user, non-interactively (`GIT_TERMINAL_PROMPT=0`): pull and push
 need credentials that work without a prompt (SSH agent, credential helper).
 
@@ -182,6 +189,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
 | Git: Commit window / Push | ⌘K / ⇧⌘K | | Diff: next / prev change | F7 / ⇧F7 |
 | Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
+| Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works

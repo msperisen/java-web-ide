@@ -3,7 +3,9 @@
 // navigation, context menu and file operations.
 
 import { api } from './api.js';
-import { h, basename, dirname, fileIconClass, contextMenu, toast, localGet, localSet } from './util.js';
+import { h, basename, dirname, fileIconClass, contextMenu, toast, localGet, localSet, isMac } from './util.js';
+
+const addKey = (e) => (isMac ? e.metaKey : e.ctrlKey); // ⌘-click on a Mac, Ctrl-click elsewhere
 
 export class ProjectTree {
   constructor(ide, el) {
@@ -110,12 +112,12 @@ export class ProjectTree {
     if (!n.dir && ctx.src && /\.(java|groovy|kt)$/.test(n.name)) label = n.name.replace(/\.(java|groovy|kt)$/, '');
     const dirty = !n.dir && this.ide.editors.tabs.some((t) => t.rel === n.path && this.ide.editors.isDirty(t));
     const el = h('div', {
-      class: `row${this.selected === n.path ? ' selected' : ''}${n.excluded || ctx.excluded ? ' excluded' : ''}${n.module ? ' module' : ''}${activeRel === n.path ? ' current' : ''}${dirty ? ' dirty' : ''}${!n.dir && this.ide.git ? this.ide.git.cls(n.path) : ''}`,
+      class: `row${this.selected === n.path || this.multi?.has(n.path) ? ' selected' : ''}${n.excluded || ctx.excluded ? ' excluded' : ''}${n.module ? ' module' : ''}${activeRel === n.path ? ' current' : ''}${dirty ? ' dirty' : ''}${!n.dir && this.ide.git ? this.ide.git.cls(n.path) : ''}`,
       style: { paddingLeft: depth * 16 + 4 + 'px' },
       title: n.path,
-      onclick: (e) => { this.select(n.path); if (n.dir && e.detail === 1 && e.offsetX < depth * 16 + 24) this.toggle(n); else if (!n.dir) this.ide.editors.open(n.path, { focus: false }); },
+      onclick: (e) => { if (addKey(e)) { e.preventDefault(); this.toggleMulti(n.path); return; } this.select(n.path); if (n.dir && e.detail === 1 && e.offsetX < depth * 16 + 24) this.toggle(n); else if (!n.dir) this.ide.editors.open(n.path, { focus: false }); },
       ondblclick: () => { if (n.dir) this.toggle(n); else this.ide.editors.open(n.path); },
-      oncontextmenu: (e) => { e.preventDefault(); this.select(n.path); this.menu(e, n); },
+      oncontextmenu: (e) => { e.preventDefault(); if (!this.selection().includes(n.path)) this.select(n.path); this.menu(e, n); },
     },
     h('span', { class: `twisty${n.dir ? (open ? ' open' : '') : ' leaf'}` }, '▶'),
     icon,
@@ -127,9 +129,35 @@ export class ProjectTree {
 
   select(path) {
     this.selected = path;
+    this.multi?.clear();
     for (const r of this.el.querySelectorAll('.row.selected')) r.classList.remove('selected');
     const idx = this.rows ? this.rows.findIndex((n) => n.path === path) : -1;
     if (idx >= 0) { const el = this.el.children[idx]; el.classList.add('selected'); el.scrollIntoView({ block: 'nearest' }); }
+  }
+
+  /** ⌘-click (Ctrl-click): adds a row to the selection, or takes it out. */
+  toggleMulti(path) {
+    this.multi ||= new Set();
+    if (path === this.selected) { const [next] = this.multi; this.selected = next ?? null; if (next) this.multi.delete(next); }
+    else if (this.multi.has(path)) this.multi.delete(path);
+    else if (this.selected == null) this.selected = path;
+    else this.multi.add(path);
+    const sel = new Set(this.selection());
+    (this.rows || []).forEach((n, i) => this.el.children[i]?.classList.toggle('selected', sel.has(n.path)));
+  }
+  /** The selected paths: the row selected last by a plain click first. */
+  selection() { return [this.selected, ...(this.multi || [])].filter((p) => p != null); }
+  /** The selected files (not folders). */
+  selectedFiles() {
+    const byPath = new Map((this.rows || []).map((n) => [n.path, n]));
+    return this.selection().filter((p) => byPath.get(p) && !byPath.get(p).dir);
+  }
+  /** ⌘D: two files selected → compare them; one → pick the other. */
+  compareSelected() {
+    const files = this.selectedFiles();
+    if (files.length === 2) return this.ide.git.compareTwoFiles(files[0], files[1]);
+    if (files.length === 1) return this.ide.git.compareFileWithPicked(files[0]);
+    toast(`Select two files to compare (${isMac ? '⌘' : 'Ctrl'}-click the second)`, 'warn');
   }
 
   // Expand all ancestors of a file and select it
@@ -199,6 +227,7 @@ export class ProjectTree {
     } else if (e.key === 'Enter' && n) { if (n.dir) this.toggle(n); else this.ide.editors.open(n.path); e.preventDefault(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && (e.metaKey || e.key === 'Delete') && n) { this.deleteNode(n); e.preventDefault(); }
     else if (e.key === 'F2' || (e.shiftKey && e.key === 'F6')) { if (n) this.renameNode(n); e.preventDefault(); }
+    else if (addKey(e) && !e.shiftKey && !e.altKey && e.code === 'KeyD') { this.compareSelected(); e.preventDefault(); e.stopPropagation(); }
   }
 
   // ------------------------------------------------------------ menu & ops
@@ -207,7 +236,17 @@ export class ProjectTree {
   menu(e, n) {
     const dir = this.dirOf(n);
     const pkg = packageFor(dir);
+    const files = this.selectedFiles();
+    const M = isMac ? '⌘' : 'Ctrl+';
+    const compare = files.length === 2
+      ? [{ label: `Compare Files: ${basename(files[0])} ↔ ${basename(files[1])}`, key: `${M}D`, run: () => this.ide.git.compareTwoFiles(files[0], files[1]) }, '-']
+      : !n.dir ? [
+        { label: 'Compare With…', key: `${M}D`, run: () => this.ide.git.compareFileWithPicked(n.path) },
+        { label: 'Compare with Clipboard', run: () => this.ide.git.compareWithClipboard(n.path) },
+        '-'] : [];
+    if (files.length > 2) compare.unshift({ label: `${files.length} files selected: compare works on two`, run: () => {} }, '-');
     contextMenu(e.clientX, e.clientY, [
+      ...compare,
       pkg !== null && { label: 'New Java Class…', run: () => this.newClass(dir, pkg, 'java') },
       pkg !== null && { label: 'New Groovy Class…', run: () => this.newClass(dir, pkg, 'groovy') },
       { label: 'New File…', run: () => this.newFile(dir, false) },

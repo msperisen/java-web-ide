@@ -347,6 +347,12 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .diff-head { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-bottom: 1px solid var(--border); background: var(--bg-panel); font-size: 12.5px; min-height: 30px; white-space: nowrap; }
 .diff-head .spacer { flex: 1; }
 .diff-head .tb-btn { min-width: 24px; }
+.diff-nav { display: inline-flex; align-items: center; gap: 2px; padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--border-soft); }
+.diff-nav .tb-btn { font-size: 14px; }
+.diff-changes { min-width: 72px; }
+.diff-hint { position: absolute; left: 50%; transform: translateX(-50%); z-index: 10; padding: 7px 14px; border-radius: 6px; background: var(--bg-panel); border: 1px solid var(--accent); box-shadow: var(--shadow); font-size: 12.5px; color: var(--fg); white-space: nowrap; pointer-events: none; }
+.diff-hint.top { top: 40px; } .diff-hint.bottom { bottom: 18px; }
+.diff-hint[hidden] { display: none; }
 .diff-count { color: var(--fg-muted); font-family: var(--mono); font-size: 11.5px; margin: 0 6px; }
 .diff-file { font-weight: 600; }
 .diff-dir { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

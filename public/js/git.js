@@ -402,11 +402,13 @@ export class Git {
     cs.files.forEach((f, i) => {
       const d = dirname(f.path);
       if (d !== dir) { list.append(h('div', { class: 'git-group dir' }, '▾ ', d || '/')); dir = d; }
-      list.append(this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
+      const row = this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
         { label: 'Show Diff', run: () => this.diff.open(i) },
         this.ideRel(cs.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File (working tree)', run: () => this.ide.editors.open(this.ideRel(cs.repo, f.path)) },
         { label: 'Show History', run: () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) },
-      ]) }));
+      ]) });
+      row.dataset.i = i;
+      list.append(row);
     });
     list.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(cs.files.length - 1, cs.index + (e.key === 'ArrowDown' ? 1 : -1))); cs.index = n; this.diff.open(n, { focusList: true }); }
@@ -414,7 +416,21 @@ export class Git {
     });
     if (!cs.files.length) list.append(h('div', { class: 'empty' }, 'No differences.'));
     view.replaceChildren(h('div', { class: 'rv' }, head, list));
+    this.shownCompare = cs;
     this.ide.bottom.show('compare');
+  }
+  /** The file in view, selected in the Compare list without redrawing it (it keeps its scroll). */
+  markCompare() {
+    const cs = this.compareState;
+    if (!cs) return;
+    if (this.shownCompare !== cs || !this.ide.bottom.views.compare.querySelector('.git-files')) return this.renderCompare();
+    if (this.ide.bottom.current !== 'compare') this.ide.bottom.show('compare');
+    const open = this.diff.isOpen();
+    for (const r of this.ide.bottom.views.compare.querySelectorAll('.git-file')) {
+      const on = open && Number(r.dataset.i) === cs.index;
+      r.classList.toggle('selected', on);
+      if (on) r.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // ---------------------------------------------------------------- history
@@ -600,9 +616,10 @@ export class Git {
 }
 
 // ==================================================================== diff viewer
-// Over the editor: Monaco's diff editor for one file of the comparison in view, with the
-// list of files in the Compare tool window. F7 / ⇧F7: next / previous change; ⌥⌘↓ / ⌥⌘↑
-// (or the buttons): next / previous file; Esc: back to the editor.
+// Over the editor: Monaco's diff editor for one file of the comparison, with the list of
+// files in the Compare tool window. Navigation, as IntelliJ's: ← → previous / next file,
+// ↑ ↓ previous / next change (F7 / ⇧F7). At the last change, "next" says that pressing it
+// again goes on to the next file (and at the first change, back to the previous file's last).
 class DiffViewer {
   constructor(ide, git) {
     this.ide = ide;
@@ -610,29 +627,81 @@ class DiffViewer {
     this.el = h('div', { id: 'diffview', hidden: true });
     this.head = h('div', { class: 'diff-head' });
     this.box = h('div', { class: 'diff-box' });
-    this.el.append(this.head, this.box);
+    this.hint = h('div', { class: 'diff-hint', hidden: true });
+    this.el.append(this.head, this.box, this.hint);
     document.getElementById('editor-wrap').append(this.el);
     this.inline = localGet('diff.inline', false);
     this.editor = null;
     this.seq = 0;
+    this.armed = null; // 'next' | 'prev': the edge was hit, once more moves to the other file
     this.el.addEventListener('keydown', (e) => {
+      const mod = e.altKey && (e.metaKey || e.ctrlKey);
       if (e.key === 'Escape') { e.preventDefault(); this.close(); }
-      else if (e.key === 'F7') { e.preventDefault(); this.editor?.goToDiff(e.shiftKey ? 'previous' : 'next'); }
-      else if (e.altKey && (e.metaKey || e.ctrlKey) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); this.step(e.key === 'ArrowDown' ? 1 : -1); }
+      else if (e.key === 'F7') { e.preventDefault(); this.change(e.shiftKey ? -1 : 1); }
+      else if (mod && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); e.stopPropagation(); this.change(e.key === 'ArrowDown' ? 1 : -1); }
+      else if (mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); e.stopPropagation(); this.step(e.key === 'ArrowRight' ? 1 : -1); }
     }, true);
+    this.box.addEventListener('mousedown', () => this.disarm());
   }
   isOpen() { return !this.el.hidden; }
   close() {
     this.el.hidden = true;
-    this.git.renderCompare();
+    this.disarm();
+    this.git.markCompare();
     this.ide.editors.editor.focus();
   }
-  step(d) {
+  /** Previous / next file; `at`: the change to show there ('first' | 'last'). */
+  step(d, at = 'first') {
     const cs = this.git.compareState;
     if (!cs) return;
     const n = cs.index + d;
-    if (n < 0 || n >= cs.files.length) return toast(d > 0 ? 'Last file' : 'First file');
-    this.open(n);
+    if (n < 0 || n >= cs.files.length) return this.say(d > 0 ? 'This is the last file.' : 'This is the first file.');
+    this.open(n, { at });
+  }
+  // ---- changes
+  changes() {
+    // where each change starts in the modified side (a deletion: the line after which it was)
+    return (this.editor?.getLineChanges() || []).map((c) => Math.max(1, c.modifiedStartLineNumber || 1));
+  }
+  line() { return this.editor.getModifiedEditor().getPosition()?.lineNumber || 1; }
+  goLine(line) {
+    const ed = this.editor.getModifiedEditor();
+    ed.setPosition({ lineNumber: line, column: 1 });
+    ed.revealLineInCenter(line);
+    this.renderCount();
+  }
+  change(d) {
+    if (!this.editor) return;
+    const cs = this.git.compareState;
+    const starts = this.changes();
+    const line = this.line();
+    const target = d > 0 ? starts.find((s) => s > line) : [...starts].reverse().find((s) => s < line);
+    if (target != null) { this.disarm(); this.goLine(target); return; }
+    // at the edge: say so first, then go on to the next / previous file
+    const dir = d > 0 ? 'next' : 'prev';
+    const other = cs?.files[cs.index + d];
+    if (!other) { this.disarm(); return this.say(d > 0 ? 'The last change of the last file.' : 'The first change of the first file.'); }
+    if (this.armed === dir) { this.disarm(); return this.step(d, d > 0 ? 'first' : 'last'); }
+    this.armed = dir;
+    const key = d > 0 ? '↓ (F7)' : '↑ (⇧F7)';
+    this.say(h('span', {}, d > 0 ? 'Last change in this file. ' : 'First change in this file. ', `Press ${key} again to go to the ${d > 0 ? 'next' : 'previous'} file: `, h('b', {}, basename(other.path))), d > 0 ? 'bottom' : 'top', 4000);
+  }
+  disarm() { this.armed = null; this.hint.hidden = true; }
+  say(msg, where = 'bottom', ms = 2500) {
+    this.hint.replaceChildren(msg);
+    this.hint.className = 'diff-hint ' + where;
+    this.hint.hidden = false;
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => { this.hint.hidden = true; this.armed = null; }, ms);
+  }
+  renderCount() {
+    const el = this.head.querySelector('.diff-changes');
+    if (!el || !this.editor) return;
+    const starts = this.changes();
+    const line = this.line();
+    let i = 0;
+    starts.forEach((s, k) => { if (s <= line) i = k + 1; });
+    el.textContent = starts.length ? `change ${Math.max(i, 1)}/${starts.length}` : 'no changes';
   }
   ensureEditor() {
     if (this.editor) return;
@@ -641,14 +710,17 @@ class DiffViewer {
       fontSize: 13, minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true,
       ignoreTrimWhitespace: false, hideUnchangedRegions: { enabled: localGet('diff.collapse', false) },
     });
+    this.editor.getModifiedEditor().onDidChangeCursorPosition(() => this.renderCount());
   }
-  async open(index, { focusList = false } = {}) {
+  async open(index, { focusList = false, at = 'first' } = {}) {
     const cs = this.git.compareState;
     if (!cs || !cs.files[index]) return;
     cs.index = index;
+    this.disarm();
     const f = cs.files[index];
     const my = ++this.seq;
     const repo = cs.repo;
+    this.git.markCompare();
     const get = (rev, p) => (p ? api.get(`api/git/show?${q({ repo, rev, path: p })}`) : Promise.resolve({ text: null, missing: true }));
     const [A, B] = await Promise.all([
       f.kind === 'added' || f.kind === 'untracked' ? { text: '', missing: true } : get(cs.a, f.from || f.path),
@@ -665,30 +737,39 @@ class DiffViewer {
     if (old) { old.original.dispose(); old.modified.dispose(); }
     this.renderHead(f);
     this.el.hidden = false;
-    this.git.renderCompare();
     if (focusList) this.ide.bottom.views.compare.querySelector('.git-files')?.focus();
     else this.editor.getModifiedEditor().focus();
-    // to the first change, once the diff is computed
-    const d = this.editor.onDidUpdateDiff(() => { d.dispose(); if (my === this.seq && this.editor.getLineChanges()?.length) this.editor.goToDiff('next'); });
+    // to the first (or last) change, once the diff is computed
+    const d = this.editor.onDidUpdateDiff(() => {
+      d.dispose();
+      if (my !== this.seq) return;
+      const starts = this.changes();
+      if (starts.length) this.goLine(at === 'last' ? starts[starts.length - 1] : starts[0]);
+      else this.renderCount();
+    });
   }
   renderHead(f) {
     const cs = this.git.compareState;
     const rel = this.git.ideRel(cs.repo, f.path);
-    const b = (label, title, run, cls = '') => h('button', { class: 'tb-btn ' + cls, title, onclick: run }, label);
+    const b = (label, title, run, cls = '') => h('button', { class: 'tb-btn ' + cls, title, onmousedown: (e) => e.preventDefault(), onclick: run }, label);
+    const M = isMac ? '⌥⌘' : 'Ctrl+Alt+';
     this.head.replaceChildren(
-      b('✕', 'Close (Esc)', () => this.close()),
-      b('↑', `Previous file (${isMac ? '⌥⌘↑' : 'Ctrl+Alt+↑'})`, () => this.step(-1)),
-      b('↓', `Next file (${isMac ? '⌥⌘↓' : 'Ctrl+Alt+↓'})`, () => this.step(1)),
-      h('span', { class: 'diff-count' }, `${cs.index + 1}/${cs.files.length}`),
+      h('span', { class: 'diff-nav' },
+        b('←', `Previous file (${M}←)`, () => this.step(-1)),
+        b('→', `Next file (${M}→)`, () => this.step(1)),
+        h('span', { class: 'diff-count', title: 'File' }, `${cs.index + 1}/${cs.files.length}`)),
+      h('span', { class: 'diff-nav' },
+        b('↑', `Previous change (⇧F7, ${M}↑); at the first one, again: the previous file`, () => this.change(-1)),
+        b('↓', `Next change (F7, ${M}↓); at the last one, again: the next file`, () => this.change(1)),
+        h('span', { class: 'diff-count diff-changes' }, '')),
       h('span', { class: `diff-file git-${f.kind}` }, basename(f.path)),
       h('span', { class: 'muted diff-dir' }, dirname(f.path) + (f.from ? `  ← ${f.from}` : '')),
       h('span', { class: 'spacer' }),
-      b('⇡', 'Previous change (⇧F7)', () => this.editor.goToDiff('previous')),
-      b('⇣', 'Next change (F7)', () => this.editor.goToDiff('next')),
-      b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); }),
-      b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
-      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line', () => { const line = this.editor.getModifiedEditor().getPosition()?.lineNumber || 1; this.el.hidden = true; this.ide.editors.open(rel, { line }); }) : null,
       h('span', { class: 'diff-sides' }, h('span', { class: 'side a' }, cs.labelA), ' ↔ ', h('span', { class: 'side b' }, cs.labelB)),
+      b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); this.renderCount(); }),
+      b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
+      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line', () => { const line = this.line(); this.el.hidden = true; this.ide.editors.open(rel, { line }); }) : null,
+      b('✕', 'Close (Esc)', () => this.close()),
     );
   }
 }

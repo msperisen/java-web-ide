@@ -139,8 +139,11 @@ nested ones):
   directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
   tool window lists the files with `+/−` counts, grouped by folder; a click opens the
   **diff viewer** over the editor (Monaco's diff editor, side by side or unified, unchanged
-  regions collapsible): F7 / ⇧F7 next / previous change, ⌥⌘↓ / ⌥⌘↑ (or ↑ ↓ in the list) next /
-  previous file, *Open* goes to the file at that line, Esc closes;
+  regions collapsible). Its navigation is on the left, as in IntelliJ: ← → previous / next
+  file (⌥⌘← / ⌥⌘→, or ↑ ↓ in the list), ↑ ↓ previous / next change (⇧F7 / F7, ⌥⌘↑ / ⌥⌘↓).
+  At the last change, ↓ says so and pressing it again opens the next file at its first
+  change (↑ at the first change: the previous file at its last). The list keeps its scroll
+  and selects the file in view. *Open* goes to the file at that line, Esc closes;
 - **history** of a branch or of the current file; a commit's changes in the same viewer;
   *Compare Current File with Branch…*;
 - **worktrees** (*Git: Worktrees…*): list, open, remove, and create one, on a new branch (from
@@ -178,7 +181,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Find / Problems window | ⌘3 / ⌘6 | | Duplicate / Delete line | ⌘D / ⌘⌫ |
 | Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
 | Git: Commit window / Push | ⌘K / ⇧⌘K | | Diff: next / prev change | F7 / ⇧F7 |
-| Git: branches | click `⎇` in the status bar | | Diff: next / prev file | ⌥⌘↓ / ⌥⌘↑ |
+| Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works

@@ -2,7 +2,13 @@
 // java-web-ide server: serves the UI, the workspace file API, project search,
 // the built-in Java/Groovy index, and a WebSocket bridge to Eclipse JDT LS.
 //
-// Usage: node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]
+// Usage: node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp] [--fixed-root]
+//
+// Embedded use (e.g. the atf-web workspace in ./atf-workspace): started with --port 0 it
+// picks a free port and, when started by a parent with an IPC channel, reports it as
+// {type: 'listening', port}; IDE_TOKEN in the environment makes every request (pages,
+// API, WebSocket) need the header X-IDE-Token with that value (the parent's proxy adds
+// it); --fixed-root (or IDE_FIXED_ROOT=1) keeps it on its folder (no Open Folder).
 
 import express from 'express';
 import fs from 'node:fs';
@@ -16,20 +22,29 @@ import { Workspace, httpError } from './workspace.js';
 import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
 import { JdtlsBridge } from './lsp.js';
+import * as G from './git.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
 
 // ------------------------------------------------------------------ CLI
 const argv = process.argv.slice(2);
-const opt = { port: Number(process.env.PORT) || 8090, host: process.env.HOST || '127.0.0.1', lsp: true, dir: null };
+const opt = {
+  port: process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 8090,
+  host: process.env.HOST || '127.0.0.1',
+  lsp: true,
+  dir: null,
+  token: process.env.IDE_TOKEN || null,
+  fixedRoot: process.env.IDE_FIXED_ROOT === '1',
+};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--port' || a === '-p') opt.port = Number(argv[++i]);
   else if (a === '--host') opt.host = argv[++i];
   else if (a === '--no-lsp') opt.lsp = false;
+  else if (a === '--fixed-root') opt.fixedRoot = true;
   else if (a === '--help' || a === '-h') {
-    console.log('Usage: java-web-ide [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]');
+    console.log('Usage: java-web-ide [directory] [--port 8090 (0: any free port)] [--host 127.0.0.1] [--no-lsp] [--fixed-root]');
     process.exit(0);
   } else if (!a.startsWith('-')) opt.dir = a;
 }
@@ -120,8 +135,11 @@ function hostOk(req) {
   const h = String(req.headers.host || '').replace(/:\d+$/, '');
   return LOOPBACK.has(h);
 }
+// IDE_TOKEN set (started by a parent that proxies to it): nothing without the token
+const tokenOk = (req) => !opt.token || req.headers['x-ide-token'] === opt.token;
 app.use((req, res, next) => {
   if (!hostOk(req)) return res.status(403).send('Forbidden host');
+  if (!tokenOk(req)) return res.status(403).send('Forbidden');
   if (req.path.startsWith('/api/') && req.get('X-IDE') !== '1') return res.status(403).json({ error: 'Missing X-IDE header' });
   next();
 });
@@ -146,11 +164,13 @@ app.get('/api/project', route(() => ({
   home: os.homedir(),
   rootUri: pathToFileURL(ws.root).href,
   search: searchEngine(),
+  fixedRoot: opt.fixedRoot,
   lsp: lsp ? lsp.status() : null,
   index: { ...indexing, stats: index.stats() },
 })));
 
 app.post('/api/project', route(async (req) => {
+  if (opt.fixedRoot) throw httpError(403, 'This IDE is fixed to ' + ws.root);
   const dir = path.resolve(String(req.body.root || '').replace(/^~(?=$|\/)/, os.homedir()));
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw httpError(400, 'Not a directory: ' + dir);
   ws.close();
@@ -215,6 +235,46 @@ app.get('/api/index/workspace-symbols', route((req) => index.workspaceSymbols(St
 app.get('/api/index/endpoints', route(() => index.endpoints()));
 app.get('/api/index/stats', route(() => ({ ...indexing, stats: index.stats() })));
 
+// ---- git (server/git.js): only in the repositories of this workspace
+let repoCache = { at: 0, root: null, list: [] };
+async function repos() {
+  if (repoCache.root !== ws.root || Date.now() - repoCache.at > 10_000) repoCache = { at: Date.now(), root: ws.root, list: await G.repositories(ws.root) };
+  return repoCache.list;
+}
+async function repoOf(dir) {
+  const list = await repos();
+  const r = list.find((x) => x.dir === dir) || (!dir && list[0]);
+  if (!r) {
+    repoCache.at = 0; // a repository made meanwhile (git init, a clone)
+    const again = (await repos()).find((x) => x.dir === dir);
+    if (!again) throw httpError(404, dir ? 'not a repository of this workspace: ' + dir : 'no git repository in this workspace');
+    return again.dir;
+  }
+  return r.dir;
+}
+const gitRoute = (fn) => route(async (req) => {
+  const b = req.method === 'GET' ? req.query : req.body || {};
+  const out = await fn(await repoOf(b.repo ? String(b.repo) : ''), b);
+  if (req.method !== 'GET') { broadcast({ type: 'git', repo: b.repo || null }); }
+  return out;
+});
+app.get('/api/git/repos', route(async () => ({ root: ws.root, repos: await repos() })));
+app.get('/api/git/status', gitRoute((repo) => G.status(repo)));
+app.get('/api/git/refs', gitRoute((repo) => G.refs(repo)));
+app.get('/api/git/log', gitRoute((repo, q) => G.log(repo, { rev: q.rev || 'HEAD', limit: q.limit, skip: q.skip, file: q.file || null })));
+app.get('/api/git/commit', gitRoute((repo, q) => G.commitInfo(repo, q.rev)));
+app.get('/api/git/changes', gitRoute((repo, q) => G.changes(repo, q.a, q.b || G.WORKTREE, { mode: q.mode === '...' ? '...' : '..' })));
+app.get('/api/git/show', gitRoute((repo, q) => G.show(repo, q.rev, q.path)));
+app.get('/api/git/worktrees', gitRoute(async (repo) => ({ main: await G.mainClone(repo), worktrees: await G.worktrees(repo) })));
+app.post('/api/git/commit', gitRoute((repo, b) => G.commit(repo, b)));
+app.post('/api/git/rollback', gitRoute((repo, b) => G.rollback(repo, b)));
+app.post('/api/git/checkout', gitRoute((repo, b) => G.checkout(repo, b)));
+app.post('/api/git/fetch', gitRoute((repo) => G.fetchAll(repo)));
+app.post('/api/git/pull', gitRoute((repo, b) => G.pull(repo, b)));
+app.post('/api/git/push', gitRoute((repo, b) => G.push(repo, b)));
+app.post('/api/git/worktree/add', gitRoute((repo, b) => G.worktreeAdd(repo, b)));
+app.post('/api/git/worktree/remove', gitRoute((repo, b) => G.worktreeRemove(repo, b)));
+
 app.post('/api/lsp/restart', route(() => { startLsp(); return { ok: true }; }));
 app.post('/api/lsp/clean', route(async () => {
   // wipe the jdtls workspace data (fixes most "stuck import" problems)
@@ -232,7 +292,7 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 wss.on('connection', (sock, req) => {
   const origin = req.headers.origin;
   const loopbackBind = ['127.0.0.1', 'localhost', '::1'].includes(opt.host);
-  if (!hostOk(req) || (loopbackBind && origin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin))) {
+  if (!hostOk(req) || !tokenOk(req) || (loopbackBind && origin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin))) {
     sock.close(1008, 'forbidden origin');
     return;
   }
@@ -259,10 +319,13 @@ buildIndex();
 startLsp();
 
 server.listen(opt.port, opt.host, () => {
-  const url = `http://${opt.host === '0.0.0.0' ? 'localhost' : opt.host}:${opt.port}/`;
+  const port = server.address().port;
+  if (process.send) process.send({ type: 'listening', port });
+  const url = `http://${opt.host === '0.0.0.0' ? 'localhost' : opt.host}:${port}/`;
   console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  jdtls         ${lsp && lsp.available ? (opt.lsp ? 'enabled (' + lsp.launcher.via + ')' : 'disabled') : 'not found – built-in index only'}\n  search        ${searchEngine()}\n`);
 });
 
 const shutdown = () => { try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('disconnect', shutdown); // the parent that started us (IPC) is gone

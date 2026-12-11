@@ -6,8 +6,12 @@ export class Emitter {
   emit(ev, ...args) { for (const fn of this.handlers.get(ev) || []) { try { fn(...args); } catch (e) { console.error(e); } } }
 }
 
+// Every URL is relative to the page ('/api/x' is taken as 'api/x'), so the IDE also runs
+// under a sub-path, e.g. /app/java-ide/i/<id>/ inside atf-web.
+export const rel = (url) => new URL(String(url).replace(/^\/+/, ''), document.baseURI).href;
+
 async function call(method, url, body) {
-  const res = await fetch(url, {
+  const res = await fetch(rel(url), {
     method,
     headers: { 'X-IDE': '1', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -49,7 +53,9 @@ export class Socket extends Emitter {
     this.connect();
   }
   connect() {
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    const u = new URL(rel('ws'));
+    u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(u.href);
     this.ws = ws;
     ws.onopen = () => {
       this.connected = true;

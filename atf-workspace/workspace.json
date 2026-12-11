@@ -1,0 +1,35 @@
+{
+  "title": "IDE",
+  "icon": "☕",
+  "version": "0.1",
+  "api": 1,
+  "search": true,
+  "opens": ["file"],
+  "settings": [
+    {
+      "key": "lsp",
+      "type": "bool",
+      "label": "Java language server (jdtls)",
+      "default": true,
+      "help": "Off: Java and Groovy use the built-in index only (less memory, no diagnostics or rename). Applies to IDEs started afterwards."
+    },
+    {
+      "key": "idle_minutes",
+      "type": "number",
+      "label": "Stop an unused IDE after (minutes)",
+      "default": 30,
+      "min": 0,
+      "max": 1440,
+      "help": "An IDE no browser tab has open is stopped after this long (0: never). It starts again when you open it."
+    },
+    {
+      "key": "max_running",
+      "type": "number",
+      "label": "IDEs running at most",
+      "default": 4,
+      "min": 1,
+      "max": 20,
+      "help": "Each runs its own language server (about 0.5–1.5 GB). Opening one more stops the one used longest ago."
+    }
+  ]
+}

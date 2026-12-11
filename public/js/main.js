@@ -10,6 +10,7 @@ import { Editors } from './editors.js';
 import { ProjectTree } from './tree.js';
 import { BottomPanel, StructureView, EndpointsView } from './panels.js';
 import { Dialogs } from './dialogs.js';
+import { Git } from './git.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -27,6 +28,10 @@ async function boot() {
 
   const ide = { project, theme: localGet('theme', 'dark'), toast };
   window.ide = ide; // handy for debugging
+  // Embedded in a page of the same origin (the atf-web workspace, atf-workspace/): that page
+  // offers hooks (ask a coordinator, open a shell) as window.__javaIdeHost.
+  ide.host = (() => { try { return window.parent !== window ? window.parent.__javaIdeHost || null : null; } catch { return null; } })();
+  if (ide.host) document.documentElement.dataset.embedded = '1';
   document.documentElement.dataset.theme = ide.theme;
 
   ide.socket = new Socket();
@@ -36,6 +41,7 @@ async function boot() {
   ide.intel = new Intel(ide);
   registerProviders(ide.intel);
   ide.bottom = new BottomPanel(ide);
+  ide.git = new Git(ide);
   ide.tree = new ProjectTree(ide, $('#tree'));
   ide.structure = new StructureView(ide, $('#structure'));
   ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
@@ -65,6 +71,7 @@ async function boot() {
   // ------------------------------------------------------------ toolbar
   $('#btn-project').onclick = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
+    if (project.fixedRoot) { toast(project.root); return; } // fixed to its folder (embedded)
     contextMenu(r.left, r.bottom + 4, [
       { label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
       '-',
@@ -190,6 +197,36 @@ async function boot() {
   }
   ide.editors.back = []; ide.editors.fwd = [];
   updateNavButtons();
+  ide.git.load();
+
+  // what the embedding page may call (same origin): open a file, ask what is shown
+  window.ideBridge = {
+    project,
+    open: (rel, opts = {}) => ide.editors.open(rel, opts),
+    active: () => {
+      const t = ide.editors.active;
+      if (!t || t.rel == null) return null;
+      const s = ide.editors.editor.getSelection();
+      return { rel: t.rel, line: s ? s.startLineNumber : 1, endLine: s ? s.endLineNumber : 1, selection: s && !s.isEmpty() ? t.model.getValueInRange(s) : '' };
+    },
+  };
+  ide.host?.ready?.(window, window.ideBridge);
+}
+
+// The selection (or the line) with where it is, and a question, to the coordinator of the
+// plan the embedding page shows (atf-web: atf.askCoordinator).
+async function askCoordinator(ide) {
+  const t = ide.editors.active;
+  if (!t || t.rel == null) { ide.toast('Open a file of the project first'); return; }
+  const sel = ide.editors.editor.getSelection();
+  const from = sel.startLineNumber, to = sel.isEmpty() ? from : sel.endLineNumber;
+  const question = await ide.dialogs.prompt('Ask the ATF Coordinator', `Your question about ${t.rel}:${from}${to !== from ? '-' + to : ''}`);
+  if (!question) return;
+  const code = sel.isEmpty() ? t.model.getLineContent(from) : t.model.getValueInRange(sel);
+  const lang = t.model.getLanguageId();
+  const text = `${question}\n\nIn ${ide.project.root}/${t.rel}, lines ${from}-${to}:\n\`\`\`${lang}\n${code}\n\`\`\``;
+  const ok = await ide.host.ask?.(window, text);
+  if (!ok) ide.toast('No coordinator to ask: start one for this plan in the cockpit', 'error');
 }
 
 // ====================================================================== actions
@@ -250,7 +287,24 @@ function createActions(ide) {
     { id: 'problemsView', label: 'Problems', key: `${C}6`, global: { mod: true, code: 'Digit6' }, run: () => ide.bottom.toggle('problems') },
     { id: 'hideBottom', label: 'Hide Tool Window', key: `${S}Esc`, global: { shift: true, code: 'Escape' }, run: () => ide.bottom.hide() },
     { id: 'selectInProject', label: 'Select Opened File in Project View', key: `${A}F1`, global: { alt: true, code: 'F1' }, run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
-    { id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
+    // git (git.js)
+    { id: 'gitCommit', label: 'Git: Commit…', key: `${C}K`, global: { mod: true, code: 'KeyK' }, run: () => ide.git.showCommit() },
+    { id: 'gitPush', label: 'Git: Push', key: `${S}${C}K`, global: { mod: true, shift: true, code: 'KeyK' }, run: () => ide.git.push() },
+    { id: 'gitPull', label: 'Git: Update Project (Pull)…', run: () => ide.git.pull() },
+    { id: 'gitFetch', label: 'Git: Fetch', run: () => ide.git.fetch() },
+    { id: 'gitBranches', label: 'Git: Branches…', run: () => ide.git.branchesPopup() },
+    { id: 'gitNewBranch', label: 'Git: New Branch…', run: () => ide.git.newBranch() },
+    { id: 'gitCompare', label: 'Git: Compare Branches, Tags or Commits…', run: () => ide.git.compareDialog() },
+    { id: 'gitLocalDiff', label: 'Git: Show Local Changes as Diff', run: () => ide.git.compare('HEAD') },
+    { id: 'gitFileHistory', label: 'Git: Show History for Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.historyOfFile(t.rel); } },
+    { id: 'gitFileDiff', label: 'Git: Compare Current File with Branch…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWith(t.rel); } },
+    { id: 'gitWorktrees', label: 'Git: Worktrees…', run: () => ide.git.worktreesDialog() },
+    ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
+    // embedded in atf-web: its coordinator and terminals
+    ...(ide.host ? [
+      { id: 'askCoordinator', label: 'Ask the ATF Coordinator About This…', key: `${Ct}${A}A`, editor: [KM.WinCtrl | KM.Alt | KC.KeyA], run: () => askCoordinator(ide) },
+      { id: 'shellHere', label: 'Open Terminal in This File’s Folder', key: `${A}F12`, global: { alt: true, code: 'F12' }, run: () => ide.host.shell?.(window, ide.editors.active?.rel ?? '') },
+    ] : []),
     { id: 'shortcuts', label: 'Keyboard Shortcuts', run: () => ide.dialogs.shortcuts() },
     { id: 'restartLsp', label: 'Restart Java Language Server', run: () => api.post('/api/lsp/restart') },
     // editor

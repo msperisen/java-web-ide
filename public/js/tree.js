@@ -110,7 +110,7 @@ export class ProjectTree {
     if (!n.dir && ctx.src && /\.(java|groovy|kt)$/.test(n.name)) label = n.name.replace(/\.(java|groovy|kt)$/, '');
     const dirty = !n.dir && this.ide.editors.tabs.some((t) => t.rel === n.path && this.ide.editors.isDirty(t));
     const el = h('div', {
-      class: `row${this.selected === n.path ? ' selected' : ''}${n.excluded || ctx.excluded ? ' excluded' : ''}${n.module ? ' module' : ''}${activeRel === n.path ? ' current' : ''}${dirty ? ' dirty' : ''}`,
+      class: `row${this.selected === n.path ? ' selected' : ''}${n.excluded || ctx.excluded ? ' excluded' : ''}${n.module ? ' module' : ''}${activeRel === n.path ? ' current' : ''}${dirty ? ' dirty' : ''}${!n.dir && this.ide.git ? this.ide.git.cls(n.path) : ''}`,
       style: { paddingLeft: depth * 16 + 4 + 'px' },
       title: n.path,
       onclick: (e) => { this.select(n.path); if (n.dir && e.detail === 1 && e.offsetX < depth * 16 + 24) this.toggle(n); else if (!n.dir) this.ide.editors.open(n.path, { focus: false }); },

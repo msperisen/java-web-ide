@@ -1,0 +1,694 @@
+// Git in the IDE (server/git.js on the server), IntelliJ-style:
+//  * the branch widget in the status bar → branches, tags, actions (checkout, new branch,
+//    compare, new worktree);
+//  * the Commit tool window (⌘0): changed files with checkboxes, message, commit (and push),
+//    rollback, fetch / pull / push, file colours in the project tree;
+//  * Compare (any two of branches, tags, commits, the working tree; direct or since the
+//    merge base) → the files that differ → a diff viewer to step through them (F7 / ⇧F7
+//    between changes, ⌥⌘↓ / ⌥⌘↑ between files);
+//  * history of a file, a commit's changes;
+//  * worktrees: list, open, remove, create: a plain git worktree, or (inside atf-web, in a
+//    folder that belongs to an ATF plan) an ATF task directory, for an existing or a new task.
+
+import { api } from './api.js';
+import { h, esc, basename, dirname, debounce, contextMenu, toast, localGet, localSet, fileIconClass, isMac } from './util.js';
+import { languageFor } from './languages.js';
+
+const monaco = window.monaco;
+const WT = 'WORKTREE';
+const q = (o) => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+const KIND_LETTER = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', conflict: '!' };
+const ago = (t) => {
+  const s = (Date.now() - t) / 1000;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.round(s / 86400)} d ago`;
+  return new Date(t).toLocaleDateString();
+};
+const revLabel = (r) => (r === WT ? 'Working tree' : /^[0-9a-f]{7,40}$/.test(r) ? r.slice(0, 8) : r);
+const slug = (s) => String(s).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+
+export class Git {
+  constructor(ide) {
+    this.ide = ide;
+    this.repos = [];
+    this.repo = null; // the repository shown (its folder)
+    this.status = null; // of this.repo
+    this.statusByRel = new Map(); // IDE-relative path → kind, all repositories
+    this.compareState = null; // {repo, a, b, mode, files, index}
+    this.refresh = debounce(() => this.load(), 400);
+    ide.socket.on('git', () => this.refresh());
+    ide.socket.on('fs', () => this.refresh());
+    window.addEventListener('focus', () => this.refresh());
+    this.sb = document.getElementById('sb-git');
+    this.sb.onclick = () => this.branchesPopup();
+    // the same in the toolbar (IntelliJ's branch widget next to the project), and Commit / Compare
+    this.tb = document.getElementById('btn-git');
+    this.tb.onclick = () => this.branchesPopup();
+    this.tbCommit = document.getElementById('btn-commit');
+    this.tbCommit.onclick = () => this.showCommit();
+    this.tbCompare = document.getElementById('btn-compare');
+    this.tbCompare.onclick = () => this.compareDialog();
+    this.diff = new DiffViewer(ide, this);
+  }
+
+  // ---------------------------------------------------------------- data
+  get(path, params = {}) { return api.get(`api/git/${path}?${q({ repo: this.repo, ...params })}`); }
+  post(path, body = {}) { return api.post(`api/git/${path}`, { repo: this.repo, ...body }); }
+  /** A repository-relative path as a path of the IDE's folder (null: outside it). */
+  ideRel(repo, p) {
+    const root = this.ide.project.root;
+    const abs = `${repo}/${p}`;
+    return abs.startsWith(root + '/') ? abs.slice(root.length + 1) : null;
+  }
+  repoName(dir = this.repo) { return this.repos.find((r) => r.dir === dir)?.name || basename(dir || ''); }
+
+  async load() {
+    try {
+      const r = await api.get('api/git/repos');
+      this.repos = r.repos;
+    } catch { this.repos = []; }
+    if (!this.repos.length) { this.repo = null; this.status = null; this.renderWidget(); return; }
+    const saved = localGet('git.repo:' + this.ide.project.root);
+    if (!this.repos.some((r) => r.dir === this.repo)) this.repo = this.repos.some((r) => r.dir === saved) ? saved : this.repos[0].dir;
+    // every repository's changes (file colours), the shown one's status in full
+    const map = new Map();
+    for (const r of this.repos) {
+      try {
+        const st = await api.get(`api/git/status?${q({ repo: r.dir })}`);
+        if (r.dir === this.repo) this.status = st;
+        for (const f of st.files) { const rel = this.ideRel(r.dir, f.path); if (rel != null) map.set(rel, f.kind); }
+      } catch (e) { if (r.dir === this.repo) this.status = { error: e.message, files: [] }; }
+    }
+    const changed = JSON.stringify([...map]) !== JSON.stringify([...this.statusByRel]);
+    this.statusByRel = map;
+    if (changed) this.ide.tree?.render();
+    this.renderWidget();
+    if (this.ide.bottom.current === 'git') this.renderCommit();
+  }
+  setRepo(dir) {
+    this.repo = dir;
+    localSet('git.repo:' + this.ide.project.root, dir);
+    this.load();
+  }
+  /** The class for a file in the project tree (IntelliJ's colours). */
+  cls(rel) { const k = this.statusByRel.get(rel); return k ? ' git-' + k : ''; }
+
+  renderWidget() {
+    const st = this.status;
+    const none = !this.repo || !st;
+    for (const el of [this.sb, this.tb, this.tbCommit, this.tbCompare]) el.hidden = none;
+    if (none) return;
+    const n = st.files.length;
+    this.tbCommit.textContent = n ? `✓ Commit (${n})` : '✓ Commit';
+    this.tb.replaceChildren(h('span', {}, h('span', { class: 'git-icon' }, '⎇ '), st.branch || (st.commit ? `${st.commit} (detached)` : '?'),
+      st.ahead ? h('span', { class: 'git-ab' }, ` ↑${st.ahead}`) : null, st.behind ? h('span', { class: 'git-ab' }, ` ↓${st.behind}`) : null,
+      h('span', { class: 'caret' }, '▾')));
+    const name = st.branch || (st.commit ? `${st.commit} (detached)` : '?');
+    this.sb.replaceChildren(h('span', {},
+      h('span', { class: 'git-icon' }, '⎇'), ' ',
+      this.repos.length > 1 ? h('span', { class: 'muted' }, this.repoName() + ': ') : null,
+      name,
+      st.ahead ? h('span', { class: 'git-ab' }, ` ↑${st.ahead}`) : null,
+      st.behind ? h('span', { class: 'git-ab' }, ` ↓${st.behind}`) : null,
+      st.operation ? h('span', { class: 'git-op' }, ` ${st.operation.toUpperCase()}`) : null,
+    ));
+    this.sb.title = `${this.repo}\n${st.upstream ? 'tracking ' + st.upstream : 'no upstream'}${st.files.length ? `\n${st.files.length} changed files` : ''}\nClick: branches and git actions`;
+  }
+
+  // ---------------------------------------------------------------- operations
+  async run(label, fn) {
+    this.ide.toast(`${label}…`);
+    try {
+      const r = await fn();
+      if (r?.output) toast(r.output.split('\n').slice(-3).join(' · ').slice(0, 300), 'info', 6000);
+      else this.ide.toast(`${label}: done`);
+      await this.load();
+      return r;
+    } catch (e) {
+      toast(`${label}: ${e.message}`, 'error', 9000);
+      await this.load();
+      return null;
+    }
+  }
+  fetch() { return this.run('Fetch', () => this.post('fetch')); }
+  async pull() {
+    const how = await this.ide.dialogs.choice(`Update ${this.status?.branch || 'this branch'} from ${this.status?.upstream || 'its upstream'}:`, ['Merge', 'Rebase', 'Fast-forward only', 'Cancel']);
+    if (!how || how === 'Cancel') return;
+    return this.run('Pull', () => this.post('pull', { how: how === 'Rebase' ? 'rebase' : how === 'Merge' ? 'merge' : 'ff-only' }));
+  }
+  async push() {
+    await this.ide.editors.saveAll?.();
+    return this.run('Push', () => this.post('push'));
+  }
+  async checkout(ref) {
+    await this.ide.editors.saveAll?.();
+    return this.run(`Checkout ${ref}`, () => this.post('checkout', { ref }));
+  }
+  async newBranch(base = null) {
+    const name = await this.ide.dialogs.prompt('New Branch', `Name of the new branch${base ? ` (from ${base})` : ''}; it is checked out`, '');
+    if (!name) return;
+    await this.ide.editors.saveAll?.();
+    return this.run(`New branch ${name}`, () => this.post('checkout', { create: name, base }));
+  }
+
+  // ---------------------------------------------------------------- branches popup
+  async branchesPopup() {
+    if (!this.repo) return toast('No git repository in this folder');
+    let refs;
+    try { refs = await this.get('refs'); } catch (e) { return toast(e.message, 'error'); }
+    const cur = this.status?.branch;
+    const actions = [
+      { label: '＋ New Branch…', run: () => this.newBranch() },
+      { label: '⇆ Compare…', run: () => this.compareDialog() },
+      { label: '⎘ Worktrees…', run: () => this.worktreesDialog() },
+      { label: '⟳ Fetch', run: () => this.fetch() },
+      { label: '↓ Update (Pull)…', run: () => this.pull() },
+      { label: '↑ Push', run: () => this.push() },
+      { label: '✓ Commit…', run: () => this.showCommit() },
+      ...(this.repos.length > 1 ? this.repos.filter((r) => r.dir !== this.repo).map((r) => ({ label: `⇢ Repository: ${r.name}`, hint: r.rel, run: () => this.setRepo(r.dir) })) : []),
+    ];
+    const refMenu = (name, kind, ev) => {
+      const items = [
+        kind !== 'current' && { label: kind === 'remote' ? `Checkout (track ${name})` : 'Checkout', run: () => this.checkout(name) },
+        { label: `New Branch from '${name}'…`, run: () => this.newBranch(name) },
+        kind !== 'current' && { label: `Compare with '${cur || 'HEAD'}'`, run: () => this.compare(cur || 'HEAD', name) },
+        kind !== 'current' && { label: `Show Changes Since Branching ('${name}' only)`, run: () => this.compare(cur || 'HEAD', name, '...') },
+        { label: 'Show Diff with Working Tree', run: () => this.compare(name, WT) },
+        { label: 'Show History', run: () => this.history(name) },
+        '-',
+        { label: `New Worktree from '${name}'…`, run: () => this.worktreesDialog({ base: name, existing: kind === 'local' && name !== cur ? name : null }) },
+        { label: 'Copy Name', run: () => navigator.clipboard.writeText(name) },
+      ];
+      const r = ev.currentTarget.getBoundingClientRect();
+      contextMenu(r.right - 40, r.top, items);
+    };
+    const all = [
+      ...refs.local.map((b) => ({ ...b, kind: b.current ? 'current' : 'local', group: 'Local' })),
+      ...refs.remote.map((b) => ({ ...b, kind: 'remote', group: 'Remote' })),
+      ...refs.tags.map((b) => ({ ...b, kind: 'tag', group: 'Tags' })),
+    ];
+    const input = h('input', { placeholder: 'Filter branches, tags or actions…', spellcheck: 'false' });
+    const list = h('div', { class: 'dlg-list git-branches' });
+    let rows = [], sel = 0;
+    const render = () => {
+      const f = input.value.toLowerCase();
+      list.innerHTML = '';
+      rows = [];
+      const add = (el, act) => { rows.push({ el, act }); list.append(el); };
+      const acts = actions.filter((a) => !f || a.label.toLowerCase().includes(f));
+      if (acts.length) list.append(h('div', { class: 'group' }, `Actions · ${this.repoName()}`));
+      for (const a of acts) add(h('div', { class: 'row', onclick: () => { this.ide.dialogs.close(); a.run(); } }, h('span', { class: 'label' }, a.label), a.hint ? h('span', { class: 'hint' }, a.hint) : null), () => { this.ide.dialogs.close(); a.run(); });
+      let group = null;
+      for (const b of all.filter((x) => !f || x.name.toLowerCase().includes(f))) {
+        if (b.group !== group) { list.append(h('div', { class: 'group' }, b.group)); group = b.group; }
+        const el = h('div', { class: 'row' + (b.kind === 'current' ? ' current' : ''), onclick: (e) => refMenu(b.name, b.kind, e) },
+          h('span', { class: 'label' }, b.kind === 'current' ? '● ' : b.kind === 'tag' ? '🏷 ' : '⎇ ', b.name),
+          h('span', { class: 'hint' }, `${b.upstream ? '→ ' + b.upstream + ' · ' : ''}${b.commit} · ${ago(b.when)} · ${b.subject.slice(0, 60)}`));
+        add(el, () => el.click());
+      }
+      sel = Math.min(sel, rows.length - 1);
+      mark();
+    };
+    const mark = () => rows.forEach((r, i) => { r.el.classList.toggle('selected', i === sel); if (i === sel) r.el.scrollIntoView({ block: 'nearest' }); });
+    input.addEventListener('input', () => { sel = 0; render(); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { sel = Math.min(rows.length - 1, sel + 1); mark(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); mark(); e.preventDefault(); }
+      else if (e.key === 'Enter') { rows[sel]?.act(); e.preventDefault(); }
+      else if (e.key === 'Escape') { this.ide.dialogs.close(); e.preventDefault(); }
+    });
+    const dlg = h('div', { class: 'dialog git-dialog' },
+      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, `Git: ${this.repoName()} — ${cur || this.status?.commit || ''}`)),
+      h('div', { class: 'dlg-input' }, input), list,
+      h('div', { class: 'dlg-foot' }, h('span', {}, 'Click a branch or tag for its actions · Esc close')));
+    this.ide.dialogs.open(dlg);
+    input.focus();
+    render();
+  }
+
+  // ---------------------------------------------------------------- commit tool window
+  showCommit() { this.ide.bottom.show('git'); this.renderCommit(); }
+  renderCommit() {
+    const view = this.ide.bottom.views.git;
+    const st = this.status;
+    if (!this.repo) { view.replaceChildren(h('div', { class: 'empty' }, 'No git repository in this folder.')); return; }
+    const keep = view.querySelector('textarea.git-msg');
+    const msg = keep ? keep.value : localGet('git.msg:' + this.repo, '');
+    const checked = this.checked || (this.checked = new Set());
+    const files = st?.files || [];
+    // new files are not checked by default (as IntelliJ: "unversioned files"), the rest is
+    for (const f of files) if (!this.seen?.has(f.path) && f.kind !== 'untracked') checked.add(f.path);
+    this.seen = new Set(files.map((f) => f.path));
+    for (const p of [...checked]) if (!this.seen.has(p)) checked.delete(p);
+
+    const repoSel = this.repos.length > 1
+      ? h('select', { class: 'git-repo', onchange: (e) => this.setRepo(e.target.value) }, ...this.repos.map((r) => h('option', { value: r.dir, selected: r.dir === this.repo ? true : null }, `${r.name}${r.rel !== '.' ? ' (' + r.rel + ')' : ''}`)))
+      : h('span', { class: 'muted' }, this.repoName());
+    const btn = (label, title, run) => h('button', { title, onclick: run }, label);
+    const head = h('div', { class: 'rv-head git-head' },
+      repoSel,
+      h('span', { class: 'git-branch', title: 'Branches (click)', onclick: () => this.branchesPopup() }, '⎇ ', st?.branch || st?.commit || '?', st?.ahead ? ` ↑${st.ahead}` : '', st?.behind ? ` ↓${st.behind}` : ''),
+      st?.operation ? h('span', { class: 'git-op' }, `${st.operation} in progress`) : null,
+      h('span', { class: 'spacer' }),
+      btn('⟳', 'Refresh', () => this.load()),
+      btn('Fetch', 'git fetch --all --prune', () => this.fetch()),
+      btn('Pull…', 'Update from the upstream', () => this.pull()),
+      btn('Push', 'Push the current branch', () => this.push()),
+      btn('Compare…', 'Compare branches, tags, commits', () => this.compareDialog()),
+      btn('History', 'History of the current branch', () => this.history(st?.branch || 'HEAD')),
+      btn('Worktrees…', 'List, open and create worktrees', () => this.worktreesDialog()),
+    );
+    const groups = [
+      ['Changes', files.filter((f) => f.kind !== 'untracked')],
+      ['Unversioned Files', files.filter((f) => f.kind === 'untracked')],
+    ];
+    const list = h('div', { class: 'git-files', tabindex: '0' });
+    for (const [title, fs] of groups) {
+      if (!fs.length) continue;
+      const all = fs.every((f) => checked.has(f.path));
+      list.append(h('div', { class: 'git-group' },
+        h('input', { type: 'checkbox', checked: all ? true : null, onchange: (e) => { for (const f of fs) e.target.checked ? checked.add(f.path) : checked.delete(f.path); this.renderCommit(); } }),
+        ` ${title} `, h('span', { class: 'muted' }, `${fs.length} file${fs.length > 1 ? 's' : ''}`)));
+      for (const f of fs) list.append(this.fileRow(f, {
+        check: h('input', { type: 'checkbox', checked: checked.has(f.path) ? true : null, onclick: (e) => e.stopPropagation(), onchange: (e) => { e.target.checked ? checked.add(f.path) : checked.delete(f.path); count.textContent = countText(); } }),
+        open: () => this.compareFiles({ repo: this.repo, a: 'HEAD', b: WT, files: files.map((x) => ({ ...x, code: x.kind === 'untracked' ? '?' : null })) }, files.indexOf(f)),
+        menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
+          { label: 'Show Diff', key: '⌘D', run: () => this.compareFiles({ repo: this.repo, a: 'HEAD', b: WT, files }, files.indexOf(f)) },
+          this.ideRel(this.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File', run: () => this.ide.editors.open(this.ideRel(this.repo, f.path)) },
+          { label: 'Show History', run: () => this.history(st?.branch || 'HEAD', f.path) },
+          f.kind !== 'untracked' && { label: 'Rollback…', run: () => this.rollback([f.path]) },
+        ]),
+      }));
+    }
+    if (!files.length) list.append(h('div', { class: 'empty' }, st?.error ? st.error : 'No changes.'));
+    const textarea = h('textarea', { class: 'git-msg', placeholder: 'Commit message', spellcheck: 'true' });
+    textarea.value = msg;
+    textarea.addEventListener('input', () => localSet('git.msg:' + this.repo, textarea.value));
+    textarea.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); this.commit(false); } });
+    const amend = h('input', { type: 'checkbox', class: 'git-amend' });
+    const countText = () => `${[...checked].length} of ${files.length} selected`;
+    const count = h('span', { class: 'muted' }, countText());
+    const side = h('div', { class: 'git-commit' },
+      textarea,
+      h('div', { class: 'git-commit-bar' },
+        h('label', { title: 'Replace the last commit (git commit --amend)' }, amend, ' Amend'),
+        count, h('span', { class: 'spacer' }),
+        h('button', { title: 'Roll back the selected tracked files', onclick: () => this.rollback([...checked].filter((p) => files.find((f) => f.path === p)?.kind !== 'untracked')) }, 'Rollback…'),
+        h('button', { class: 'primary', title: `Commit the selected files (${isMac ? '⌘' : 'Ctrl+'}⏎)`, onclick: () => this.commit(false) }, 'Commit'),
+        h('button', { title: 'Commit, then push', onclick: () => this.commit(true) }, 'Commit and Push')));
+    this.amendBox = amend;
+    const body = h('div', { class: 'git-commit-view' }, list, side);
+    view.replaceChildren(h('div', { class: 'rv' }, head, body));
+  }
+  fileRow(f, { check = null, open, menu, extra = null, selected = false }) {
+    const rel = f.path;
+    return h('div', { class: `git-file git-${f.kind}${selected ? ' selected' : ''}`, title: `${f.kind}${f.from ? ' from ' + f.from : ''}: ${rel}`, onclick: open, oncontextmenu: (e) => { e.preventDefault(); menu?.(e); } },
+      check,
+      h('span', { class: 'git-letter' }, KIND_LETTER[f.kind] || '·'),
+      h('span', { class: 'ficon ' + fileIconClass(basename(rel)) }),
+      h('span', { class: 'git-name' }, basename(rel)),
+      h('span', { class: 'muted git-dir' }, dirname(rel) + (f.from ? `  ← ${f.from}` : '')),
+      f.binary ? h('span', { class: 'muted' }, 'binary') : f.added != null ? h('span', { class: 'git-stat' }, h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del' }, `−${f.deleted}`)) : null,
+      extra);
+  }
+  async commit(andPush) {
+    const view = this.ide.bottom.views.git;
+    const message = view.querySelector('textarea.git-msg')?.value || '';
+    const paths = [...(this.checked || [])];
+    const amend = !!this.amendBox?.checked;
+    if (!paths.length && !amend) return toast('Select the files to commit', 'warn');
+    if (!message.trim() && !amend) return toast('Write a commit message', 'warn');
+    await this.ide.editors.saveAll?.();
+    const r = await this.run(amend ? 'Amend commit' : 'Commit', () => this.post('commit', { message, paths, amend }));
+    if (!r) return;
+    localSet('git.msg:' + this.repo, '');
+    const ta = view.querySelector('textarea.git-msg');
+    if (ta) ta.value = '';
+    toast(`Committed ${r.commit}`, 'info');
+    if (andPush) await this.push();
+  }
+  async rollback(paths) {
+    if (!paths.length) return toast('Select tracked files to roll back', 'warn');
+    if (!(await this.ide.dialogs.confirm(`Roll back ${paths.length} file${paths.length > 1 ? 's' : ''} to the last commit? Their changes are lost.\n\n${paths.slice(0, 8).join('\n')}${paths.length > 8 ? '\n…' : ''}`, 'Rollback'))) return;
+    await this.run('Rollback', () => this.post('rollback', { paths }));
+  }
+
+  // ---------------------------------------------------------------- compare
+  /** Revisions to offer: branches, tags, recent commits. */
+  async revisions() {
+    const [refs, log] = await Promise.all([this.get('refs'), this.get('log', { rev: 'HEAD', limit: 60 }).catch(() => [])]);
+    return [
+      ...refs.local.map((b) => ({ value: b.name, label: `${b.name}  (local branch${b.current ? ', current' : ''})` })),
+      ...refs.remote.map((b) => ({ value: b.name, label: `${b.name}  (remote branch)` })),
+      ...refs.tags.map((b) => ({ value: b.name, label: `${b.name}  (tag)` })),
+      ...log.map((c) => ({ value: c.short, label: `${c.short}  ${c.subject.slice(0, 70)} — ${c.author}, ${ago(c.when)}` })),
+    ];
+  }
+  async compareDialog({ a = null, b = null } = {}) {
+    if (!this.repo) return toast('No git repository in this folder');
+    let revs;
+    try { revs = await this.revisions(); } catch (e) { return toast(e.message, 'error'); }
+    const id = 'git-revs-' + Math.random().toString(36).slice(2);
+    const dl = h('datalist', { id }, h('option', { value: WT }, 'Working tree (with uncommitted changes)'), ...revs.map((r) => h('option', { value: r.value }, r.label)));
+    const cur = this.status?.branch || 'HEAD';
+    const A = h('input', { list: id, value: a || cur, spellcheck: 'false' });
+    const B = h('input', { list: id, value: b || WT, spellcheck: 'false' });
+    const mode = h('select', {}, h('option', { value: '..' }, 'Direct: everything that differs (A ↔ B)'), h('option', { value: '...' }, 'Since branching: only what B changed since it left A (A...B)'));
+    const swap = h('button', { class: 'secondary', title: 'Swap', onclick: () => { const t = A.value; A.value = B.value; B.value = t; } }, '⇅');
+    return new Promise((resolve) => {
+      const go = () => { const a1 = A.value.trim(), b1 = B.value.trim(); if (!a1 || !b1) return; this.ide.dialogs.close(); resolve(this.compare(a1, b1, mode.value)); };
+      for (const i of [A, B]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') this.ide.dialogs.close(); });
+      const dlg = h('div', { class: 'dialog small git-compare-dlg' },
+        h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, `Compare — ${this.repoName()}`)),
+        h('div', { class: 'dlg-body' },
+          h('label', {}, 'A (base): a branch, tag, commit or HEAD~n'), A,
+          h('div', { style: { display: 'flex', justifyContent: 'center', margin: '4px 0' } }, swap),
+          h('label', {}, `B: the same, or ${WT} (your working tree)`), B,
+          h('label', { style: { marginTop: '10px' } }, 'Show'), mode, dl),
+        h('div', { class: 'dlg-foot' }, h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.ide.dialogs.close() }, 'Cancel'), h('button', { class: 'primary', onclick: go }, 'Compare')));
+      this.ide.dialogs.open(dlg, () => resolve(null));
+      A.focus(); A.select();
+    });
+  }
+  /** The files that differ between a and b → the Compare tool window, then the diffs. */
+  async compare(a, b = WT, mode = '..') {
+    const repo = this.repo;
+    let r;
+    try { r = await this.get('changes', { a, b, mode }); } catch (e) { return toast(e.message, 'error', 8000); }
+    this.compareState = { repo, a: mode === '...' && r.base ? r.base : a, b, mode, files: r.files, index: 0, title: `${revLabel(a)} ${mode === '...' ? '…' : '↔'} ${revLabel(b)}`, labelA: mode === '...' ? `merge base of ${revLabel(a)} and ${revLabel(b)}` : revLabel(a), labelB: revLabel(b) };
+    this.renderCompare();
+    if (!r.files.length) toast('No differences');
+  }
+  /** Shows a list of files as a comparison (from Commit, from a commit) and opens one. */
+  compareFiles({ repo, a, b, files, title = null }, index = 0) {
+    this.compareState = { repo, a, b, mode: '..', files, index, title: title || `${revLabel(a)} ↔ ${revLabel(b)}`, labelA: revLabel(a), labelB: revLabel(b) };
+    this.diff.open(index);
+  }
+  renderCompare() {
+    const cs = this.compareState;
+    if (!cs) return;
+    const view = this.ide.bottom.views.compare;
+    const tot = cs.files.reduce((s, f) => [s[0] + (f.added || 0), s[1] + (f.deleted || 0)], [0, 0]);
+    const head = h('div', { class: 'rv-head git-head' },
+      h('span', { html: `<b>${esc(cs.title)}</b> — ${cs.files.length} file${cs.files.length === 1 ? '' : 's'} <span class="git-stat"><span class="add">+${tot[0]}</span> <span class="del">−${tot[1]}</span></span>${this.repos.length > 1 ? ` <span class="muted">in ${esc(this.repoName(cs.repo))}</span>` : ''}` }),
+      h('span', { class: 'spacer' }),
+      h('button', { title: 'Swap the sides', onclick: () => cs.b !== WT && this.compare(cs.b, cs.a, cs.mode) }, '⇄ Swap'),
+      h('button', { onclick: () => this.compareDialog({ a: cs.a, b: cs.b }) }, 'Change…'));
+    const list = h('div', { class: 'git-files', tabindex: '0' });
+    // grouped by folder, as IntelliJ's changes tree
+    let dir = null;
+    cs.files.forEach((f, i) => {
+      const d = dirname(f.path);
+      if (d !== dir) { list.append(h('div', { class: 'git-group dir' }, '▾ ', d || '/')); dir = d; }
+      list.append(this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
+        { label: 'Show Diff', run: () => this.diff.open(i) },
+        this.ideRel(cs.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File (working tree)', run: () => this.ide.editors.open(this.ideRel(cs.repo, f.path)) },
+        { label: 'Show History', run: () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) },
+      ]) }));
+    });
+    list.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(cs.files.length - 1, cs.index + (e.key === 'ArrowDown' ? 1 : -1))); cs.index = n; this.diff.open(n, { focusList: true }); }
+      else if (e.key === 'Enter') { e.preventDefault(); this.diff.open(cs.index); }
+    });
+    if (!cs.files.length) list.append(h('div', { class: 'empty' }, 'No differences.'));
+    view.replaceChildren(h('div', { class: 'rv' }, head, list));
+    this.ide.bottom.show('compare');
+  }
+
+  // ---------------------------------------------------------------- history
+  async history(rev = 'HEAD', file = null) {
+    const repo = this.repo;
+    let commits;
+    try { commits = await this.get('log', { rev, limit: 200, file }); } catch (e) { return toast(e.message, 'error'); }
+    const view = this.ide.bottom.views.compare;
+    const head = h('div', { class: 'rv-head git-head' }, h('span', { html: `History of <b>${esc(file || rev)}</b>${file ? ` on ${esc(rev)}` : ''} — ${commits.length} commits` }), h('span', { class: 'spacer' }),
+      h('button', { onclick: () => this.compareDialog() }, 'Compare…'));
+    const list = h('div', { class: 'git-log', tabindex: '0' });
+    for (const c of commits) {
+      list.append(h('div', { class: 'git-commit-row', title: `${c.hash}\n${c.author}\n${new Date(c.when).toLocaleString()}`, onclick: () => this.showCommitChanges(repo, c, file),
+        oncontextmenu: (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [
+          { label: 'Show Changes of This Commit', run: () => this.showCommitChanges(repo, c, file) },
+          { label: 'Compare with Working Tree', run: () => this.compare(c.short, WT) },
+          { label: `Compare with '${this.status?.branch || 'HEAD'}'`, run: () => this.compare(c.short, this.status?.branch || 'HEAD') },
+          { label: 'Checkout (detached)', run: () => this.checkout(c.hash) },
+          { label: 'New Branch from Here…', run: () => this.newBranch(c.hash) },
+          { label: 'New Worktree from Here…', run: () => this.worktreesDialog({ base: c.short }) },
+          { label: 'Copy Hash', run: () => navigator.clipboard.writeText(c.hash) },
+        ]); } },
+        h('span', { class: 'git-hash' }, c.short),
+        h('span', { class: 'git-subject' }, c.subject),
+        ...c.refs.filter(Boolean).slice(0, 3).map((r) => h('span', { class: 'git-ref' }, r.replace('HEAD -> ', '● '))),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'muted' }, `${c.author} · ${ago(c.when)}`)));
+    }
+    if (!commits.length) list.append(h('div', { class: 'empty' }, 'No commits.'));
+    view.replaceChildren(h('div', { class: 'rv' }, head, list));
+    this.ide.bottom.show('compare');
+  }
+  async showCommitChanges(repo, c, file = null) {
+    let info;
+    try { info = await api.get(`api/git/commit?${q({ repo, rev: c.hash })}`); } catch (e) { return toast(e.message, 'error'); }
+    if (!info.parents.length) return toast('The first commit: nothing to compare it with');
+    const files = info.files.files;
+    const idx = Math.max(0, file ? files.findIndex((f) => f.path === file) : 0);
+    this.compareState = { repo, a: info.parents[0], b: info.hash, mode: '..', files, index: idx, title: `${c.short} ${c.subject}`, labelA: `${c.short}^ (parent)`, labelB: c.short };
+    this.renderCompare();
+    if (files.length) this.diff.open(idx);
+  }
+
+  /** The repository holding a file of the IDE's folder, and the file's path in it. */
+  repoOfRel(rel) {
+    const abs = `${this.ide.project.root}/${rel}`;
+    const r = this.repos.filter((x) => abs.startsWith(x.dir + '/')).sort((a, b) => b.dir.length - a.dir.length)[0];
+    return r ? { repo: r.dir, path: abs.slice(r.dir.length + 1) } : null;
+  }
+  historyOfFile(rel) {
+    const r = this.repoOfRel(rel);
+    if (!r) return toast('Not in a git repository');
+    if (r.repo !== this.repo) this.setRepo(r.repo);
+    this.repo = r.repo;
+    return this.history('HEAD', r.path);
+  }
+  /** The current file against a branch, tag or commit (IntelliJ: Compare with Branch). */
+  async compareFileWith(rel) {
+    const r = this.repoOfRel(rel);
+    if (!r) return toast('Not in a git repository');
+    if (r.repo !== this.repo) { this.repo = r.repo; await this.load(); }
+    let revs;
+    try { revs = await this.revisions(); } catch (e) { return toast(e.message, 'error'); }
+    this.ide.dialogs.listPopup({
+      tabs: [{ id: 'revs', title: `Compare ${basename(rel)} with…`, search: async (s) => revs.filter((x) => !s || x.label.toLowerCase().includes(s.toLowerCase())).slice(0, 200).map((x) => ({ label: esc(x.label), run: () => this.compareFiles({ repo: r.repo, a: x.value, b: WT, files: [{ path: r.path, kind: 'modified' }], title: `${basename(rel)}: ${x.value} ↔ working tree` }, 0) })) }],
+      placeholder: 'Branch, tag or commit',
+    });
+  }
+
+  // ---------------------------------------------------------------- worktrees
+  async worktreesDialog({ base = null, existing = null } = {}) {
+    if (!this.repo) return toast('No git repository in this folder');
+    const repo = this.repo;
+    let wt, refs, atf = null;
+    try {
+      [wt, refs] = await Promise.all([this.get('worktrees'), this.get('refs')]);
+    } catch (e) { return toast(e.message, 'error'); }
+    // inside atf-web, in a folder of an ATF project with open plans: ATF task directories too
+    try { atf = (await this.ide.host?.atfContext?.(window, wt.main)) || null; } catch { atf = null; }
+    const host = this.ide.host;
+    const openDir = async (dir) => {
+      if (host?.openFolder) { this.ide.dialogs.close(); return host.openFolder(window, dir); }
+      if (!this.ide.project.fixedRoot && (await this.ide.dialogs.confirm(`Open ${dir} in this window?`, 'Open'))) { await api.openProject(dir); location.reload(); }
+      else navigator.clipboard?.writeText(dir).then(() => toast('Path copied: ' + dir));
+    };
+    const cur = this.status?.branch || 'HEAD';
+    const listEl = h('div', { class: 'git-wt-list' }, ...wt.worktrees.map((w) => h('div', { class: 'git-wt' + (w.dir === this.ide.project.root || this.ide.project.root.startsWith(w.dir + '/') ? ' current' : '') },
+      h('span', { class: 'git-wt-branch' }, w.branch ? '⎇ ' + w.branch : `${w.head} (detached)`),
+      h('span', { class: 'muted git-wt-dir', title: w.dir }, w.dir),
+      w.main ? h('span', { class: 'git-ref' }, 'main') : null,
+      atf?.dirs?.[w.dir] ? h('span', { class: 'git-ref atf' }, atf.dirs[w.dir]) : null,
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'secondary', onclick: () => openDir(w.dir) }, host?.openFolder ? 'Open in IDE' : 'Open'),
+      !w.main ? h('button', { class: 'secondary', title: 'git worktree remove (refused when it has changes)', onclick: async () => {
+        if (!(await this.ide.dialogs.confirm(`Remove the worktree ${w.dir}?\nIts branch ${w.branch || ''} stays. git refuses if it has uncommitted changes.`, 'Remove'))) return;
+        const r = await this.run('Remove worktree', () => this.post('worktree/remove', { dir: w.dir }));
+        if (r) this.worktreesDialog();
+      } }, 'Remove') : null)));
+
+    // ---- the form for a new one
+    const branchNames = refs.local.map((b) => b.name);
+    const kindPlain = h('input', { type: 'radio', name: 'wtkind', value: 'plain', checked: true });
+    const kindAtf = h('input', { type: 'radio', name: 'wtkind', value: 'atf', disabled: atf?.plans?.length ? null : true });
+    const newBr = h('input', { type: 'radio', name: 'wtbr', value: 'new', checked: existing ? null : true });
+    const oldBr = h('input', { type: 'radio', name: 'wtbr', value: 'old', checked: existing ? true : null });
+    const brName = h('input', { spellcheck: 'false', placeholder: 'feature/my-change', value: existing ? '' : '' });
+    const brOld = h('select', {}, ...branchNames.map((n) => h('option', { value: n, selected: n === existing ? true : null }, n)));
+    const baseIn = h('input', { spellcheck: 'false', value: base || cur, list: 'git-wt-revs' });
+    const dl = h('datalist', { id: 'git-wt-revs' }, ...[...refs.local, ...refs.remote, ...refs.tags].map((b) => h('option', { value: b.name })));
+    const parent = dirname(wt.main);
+    const dirIn = h('input', { spellcheck: 'false' });
+    let dirTouched = false;
+    dirIn.addEventListener('input', () => (dirTouched = true));
+    const planSel = h('select', {}, ...(atf?.plans || []).map((p) => h('option', { value: p.key }, `${p.title}`)));
+    const taskSel = h('select', {});
+    const taskTitle = h('input', { spellcheck: 'true', placeholder: 'What the new task is about' });
+    const fillTasks = () => {
+      const p = (atf?.plans || []).find((x) => x.key === planSel.value);
+      taskSel.replaceChildren(h('option', { value: '' }, '＋ A new task…'), ...(p?.tasks || []).map((t) => h('option', { value: t.id, disabled: t.dir ? true : null }, `${t.id} · ${t.title}${t.dir ? ' (has a directory)' : ''} — ${t.status}`)));
+      sync();
+    };
+    planSel.onchange = fillTasks;
+    const plainBox = h('div', { class: 'git-wt-sub' }, h('label', {}, 'Folder'), dirIn);
+    const atfBox = h('div', { class: 'git-wt-sub' },
+      h('label', {}, 'Plan'), planSel,
+      h('label', {}, 'Task'), taskSel,
+      h('div', { class: 'git-wt-newtask' }, h('label', {}, 'Title of the new task'), taskTitle),
+      h('div', { class: 'muted small' }, 'ATF makes the task directory in the project folder, a worktree of this repository on the branch (default: atf/<plan>/<task>), and records it on the task: agents for the task start there.'));
+    const brBox = h('div', {}, h('label', { class: 'git-radio' }, newBr, ' New branch '), brName, h('label', { class: 'git-radio' }, oldBr, ' Existing branch '), brOld);
+    const sync = () => {
+      const isAtf = kindAtf.checked;
+      plainBox.hidden = isAtf;
+      atfBox.hidden = !isAtf;
+      atfBox.querySelector('.git-wt-newtask').hidden = !!taskSel.value;
+      brName.disabled = !newBr.checked; brOld.disabled = !oldBr.checked; baseIn.disabled = !newBr.checked;
+      brName.placeholder = isAtf ? 'optional: ATF names it atf/<plan>/<task>' : 'feature/my-change';
+      if (!dirTouched) {
+        const b = newBr.checked ? brName.value.trim() : brOld.value;
+        dirIn.value = `${parent}/${basename(wt.main)}-${slug(b || 'worktree')}`;
+      }
+    };
+    for (const el of [kindPlain, kindAtf, newBr, oldBr, brOld, taskSel]) el.addEventListener('change', sync);
+    brName.addEventListener('input', sync);
+    fillTasks();
+    const create = async () => {
+      const newBranch = newBr.checked;
+      const branch = newBranch ? brName.value.trim() : brOld.value;
+      if (kindAtf.checked) {
+        if (!taskSel.value && !taskTitle.value.trim()) return toast('Pick a task, or give the new task a title', 'warn');
+        this.ide.toast('Creating the ATF task directory…');
+        try {
+          const r = await host.atfWorktree(window, { plan: planSel.value, task: taskSel.value || null, title: taskSel.value ? null : taskTitle.value.trim(), repo: wt.main, branch: branch || null, base: newBranch ? baseIn.value.trim() || null : null, existing: !newBranch });
+          this.ide.dialogs.close();
+          toast(`${r.task}: ${r.dir}`, 'info', 6000);
+          if (r.dir && (await this.ide.dialogs.confirm(`${r.task} has its directory:\n${r.dir}\n\nOpen it in the IDE?`, 'Open'))) host.openFolder(window, r.repoDir || r.dir);
+        } catch (e) { toast(e.message, 'error', 9000); }
+        return;
+      }
+      if (!branch) return toast('A branch name is needed', 'warn');
+      const r = await this.run('New worktree', () => this.post('worktree/add', { dir: dirIn.value.trim(), branch, newBranch, base: newBranch ? baseIn.value.trim() || null : null }));
+      if (r?.ok) {
+        this.ide.dialogs.close();
+        if (await this.ide.dialogs.confirm(`Worktree created:\n${r.dir}\n\nOpen it${host?.openFolder ? ' in a new IDE tab' : ''}?`, 'Open')) openDir(r.dir);
+      }
+    };
+    const dlg = h('div', { class: 'dialog git-wt-dialog' },
+      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, `Worktrees — ${basename(wt.main)}`)),
+      h('div', { class: 'dlg-body' },
+        listEl,
+        h('h4', {}, 'New worktree'),
+        h('div', { class: 'git-wt-kinds' },
+          h('label', { class: 'git-radio' }, kindPlain, ' Git worktree, anywhere'),
+          h('label', { class: 'git-radio', title: atf?.reason || '' }, kindAtf, ' ATF task directory'),
+          !atf?.plans?.length ? h('span', { class: 'muted small' }, atf?.reason || (host ? 'This folder is not in an ATF project with open plans.' : 'Only inside atf-web.')) : null),
+        brBox,
+        h('label', {}, 'Base (for a new branch)'), baseIn, dl,
+        plainBox, atfBox),
+      h('div', { class: 'dlg-foot' }, h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.ide.dialogs.close() }, 'Close'), h('button', { class: 'primary', onclick: create }, 'Create')));
+    this.ide.dialogs.open(dlg);
+    sync();
+    brName.focus();
+  }
+}
+
+// ==================================================================== diff viewer
+// Over the editor: Monaco's diff editor for one file of the comparison in view, with the
+// list of files in the Compare tool window. F7 / ⇧F7: next / previous change; ⌥⌘↓ / ⌥⌘↑
+// (or the buttons): next / previous file; Esc: back to the editor.
+class DiffViewer {
+  constructor(ide, git) {
+    this.ide = ide;
+    this.git = git;
+    this.el = h('div', { id: 'diffview', hidden: true });
+    this.head = h('div', { class: 'diff-head' });
+    this.box = h('div', { class: 'diff-box' });
+    this.el.append(this.head, this.box);
+    document.getElementById('editor-wrap').append(this.el);
+    this.inline = localGet('diff.inline', false);
+    this.editor = null;
+    this.seq = 0;
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); this.close(); }
+      else if (e.key === 'F7') { e.preventDefault(); this.editor?.goToDiff(e.shiftKey ? 'previous' : 'next'); }
+      else if (e.altKey && (e.metaKey || e.ctrlKey) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); this.step(e.key === 'ArrowDown' ? 1 : -1); }
+    }, true);
+  }
+  isOpen() { return !this.el.hidden; }
+  close() {
+    this.el.hidden = true;
+    this.git.renderCompare();
+    this.ide.editors.editor.focus();
+  }
+  step(d) {
+    const cs = this.git.compareState;
+    if (!cs) return;
+    const n = cs.index + d;
+    if (n < 0 || n >= cs.files.length) return toast(d > 0 ? 'Last file' : 'First file');
+    this.open(n);
+  }
+  ensureEditor() {
+    if (this.editor) return;
+    this.editor = monaco.editor.createDiffEditor(this.box, {
+      automaticLayout: true, readOnly: true, originalEditable: false, renderSideBySide: !this.inline,
+      fontSize: 13, minimap: { enabled: false }, scrollBeyondLastLine: false, renderOverviewRuler: true,
+      ignoreTrimWhitespace: false, hideUnchangedRegions: { enabled: localGet('diff.collapse', false) },
+    });
+  }
+  async open(index, { focusList = false } = {}) {
+    const cs = this.git.compareState;
+    if (!cs || !cs.files[index]) return;
+    cs.index = index;
+    const f = cs.files[index];
+    const my = ++this.seq;
+    const repo = cs.repo;
+    const get = (rev, p) => (p ? api.get(`api/git/show?${q({ repo, rev, path: p })}`) : Promise.resolve({ text: null, missing: true }));
+    const [A, B] = await Promise.all([
+      f.kind === 'added' || f.kind === 'untracked' ? { text: '', missing: true } : get(cs.a, f.from || f.path),
+      f.kind === 'deleted' ? { text: '', missing: true } : get(cs.b, f.path),
+    ]).catch((e) => { toast(e.message, 'error'); return [null, null]; });
+    if (my !== this.seq || !A) return;
+    this.ensureEditor();
+    const lang = languageFor(f.path);
+    const note = (x) => (x.binary ? '(binary file)' : x.tooLarge ? '(too large to show)' : '');
+    const old = this.editor.getModel();
+    const original = monaco.editor.createModel(A.text ?? note(A), lang);
+    const modified = monaco.editor.createModel(B.text ?? note(B), lang);
+    this.editor.setModel({ original, modified });
+    if (old) { old.original.dispose(); old.modified.dispose(); }
+    this.renderHead(f);
+    this.el.hidden = false;
+    this.git.renderCompare();
+    if (focusList) this.ide.bottom.views.compare.querySelector('.git-files')?.focus();
+    else this.editor.getModifiedEditor().focus();
+    // to the first change, once the diff is computed
+    const d = this.editor.onDidUpdateDiff(() => { d.dispose(); if (my === this.seq && this.editor.getLineChanges()?.length) this.editor.goToDiff('next'); });
+  }
+  renderHead(f) {
+    const cs = this.git.compareState;
+    const rel = this.git.ideRel(cs.repo, f.path);
+    const b = (label, title, run, cls = '') => h('button', { class: 'tb-btn ' + cls, title, onclick: run }, label);
+    this.head.replaceChildren(
+      b('✕', 'Close (Esc)', () => this.close()),
+      b('↑', `Previous file (${isMac ? '⌥⌘↑' : 'Ctrl+Alt+↑'})`, () => this.step(-1)),
+      b('↓', `Next file (${isMac ? '⌥⌘↓' : 'Ctrl+Alt+↓'})`, () => this.step(1)),
+      h('span', { class: 'diff-count' }, `${cs.index + 1}/${cs.files.length}`),
+      h('span', { class: `diff-file git-${f.kind}` }, basename(f.path)),
+      h('span', { class: 'muted diff-dir' }, dirname(f.path) + (f.from ? `  ← ${f.from}` : '')),
+      h('span', { class: 'spacer' }),
+      b('⇡', 'Previous change (⇧F7)', () => this.editor.goToDiff('previous')),
+      b('⇣', 'Next change (F7)', () => this.editor.goToDiff('next')),
+      b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); }),
+      b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
+      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line', () => { const line = this.editor.getModifiedEditor().getPosition()?.lineNumber || 1; this.el.hidden = true; this.ide.editors.open(rel, { line }); }) : null,
+      h('span', { class: 'diff-sides' }, h('span', { class: 'side a' }, cs.labelA), ' ↔ ', h('span', { class: 'side b' }, cs.labelB)),
+    );
+  }
+}

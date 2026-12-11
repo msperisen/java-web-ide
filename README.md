@@ -34,6 +34,7 @@ on the server, and [ripgrep](https://github.com/BurntSushi/ripgrep) (if installe
 10. [Security](#security)
 11. [Limitations & ideas for v2](#limitations--ideas-for-v2)
 12. [Troubleshooting](#troubleshooting)
+13. [Inside atf-web (embedded)](#inside-atf-web-embedded)
 
 ---
 
@@ -57,7 +58,7 @@ diagnostics, quick fixes, rename, formatting and library navigation.
 ## Running it
 
 ```bash
-node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp]
+node server/index.js [directory] [--port 8090] [--host 127.0.0.1] [--no-lsp] [--fixed-root]
 
 npm start -- /path/to/services     # same thing via npm
 npm run demo                       # opens the bundled samples/demo-services
@@ -67,7 +68,13 @@ npm test                           # unit tests for the Java/Groovy index
 * `directory` – the workspace root (default: current directory). It may contain many services;
   every `pom.xml` / `build.gradle` below it is imported by jdtls.
 * `--no-lsp` – don't start jdtls (index only, instant start-up).
-* Env vars: `PORT`, `HOST`, `IDE_ROOT`, `JDTLS_HOME` (unpacked jdtls), `JDTLS_CMD` (custom launcher).
+* `--port 0` – any free port; started by a parent with an IPC channel (`fork`), the server
+  reports it as `{type: 'listening', port}`.
+* `--fixed-root` (or `IDE_FIXED_ROOT=1`) – stays on its folder (no *Open Folder…*).
+* Env vars: `PORT`, `HOST`, `IDE_ROOT`, `JDTLS_HOME` (unpacked jdtls), `JDTLS_CMD` (custom launcher),
+  `IDE_TOKEN` (every request, the page and the WebSocket included, must carry the header
+  `X-IDE-Token` with this value: for a parent that proxies to the IDE).
+* The page uses relative URLs only, so the IDE also works under a sub-path behind a proxy.
 * You can switch folders at runtime: click the project name (top left) → **Open Folder…**.
 
 On first open of a project jdtls imports the Maven/Gradle builds (downloads dependencies into
@@ -117,6 +124,33 @@ files (fuzzy, camel-hump, `File.java:42` jumps to a line), symbols and actions; 
 (⇧⌘F) with case/word/regex toggles, file masks, live results and preview, and "Open in Find
 Window" for a persistent result list.
 
+**Git** – IntelliJ-style, for every git repository in the folder (the one holding it, and
+nested ones):
+- the **branch widget** in the toolbar and the status bar (`⎇ main ↑1 ↓2`; the toolbar also has
+  *✓ Commit (n)* and *⇆ Compare*): local and remote branches, tags,
+  and actions on each: checkout (a remote one gets a tracking branch), new branch from it,
+  compare with the current branch, show only what it changed since branching, diff with the
+  working tree, history, new worktree from it;
+- the **Commit** tool window (⌘K): changed and unversioned files with checkboxes, the commit
+  message (⌘⏎), Amend, Commit / Commit and Push, Rollback; Fetch, Pull (merge, rebase or
+  fast-forward only), Push (sets the upstream the first time); the project tree colours
+  changed (blue), new (green) and unversioned (red) files;
+- **Compare** any two of branches, tags, commits (or `HEAD~3`) and the working tree, either
+  directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
+  tool window lists the files with `+/−` counts, grouped by folder; a click opens the
+  **diff viewer** over the editor (Monaco's diff editor, side by side or unified, unchanged
+  regions collapsible): F7 / ⇧F7 next / previous change, ⌥⌘↓ / ⌥⌘↑ (or ↑ ↓ in the list) next /
+  previous file, *Open* goes to the file at that line, Esc closes;
+- **history** of a branch or of the current file; a commit's changes in the same viewer;
+  *Compare Current File with Branch…*;
+- **worktrees** (*Git: Worktrees…*): list, open, remove, and create one, on a new branch (from
+  any base) or an existing one, in any folder. Inside atf-web, in a repository of an ATF
+  project with an open plan, a worktree can also be made **as an ATF task directory**, for an
+  existing task or a new one (see [atf-workspace/README.md](atf-workspace/README.md)).
+
+Git runs as the server's user, non-interactively (`GIT_TERMINAL_PROMPT=0`): pull and push
+need credentials that work without a prompt (SSH agent, credential helper).
+
 **Spring Endpoints view** – lists every `@GetMapping`/`@PostMapping`/… handler (class-level
 `@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
 grouped by service; click to jump to the handler.
@@ -143,6 +177,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Endpoints view | ⌘8 | | Parameter Info | ⌘P |
 | Find / Problems window | ⌘3 / ⌘6 | | Duplicate / Delete line | ⌘D / ⌘⌫ |
 | Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
+| Git: Commit window / Push | ⌘K / ⇧⌘K | | Diff: next / prev change | F7 / ⇧F7 |
+| Git: branches | click `⎇` in the status bar | | Diff: next / prev file | ⌥⌘↓ / ⌥⌘↑ |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works
@@ -253,7 +289,14 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/index/hierarchy/{prepare,incoming,outgoing}` | position or `{id}` | call hierarchy |
 | `GET /api/index/workspace-symbols?q=` · `/endpoints` · `/stats` | | |
 | `POST /api/lsp/restart` · `/api/lsp/clean` | | |
-| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `index`, `projectChanged` | |
+| `GET /api/git/repos` | | the git repositories in the folder |
+| `GET /api/git/{status,refs,worktrees}?repo=` | | branch, upstream, ahead/behind, changed files · branches and tags · worktrees |
+| `GET /api/git/log?repo=&rev=&file=&limit=` · `/commit?repo=&rev=` | | commits · one commit with its files |
+| `GET /api/git/changes?repo=&a=&b=&mode=` | `b=WORKTREE`: the working tree; `mode=...`: since the merge base | changed files with `+/−` |
+| `GET /api/git/show?repo=&rev=&path=` | `rev=WORKTREE`: from disk | a file's text at a revision |
+| `POST /api/git/{commit,rollback,checkout,fetch,pull,push}` | `{repo, message, paths, amend}` · `{repo, paths}` · `{repo, ref \| create, base}` · `{repo}` · `{repo, how}` · `{repo}` | |
+| `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
+| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged` | |
 
 ## Project layout
 
@@ -264,12 +307,14 @@ java-web-ide/
 │   ├── workspace.js      path safety, tree listing, file ops, watcher
 │   ├── search.js         ripgrep / JS search
 │   ├── lsp.js            jdtls process + multiplexing bridge
+│   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, intel, lsp-client, languages, api, util
+├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/index.test.js
+└── test/                index.test.js, git.test.js
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
@@ -286,6 +331,9 @@ The server can read and **write** files, so by default it:
 * resolves every path against the workspace root (also after following symlinks) and refuses
   anything outside it; deleting the root itself is refused.
 
+With `IDE_TOKEN` set, every request (pages included) also needs the header `X-IDE-Token`: the
+mode the atf-web workspace starts it in, behind atf-web's sign-in.
+
 `--host 0.0.0.0` turns the host check off (e.g. inside a container behind your own proxy). There
 is no authentication — put it behind something that adds it before exposing it on a network.
 
@@ -298,7 +346,8 @@ is no authentication — put it behind something that adds it before exposing it
 * The index has no generics-aware typing (`List<Order>.get(0).` is unknown) and doesn't see
   library types; jdtls covers that for Java.
 * Rename, quick fixes, formatting and diagnostics require jdtls.
-* No VCS integration (git status colours, diff, blame), no run/debug, no "Replace in Files".
+* Git has no blame/annotate, no staging of single hunks, no merge-conflict resolver (conflicted
+  files are shown; resolve them in the editor), no stash UI. No run/debug, no "Replace in Files".
 * Very large monorepos: the index is in memory and rebuilt at start-up; persisting it and
   making the tree virtualised would be the next optimisations.
 * `application.yml`/`.properties` get syntax highlighting only (no Spring Boot property
@@ -319,3 +368,19 @@ is no authentication — put it behind something that adds it before exposing it
   terminal, or keep the project outside iCloud.
 * **Find in Files is slow** – install ripgrep; the status of the engine is shown in the result
   footer (`ripgrep` / `builtin`).
+
+## Inside atf-web (embedded)
+
+[`atf-workspace/`](atf-workspace/README.md) makes the IDE a tab of
+[ATF](https://github.com/pnirvana/agent-task-framework)'s web cockpit, atf-web. It
+opens any folder on disk (ATF projects, plans' task worktrees, anything else), one IDE
+process per folder behind atf-web's sign-in and port. It adds "Open in IDE" for files and
+diffs in the cockpit, IDE symbols in atf-web's ⌘K search, and *Ask the ATF Coordinator
+About This…* inside the IDE. Install:
+
+```bash
+ln -s "$PWD/atf-workspace" ~/.config/atf/workspaces/java-ide && atf-web restart --web-only
+```
+
+It needs an atf-web that serves workspace apps (`/app/<name>/…`); the workspace's README
+explains how it works and which integration points come next (git, worktrees).

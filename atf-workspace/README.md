@@ -1,0 +1,153 @@
+# java-web-ide as an atf-web workspace
+
+This folder is a **workspace plugin for atf-web**, the browser cockpit of ATF (Agent Task
+Framework). It adds an **IDE** tab next to Cockpit, Files, Kubernetes and Shells. The tab
+runs the full java-web-ide (Monaco editor, project tree, tabs, jdtls navigation and usages,
+Groovy index, find in files) on **any folder on disk**: an ATF project, a plan's task
+worktree, or any other project. Files are edited **in place**.
+
+```
+┌ atf-web ─ [Cockpit] [Files] [Kubernetes] [Shells] [☕ IDE] ──────────────── ⌘K ─┐
+│ ● T1 · java-web-ide  ● demo-services  + Open folder        …/T1-…/java-web-ide >_ │
+│ ┌──────────────────────────────────────────────────────────────────────────────┐ │
+│ │  java-web-ide (iframe, /app/java-ide/i/<id>/)                                │ │
+│ │  project tree │ tabs │ Monaco editor  (jdtls through atf-web's proxy)        │ │
+│ └──────────────────────────────────────────────────────────────────────────────┘ │
+├ terminal panel: coordinators, agents, shells ───────────────────────────────────┤
+```
+
+## Install
+
+Requirements: ATF with workspace **apps** (atf-web serving `/app/<name>/…`, see
+[ATF's workspace guide](https://github.com/pnirvana/agent-task-framework/blob/main/docs/workspaces.md),
+"An app of its own"), and this repository with its dependencies installed (`npm install`
+in the repository root). jdtls is optional, as for the standalone IDE.
+
+```sh
+ln -s /path/to/java-web-ide/atf-workspace ~/.config/atf/workspaces/java-ide
+atf-web restart --web-only      # loads server.mjs; agents keep running
+```
+
+Reload the cockpit: the **☕ IDE** tab is there. If not, *Settings › Yours › Workspaces*
+says why. The name of the link (`java-ide`) is the workspace's id: it must be `java-ide`
+(the client and server use it in their URLs).
+
+Settings (*Settings › Yours › Workspace: IDE*): the Java language server on or off, after
+how many idle minutes an IDE stops (default 30), how many IDEs run at most (default 4).
+
+## Using it
+
+- **Open a folder**: `+ Open folder` lists the open plans' **task directories** (and the
+  repository worktrees in them), the **ATF projects** (and their repositories), **recent**
+  folders, a **path field** (`~` works) and a **folder browser** for anything else.
+- **Tabs**: one per open folder. A task's worktree is named after its task
+  (`T1 · java-web-ide`). `×` closes it and stops its IDE. The open folders survive a
+  restart of atf-web; an IDE that was stopped starts again when it is shown.
+- **Open in IDE** on a file or a diff in the cockpit's details (a task's *Changes*) opens
+  the file in the IDE of the **git repository** that holds it. For a task directory, that is
+  the task's own worktree.
+- **⌘K** (atf-web's search) also finds classes and members in the IDEs that run (☕ rows).
+- **The plan in view**: an IDE on a plan's project or task directory makes that plan the
+  current one. The frame's `g` (go to coordinator) and asking it go to that plan.
+- **Inside the IDE** (embedded only):
+  - **Ask the ATF Coordinator About This…** (`⌃⌥A`, or *Find Action*): sends your question
+    with the selection (file, lines, code) to the coordinator of the plan the folder
+    belongs to.
+  - **Open Terminal in This File's Folder** (`⌥F12`): a shell in atf-web's terminal panel.
+  - `>_ Shell` in the tab bar does the same for the IDE's folder.
+- **Git** (in every IDE, see the main README): branches, commit, pull/push, compare any two
+  revisions with a diff viewer, history, worktrees.
+- **New worktrees** (*Git: Worktrees…*, or *New Worktree from …* on a branch or commit):
+  - **a git worktree, anywhere**: on a new or an existing branch, in any folder (default
+    `<repo>-<branch>` next to the repository); *Open* starts an IDE tab on it;
+  - **an ATF task directory**: only offered when the repository is in an **ATF project folder
+    with an open plan** (otherwise the option is greyed out, with why). Pick the plan, then
+    an existing task without a directory, or a new task (its title). The workspace runs, as
+    you, `atf add "<title>"` (new task) and `atf workspace <task> --repo <clone> [--branch]
+    [--base]`: ATF makes the task directory in the project folder with a worktree of the
+    repository (branch `atf/<plan>/<task>` unless you name one) and records it on the task,
+    so agents for the task start there. The worktree list marks task directories (`T3 · plan`).
+
+## How it works
+
+```
+browser                         atf-web (one process)                     children
+───────                         ─────────────────────                     ────────
+client.mjs ── atf.fetch ──────► /api/ws/java-ide/<route>  (server.mjs: default export)
+  │                                   instances · open · stop · places · folders · home · symbols
+  │                                                                  fork ┌─────────────────────┐
+  └ iframe /app/java-ide/i/<id>/ ► /app/java-ide/… (server.mjs: export app)  │ node server/index.js │
+       pages, /api/*, WebSocket ws    atf.proxy → 127.0.0.1:<port>  ──────► │ <dir> --port 0       │
+                                      + X-IDE-Token, without atf's cookie    │ --fixed-root          │
+                                                                             │ IDE_TOKEN=<random>    │
+                                                                             └── jdtls (per folder) ─┘
+```
+
+1. **One IDE per folder.** `server.mjs` starts `../server/index.js <dir> --port 0
+   --fixed-root` with `fork`, and a random `IDE_TOKEN` in its environment. The IDE listens
+   on a free port of 127.0.0.1 and reports it over IPC (`{type: 'listening', port}`). With
+   the token set, it answers nothing without the header `X-IDE-Token`. Another program on
+   the machine cannot use it, and only atf-web's proxy knows the token. Each IDE has its own
+   jdtls (its own Eclipse workspace data, keyed by the folder).
+2. **The page reaches it through atf-web.** The workspace's `app` export receives every
+   request and WebSocket under `/app/java-ide/…` after atf-web's own checks (sign-in cookie,
+   Host, same origin). It forwards `i/<id>/…` with `atf.proxy` (ATF's `adapters/web/proxy.mjs`).
+   atf-web's cookie is not forwarded, and the IDE's `Set-Cookie` is dropped. Everything goes
+   through atf-web's one port, so it also works through the SSH tunnel of a remote dev
+   machine.
+3. **The IDE runs under a sub-path.** Its page uses relative URLs only (`vs/`, `css/`, `js/`,
+   `api/…`, the WebSocket `ws`), so `/app/java-ide/i/<id>/` works like `/`.
+4. **The bridge.** The iframe has atf-web's origin, so the two pages can call each other:
+   - the workspace page sets `window.__javaIdeHost` (`ready`, `ask`, `shell`, and for git `openFolder`, `atfContext`, `atfWorktree`);
+   - the IDE finds it as `window.parent.__javaIdeHost`, adds the embedded actions, and
+     hands back `window.ideBridge` (`open(rel, {line})`, `active()`, `project`).
+
+   "Open in IDE" and the search use `ideBridge.open`. The IDE's actions use the host's
+   `ask` (→ `atf.askCoordinator`) and `shell` (→ `atf.newShell`).
+5. **Lifecycle.** An IDE with no open WebSocket stops after the idle time (setting). At most
+   *N* run: opening one more stops the one used longest ago. All of them stop with atf-web
+   (and an IDE whose parent is gone exits on IPC disconnect). The list of open folders is
+   kept in `~/.local/state/atf/web/ws/java-ide/open.json`, recent ones in `recent.json`.
+
+| File | What |
+|---|---|
+| `workspace.json` | manifest: title, icon, `search`, `opens: ["file"]`, settings |
+| `client.mjs` | tabs, folder picker, iframes, bridge, `openFile` and `search` exports, commands |
+| `server.mjs` | routes (instances, open, stop, places, folders, home, log, symbols) and `app` (the proxy) |
+| `ide.css` | styles (`jx-` prefix, atf-web's theme variables) |
+
+Changes this needed in java-web-ide itself: relative URLs (`public/index.html`,
+`public/js/api.js`); `--port 0` with the IPC report, `IDE_TOKEN`, and `--fixed-root`
+(`server/index.js`); the embedded actions and `ideBridge` (`public/js/main.js`).
+
+## Integration points: what is here, what could come
+
+The options considered, and where each one needs atf-web to change.
+
+| Integration | Status | Needs atf-web to change? |
+|---|---|---|
+| A workspace tab with its own layout | **done** | no (workspace API) |
+| Serve a whole web app, with WebSockets, behind atf-web's sign-in and through its one port | **done**: `export app` + `atf.proxy` | **yes**: added to ATF (`/app/<name>/…`, `adapters/web/proxy.mjs`). Without it, the choices were an iframe to a second port (fails through an SSH tunnel and has no sign-in), or rewriting the IDE's LSP traffic as polling routes. |
+| Any folder on disk, edited in place | **done** | no |
+| Plans' task directories and ATF projects in the picker | **done** | no (`atf.projects()`, `atf.plans()` on the server) |
+| "Open in IDE" from the cockpit's file and diff details | **done** | no (`opens: ["file"]`) |
+| ⌘K search over the IDEs' symbols | **done** | no (`search` export) |
+| The plan in view follows the open folder (`g`, ask the coordinator) | **done** | no (`atf.context`) |
+| Ask the coordinator about a selection, a shell in a folder | **done** | no (`atf.askCoordinator`, `atf.newShell`) |
+| **Git: status, branches, commit, pull, push, compare, history** | **done** | no: it lives in the IDE itself (`server/git.js`, `public/js/git.js`), so it works standalone too. Pull and push run non-interactively (no credential prompts); running them in an atf-web shell (`atf.newShell`) would show prompts, later. |
+| **Worktrees: plain, anywhere** | **done** | no (`git worktree add` in the IDE) |
+| **Worktrees as ATF task directories** (existing or new task) | **done** | **yes, small**: `atf.cli(root, args, {plan})` on the server API runs the `atf` command as the human (here `atf add`, `atf workspace`), so the workspace needs no copy of ATF's logic. Routes `atf-context` and `atf-worktree` in `server.mjs`. |
+| What a task changed, marked in the IDE (gutter/tree) | later | no: `atf.changes(key)` / `atf.diff(key, task, file)` in the page, handed to the IDE through the bridge |
+| Diagnostics (jdtls errors) as a badge, or a "Needs you" item | later | badge: no (`atf.badge`). Needs you items from a workspace are not in the API yet (`atf.needs`, in ATF's design) |
+| Agents' edits shown live in open editors | works already | no: the IDE watches its folder and reloads files that change on disk (unsaved edits are kept and flagged) |
+| Open the IDE from a task's page (a button "Open task directory in IDE") | later | **yes**: detail kinds or actions of a workspace (`atf.detailKind`, still to come in ATF). Until then: ⌘K "IDE: open the project of the plan in view" |
+| Keyboard: frame keys while the IDE has focus | limitation | keys pressed inside the iframe stay in the IDE (⌘K, `g` work once the focus is outside it). A key bridge (IDE → `atf.onKey`) would need ATF to expose the frame's key handling to iframes. |
+| The IDE's theme follows atf-web's | later | no: read atf-web's theme variables and pick the IDE's dark/light theme |
+
+## Limits
+
+- One process (and one jdtls) per open folder: memory grows with the number of open IDEs
+  (the *IDEs running at most* setting caps it).
+- The IDE is fixed to its folder in the workspace (`--fixed-root`): to switch, open another
+  folder (a new tab).
+- Groovy has no diagnostics or rename (as in the standalone IDE).

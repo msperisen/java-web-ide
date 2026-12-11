@@ -5,18 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Java Web IDE</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%233574f0'/%3E%3Ctext x='8' y='12' font-size='10' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EJ%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <header id="toolbar">
     <div class="tb-left">
       <button id="btn-project" class="tb-project" title="Open Folder…"><span class="ico ico-folder"></span><span id="project-name">…</span><span class="caret">▾</span></button>
+      <button id="btn-git" class="tb-project tb-git" title="Git: branches, compare, worktrees" hidden></button>
       <div id="breadcrumbs" class="breadcrumbs"></div>
     </div>
     <div class="tb-right">
       <button class="tb-btn" id="btn-back" title="Back (⌘[)">←</button>
       <button class="tb-btn" id="btn-forward" title="Forward (⌘])">→</button>
       <span class="tb-sep"></span>
+      <button class="tb-btn" id="btn-commit" title="Git: Commit (⌘K)" hidden>✓ Commit</button>
+      <button class="tb-btn" id="btn-compare" title="Git: Compare branches, tags, commits" hidden>⇆ Compare</button>
       <button class="tb-btn" id="btn-find" title="Find in Files (⇧⌘F)">⌕ Find</button>
       <button class="tb-btn" id="btn-search" title="Search Everywhere (Double ⇧)">⇧⇧ Search</button>
       <span class="tb-sep"></span>
@@ -75,6 +78,8 @@
             <button data-view="usages">Usages</button>
             <button data-view="hierarchy">Hierarchy</button>
             <button data-view="problems">Problems <span class="badge" id="problem-count"></span></button>
+            <button data-view="git" title="Commit: local changes (⌘K)">Commit</button>
+            <button data-view="compare" title="Compare: branches, tags, commits; history">Compare</button>
           </div>
           <div class="tw-actions"><button class="tb-btn" id="bottom-close" title="Hide (⇧Esc)">✕</button></div>
         </div>
@@ -83,6 +88,8 @@
           <div class="bottom-view" id="bview-usages"></div>
           <div class="bottom-view" id="bview-hierarchy"></div>
           <div class="bottom-view" id="bview-problems"></div>
+          <div class="bottom-view" id="bview-git"></div>
+          <div class="bottom-view" id="bview-compare"></div>
         </div>
       </div>
     </section>
@@ -95,6 +102,7 @@
       <span class="sb-item" id="sb-msg"></span>
     </div>
     <div class="sb-right">
+      <button class="sb-item" id="sb-git" hidden></button>
       <span class="sb-item" id="sb-pos"></span>
       <span class="sb-item" id="sb-lang"></span>
       <span class="sb-item">UTF-8</span>
@@ -106,10 +114,11 @@
   <div id="ctxmenu" class="menu" hidden></div>
   <div id="toast"></div>
 
-  <script src="/vs/loader.js"></script>
+  <script src="vs/loader.js"></script>
   <script>
-    require.config({ paths: { vs: '/vs' } });
-    require(['vs/editor/editor.main'], function () { import('/js/main.js'); });
+    // relative to the page, so the IDE also runs under a sub-path (e.g. inside atf-web)
+    require.config({ paths: { vs: new URL('vs', document.baseURI).href } });
+    require(['vs/editor/editor.main'], function () { import(new URL('js/main.js', document.baseURI).href); });
   </script>
 </body>
 </html>

@@ -8,10 +8,12 @@ import { ProjectIndex } from '../server/indexer/index.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'samples', 'demo-services');
 
+// build output (Gradle/jdtls copy sources into bin/, Maven into target/) is not source
+const BUILD = new Set(['bin', 'build', 'target', 'out', '.gradle']);
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, out); else if (/\.(java|groovy)$/.test(e.name)) out.push(p);
+    if (e.isDirectory()) { if (!BUILD.has(e.name)) walk(p, out); } else if (/\.(java|groovy)$/.test(e.name)) out.push(p);
   }
   return out;
 }

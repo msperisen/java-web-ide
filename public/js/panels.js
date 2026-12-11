@@ -74,7 +74,7 @@ export class BottomPanel {
     this.tabs = document.getElementById('bottom-tabs');
     this.tabs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.view); });
     document.getElementById('bottom-close').onclick = () => this.hide();
-    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems') };
+    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems'), git: $v('git'), compare: $v('compare') };
     for (const v of Object.values(this.views)) v.append(h('div', { class: 'empty' }, 'Nothing to show yet.'));
     this.current = null;
     this.updateSplitter();
@@ -87,6 +87,7 @@ export class BottomPanel {
     for (const [k, v] of Object.entries(this.views)) v.classList.toggle('active', k === view);
     this.updateSplitter();
     if (view === 'problems') this.renderProblems();
+    if (view === 'git') this.ide.git?.renderCommit();
   }
   hide() { this.el.classList.add('collapsed'); this.updateSplitter(); this.ide.editors.editor.focus(); }
   toggle(view) { if (!this.el.classList.contains('collapsed') && this.current === view) this.hide(); else this.show(view); }

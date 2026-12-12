@@ -11,6 +11,7 @@ import { ProjectTree } from './tree.js';
 import { BottomPanel, StructureView, EndpointsView } from './panels.js';
 import { Dialogs } from './dialogs.js';
 import { Git } from './git.js';
+import { applyHostTheme } from './theme.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -38,6 +39,15 @@ async function boot() {
   ide.lsp = new LspClient(ide.socket);
   ide.dialogs = new Dialogs(ide);
   ide.editors = new Editors(ide);
+  // inside atf-web: atf-web's theme (and again when it changes), not the IDE's own
+  if (ide.host?.theme) {
+    try {
+      if (applyHostTheme(ide.host.theme())) {
+        ide.themeFromHost = true;
+        ide.host.onTheme?.(window, (t) => applyHostTheme(t));
+      }
+    } catch (e) { console.warn('atf-web theme', e); }
+  }
   ide.intel = new Intel(ide);
   registerProviders(ide.intel);
   ide.bottom = new BottomPanel(ide);
@@ -83,6 +93,7 @@ async function boot() {
   $('#btn-find').onclick = () => ide.dialogs.findInFiles();
   $('#btn-search').onclick = () => ide.dialogs.searchEverywhere();
   $('#btn-help').onclick = () => ide.dialogs.shortcuts();
+  if (ide.themeFromHost) { $('#btn-theme').hidden = true; }
   $('#btn-theme').onclick = () => {
     ide.theme = ide.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = ide.theme;

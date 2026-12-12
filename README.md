@@ -406,3 +406,9 @@ ln -s "$PWD/atf-workspace" ~/.config/atf/workspaces/java-ide && atf-web restart 
 
 It needs an atf-web that serves workspace apps (`/app/<name>/…`); the workspace's README
 explains how it works and which integration points come next (git, worktrees).
+
+**The theme follows atf-web's** (Settings › Yours › Theme, or *Theme: …* in its search): the
+IDE takes the palette of atf-web's theme (its CSS variables) for its panels, a Monaco theme
+of its own (`atf`: keywords, strings, types, … in the theme's colours) and the diff, and
+switches with it. The IDE's own light/dark button is hidden then. Standalone, the IDE keeps
+its own IntelliJ-like dark and light themes.

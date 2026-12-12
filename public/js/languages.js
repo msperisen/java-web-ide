@@ -173,6 +173,12 @@ export function defineThemes() {
     ],
     colors: {
       'editor.background': '#1E1F22',
+      // the diff: a tint, not a fill (IntelliJ-like; Monaco's default red glares in the dark)
+      'diffEditor.insertedLineBackground': '#57965c1a', 'diffEditor.insertedTextBackground': '#57965c38',
+      'diffEditor.removedLineBackground': '#c94f4f17', 'diffEditor.removedTextBackground': '#c94f4f33',
+      'diffEditorGutter.insertedLineBackground': '#57965c2e', 'diffEditorGutter.removedLineBackground': '#c94f4f29',
+      'diffEditorOverview.insertedForeground': '#57965c99', 'diffEditorOverview.removedForeground': '#c94f4f99',
+      'diffEditor.diagonalFill': '#ffffff12',
       'editor.foreground': '#BCBEC4',
       'editorLineNumber.foreground': '#4B5059',
       'editorLineNumber.activeForeground': '#A1A3AB',
@@ -231,6 +237,11 @@ export function defineThemes() {
     ],
     colors: {
       'editor.background': '#FFFFFF',
+      'diffEditor.insertedLineBackground': '#3d7f3d1a', 'diffEditor.insertedTextBackground': '#3d7f3d38',
+      'diffEditor.removedLineBackground': '#c0392b14', 'diffEditor.removedTextBackground': '#c0392b2e',
+      'diffEditorGutter.insertedLineBackground': '#3d7f3d33', 'diffEditorGutter.removedLineBackground': '#c0392b29',
+      'diffEditorOverview.insertedForeground': '#3d7f3d99', 'diffEditorOverview.removedForeground': '#c0392b99',
+      'diffEditor.diagonalFill': '#00000010',
       'editor.lineHighlightBackground': '#F5F8FE',
       'editorLineNumber.foreground': '#AEB3C2',
       'editor.selectionBackground': '#A6D2FF',

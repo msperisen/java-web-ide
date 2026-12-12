@@ -103,7 +103,26 @@ export default function mount(host, atf) {
 
   // ---- the hooks the IDE calls (same origin: it finds them as window.parent.__javaIdeHost)
   const idOfWindow = (win) => [...frames].find(([, f]) => f.contentWindow === win)?.[0] ?? null;
+  // atf-web's theme for the IDEs: its colours (the page's CSS variables) and a call when it changes
+  const THEME_VARS = ['base', 'mantle', 'crust', 'surface0', 'surface1', 'surface2', 'overlay0', 'overlay1', 'overlay2', 'subtext0', 'subtext1', 'text',
+    'rosewater', 'flamingo', 'pink', 'mauve', 'red', 'maroon', 'peach', 'yellow', 'green', 'teal', 'sky', 'sapphire', 'blue', 'lavender', 'accent'];
+  const themeOf = () => {
+    const cs = getComputedStyle(document.documentElement);
+    const vars = {};
+    for (const k of THEME_VARS) { const v = cs.getPropertyValue(`--${k}`).trim(); if (v) vars[k] = v; }
+    return { ...(atf.theme?.() || { id: null, dark: true }), vars };
+  };
+  const themeFns = new Set(); // one per IDE frame
+  atf.on('theme', () => { const t = themeOf(); for (const fn of [...themeFns]) try { fn(t); } catch { themeFns.delete(fn); } });
   window.__javaIdeHost = {
+    /** atf-web's theme: {id, dark, vars: {base, text, red, …}}. */
+    theme: () => themeOf(),
+    /** fn(theme) when atf-web's theme changes; returns how to stop. */
+    onTheme(win, fn) {
+      themeFns.add(fn);
+      win.addEventListener('unload', () => themeFns.delete(fn));
+      return () => themeFns.delete(fn);
+    },
     ready(win, bridge) {
       const id = idOfWindow(win);
       if (!id) return;

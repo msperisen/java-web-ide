@@ -148,7 +148,7 @@ The options considered, and where each one needs atf-web to change.
 | Agents' edits shown live in open editors | works already | no: the IDE watches its folder and reloads files that change on disk (unsaved edits are kept and flagged) |
 | Open the IDE from a task's page or a task directory | **done** | **yes, small and generic**: `"opens": ["folder"]` and `openFolder` (any workspace can declare it; Files does). Tasks name no workspace: atf-web shows "Open in …" for whatever is installed. |
 | Keyboard: frame keys while the IDE has focus | limitation | keys pressed inside the iframe stay in the IDE (⌘K, `g` work once the focus is outside it). A key bridge (IDE → `atf.onKey`) would need ATF to expose the frame's key handling to iframes. |
-| The IDE's theme follows atf-web's | later | no: read atf-web's theme variables and pick the IDE's dark/light theme |
+| The IDE's theme follows atf-web's | **done** | **yes, small and generic**: `atf.theme()` and `atf.on('theme', fn)` (a workspace learns that the theme changed). The page hands atf-web's colours to each IDE (`theme`, `onTheme` hooks); the IDE builds its colours and a Monaco theme from them. |
 
 ## Limits
 

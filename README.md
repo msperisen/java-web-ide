@@ -191,6 +191,62 @@ let the page read the clipboard, a field to paste it into appears.
 Git runs as the server's user, non-interactively (`GIT_TERMINAL_PROMPT=0`): pull and push
 need credentials that work without a prompt (SSH agent, credential helper).
 
+**AI** – a chat on the right, opened and closed with the *AI Chat* button on the stripe at the
+right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in the code.
+
+- **Where it goes** (⚙ in the chat, or the chip beside its title): an **agent harness** run by
+  the IDE's server – pi, Claude Code, GitHub Copilot CLI, Codex or opencode, whichever is
+  installed – or the **coordinator of an ATF plan** when the folder is in an ATF project (the
+  plan of the task directory it is, else the project's current plan; any open plan can be
+  picked). With a coordinator, your message is your plan note (`atf plan note` as the human:
+  it wakes the coordinator) and what it answers – `atf plan reply`, its notes, its questions –
+  comes back into the chat. Inside atf-web the settings say whether the coordinator runs, and
+  *show ↗* opens its terminal.
+- **Model and thinking level** per harness: any model id, with suggestions from ATF's model
+  menus (`[sessions.<harness>.models]` in `~/.config/atf/config.toml`), Codex's configured
+  model, and `opencode models` / `pi --list-models`. Empty: the harness's own default.
+- **Mode**: *Ask* only reads (Claude Code `--permission-mode plan`, Codex `read-only` sandbox,
+  opencode's `plan` agent, pi with read tools only, Copilot without write and shell); *Agent*
+  may edit files and run commands (`acceptEdits`, `workspace-write`, `build`, all tools). Files
+  it changes reload in the editor and the tree.
+- **Context**, chosen per chat with the chips over the input (or in ⚙): the current file and
+  the cursor's line, the selection, the list of open files, the local changes (git diff).
+  *AI: Add Selection to Chat* (editor menu) pins a selection to the next message. *Runs in*:
+  this folder, the current file's repository, or the ATF project.
+- **Links**: answers are Markdown; every reference to the project's code – `src/App.java:42`,
+  `App.java:10-20`, links to files (also absolute ones), a class name in code like
+  `OrderService` – opens it in the IDE at that line. Tool calls show as one line each (the
+  files linked; a click shows the details). The ◆ button (or ⚙ › *Tool steps*) shows them,
+  folds each run of them into one line ("▸ 3 steps · Read, Grep, Edit", a click opens it), or
+  hides them, leaving only the answers. Code blocks: *Copy*, *Insert* at the cursor.
+- **The input** grows with its text; drag the line above it to give it a height of its own
+  (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
+- **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected
+  lines in a box under them; the answer's code can *Replace selection* (⌘Z undoes it), and
+  *Open in Chat* carries the conversation to the panel.
+- A chat stays with its harness (follow-ups resume the harness's session: `--resume`,
+  `exec resume`, `--session`) or its plan; another harness or plan starts a new chat. Chats are
+  kept in the browser, per folder (☰ lists them). A reload keeps a running answer coming.
+
+Your own harnesses, or changes to the built-in ones, in `~/.config/java-web-ide/ai.json`
+(`JAVA_IDE_AI_CONFIG`):
+
+```json
+{ "harnesses": {
+    "aider": { "title": "Aider", "bin": "aider", "parse": "text",
+               "args": ["--message", "{prompt}", "--model", "{model}", "--yes"] },
+    "codex": { "extraArgs": ["--profile", "work"] },
+    "copilot": { "bin": "/opt/copilot/bin/copilot", "env": { "COPILOT_MODEL": "gpt-5" } },
+    "pi": { "disabled": true } } }
+```
+
+`args` placeholders: `{prompt}`, `{model}`, `{thinking}`, `{session}`, `{mode}` (`ask` |
+`agent`); one that is empty drops itself and the flag before it. `parse`: `claude`, `codex`,
+`opencode`, `pi` (their JSON output) or `text` (the output as it comes). The harness runs as the
+IDE's server user, in the chosen folder, with its own login, settings and permission rules,
+without ATF's agent variables (it is no plan's agent). pi and Copilot are wired as their
+documentation describes but were not tried here.
+
 **Spring Endpoints view** – lists every `@GetMapping`/`@PostMapping`/… handler (class-level
 `@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
 grouped by service; click to jump to the handler.
@@ -221,6 +277,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
 | | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
+| AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works
@@ -345,7 +402,11 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/git/branch-base` · `GET /api/git/merge-request` | `{repo, base?}` · `{repo}` | where the current branch came from · its open MR / PR |
 | `POST /api/git/{commit,rollback,checkout,fetch,pull,push}` | `{repo, message, paths, amend}` · `{repo, paths}` · `{repo, ref \| create, base}` · `{repo}` · `{repo, how}` · `{repo}` | |
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
-| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged` | |
+| `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
+| `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
+| `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
+| `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
+| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai` | |
 
 ## Project layout
 
@@ -357,13 +418,14 @@ java-web-ide/
 │   ├── search.js         ripgrep / JS search
 │   ├── lsp.js            jdtls process + multiplexing bridge
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
+│   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, markdown, intel, lsp-client, languages, api, util
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index.test.js, git.test.js
+└── test/                index.test.js, git.test.js, ai.test.js
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
@@ -382,6 +444,9 @@ The server can read and **write** files, so by default it:
 
 With `IDE_TOKEN` set, every request (pages included) also needs the header `X-IDE-Token`: the
 mode the atf-web workspace starts it in, behind atf-web's sign-in.
+
+The AI chat starts agent harnesses as the server's user: in *Agent* mode they change files and
+run commands as their own permission rules allow. *Ask* mode asks them to only read.
 
 `--host 0.0.0.0` turns the host check off (e.g. inside a container behind your own proxy). There
 is no authentication — put it behind something that adds it before exposing it on a network.

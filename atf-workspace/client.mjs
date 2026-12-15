@@ -135,6 +135,16 @@ export default function mount(host, atf) {
       const plan = x && planFor(x.dir);
       return atf.askCoordinator(text, plan ? { plan } : undefined);
     },
+    /** The AI chat's plan (an ATF plan id) as atf-web sees it: its coordinator if one runs, else why not. */
+    coordinatorOf(win, planId) {
+      const p = planOfWindow(win, planId);
+      return p ? { key: p.key, title: p.title, coordinator: p.coordinator || null, tip: p.tip || null } : null;
+    },
+    /** That coordinator's terminal (or where to start one). */
+    showCoordinator(win, planId) {
+      const p = planOfWindow(win, planId);
+      return p ? atf.goCoordinator(p.key) : atf.toast(`no plan ${planId} open in atf-web`, true);
+    },
     /** A folder (a new worktree) in an IDE tab of its own. */
     openFolder(_win, dir) {
       return openDir(dir);
@@ -158,6 +168,12 @@ export default function mount(host, atf) {
   };
   const bridgeOf = (id) => (bridges.has(id) ? Promise.resolve(bridges.get(id)) : new Promise((r) => waiters.set(id, [...(waiters.get(id) || []), r])));
 
+  /** A plan by its ATF id, of the project the window's folder is in. */
+  function planOfWindow(win, planId) {
+    const x = state.instances.find((i) => i.id === idOfWindow(win));
+    const list = atf.plans().filter((p) => p.id === planId);
+    return (x && list.find((p) => p.project?.dir && (within(p.project.dir, x.dir) || within(x.dir, p.project.dir)))) || list[0] || null;
+  }
   // ---- which plan a folder belongs to: its project, or a task directory of one
   function planFor(dir) {
     let best = null;

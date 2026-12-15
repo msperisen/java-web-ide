@@ -23,6 +23,8 @@ import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
 import { JdtlsBridge } from './lsp.js';
 import * as G from './git.js';
+import * as AI from './ai.js';
+import { execFile } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -277,6 +279,55 @@ app.post('/api/git/push', gitRoute((repo, b) => G.push(repo, b)));
 app.post('/api/git/worktree/add', gitRoute((repo, b) => G.worktreeAdd(repo, b)));
 app.post('/api/git/worktree/remove', gitRoute((repo, b) => G.worktreeRemove(repo, b)));
 
+// ---- AI (server/ai.js): chats with a harness's CLI, or with an ATF plan's coordinator
+const gitText = (dir, args) => new Promise((resolve) => execFile('git', ['-C', dir, ...args], { maxBuffer: 16 << 20 }, (e, out) => resolve(e ? '' : String(out))));
+/** The local changes of the workspace's repositories, as one diff (new files listed). */
+async function localChanges() {
+  let out = '';
+  for (const r of await repos()) {
+    const pre = r.dir === ws.root ? '' : `# ${path.relative(ws.root, r.dir) || r.name}\n`;
+    const diff = await gitText(r.dir, ['diff', 'HEAD', '--no-color']);
+    const fresh = (await gitText(r.dir, ['ls-files', '--others', '--exclude-standard'])).trim();
+    if (diff || fresh) out += pre + diff + (fresh ? `# new files:\n${fresh}\n` : '');
+    if (out.length > 60000) break;
+  }
+  return out;
+}
+/** Where a chat runs: the IDE's folder, the repository of the current file, or the ATF project. */
+async function aiCwd(where, context) {
+  if (where === 'project') return AI.atfProjectOf(ws.root)?.project || ws.root;
+  if (where === 'repo' && context?.file?.rel) {
+    const abs = ws.resolve(context.file.rel);
+    const r = (await repos()).filter((x) => abs.startsWith(x.dir + path.sep)).sort((a, b) => b.dir.length - a.dir.length)[0];
+    if (r) return r.dir;
+  }
+  return ws.root;
+}
+async function aiPrompt(b, cwd) {
+  const context = { ...(b.context || {}) };
+  context.changes = context.changes ? await localChanges() : null;
+  return AI.buildPrompt({ text: String(b.text || ''), root: ws.root, cwd, context, first: b.first !== false, coordinator: !!b.coordinator });
+}
+app.get('/api/ai/harnesses', route(() => AI.describe()));
+app.post('/api/ai/run', route(async (req) => {
+  const b = req.body || {};
+  if (!String(b.text || '').trim()) throw httpError(400, 'an empty message');
+  const cwd = await aiCwd(b.cwd, b.context);
+  const prompt = await aiPrompt(b, cwd);
+  return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: b.mode, session: b.session || null, prompt, cwd }, (ev, run) => broadcast({ type: 'ai', run, ev }));
+}));
+app.post('/api/ai/stop', route((req) => ({ ok: AI.stop(String(req.body.run || '')) })));
+app.get('/api/ai/run', route((req) => AI.events(String(req.query.id || '')) || { gone: true }));
+app.get('/api/ai/plans', route(() => AI.plans(ws.root)));
+app.post('/api/ai/coordinator', route(async (req) => {
+  const b = req.body || {};
+  if (!b.plan || !String(b.text || '').trim()) throw httpError(400, 'a plan and a message are needed');
+  const cwd = await aiCwd(b.cwd, b.context);
+  const text = await aiPrompt({ ...b, coordinator: true }, cwd);
+  return AI.tellCoordinator(ws.root, String(b.plan), text);
+}));
+app.get('/api/ai/coordinator', route((req) => AI.coordinatorSaid(ws.root, String(req.query.plan || ''), Number(req.query.after) || 0)));
+
 app.post('/api/lsp/restart', route(() => { startLsp(); return { ok: true }; }));
 app.post('/api/lsp/clean', route(async () => {
   // wipe the jdtls workspace data (fixes most "stuck import" problems)
@@ -327,7 +378,7 @@ server.listen(opt.port, opt.host, () => {
   console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  jdtls         ${lsp && lsp.available ? (opt.lsp ? 'enabled (' + lsp.launcher.via + ')' : 'disabled') : 'not found – built-in index only'}\n  search        ${searchEngine()}\n`);
 });
 
-const shutdown = () => { try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
+const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('disconnect', shutdown); // the parent that started us (IPC) is gone

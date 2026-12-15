@@ -12,6 +12,7 @@ import { BottomPanel, StructureView, EndpointsView } from './panels.js';
 import { Dialogs } from './dialogs.js';
 import { Git } from './git.js';
 import { applyHostTheme } from './theme.js';
+import { AI } from './ai.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -55,6 +56,7 @@ async function boot() {
   ide.tree = new ProjectTree(ide, $('#tree'));
   ide.structure = new StructureView(ide, $('#structure'));
   ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
+  ide.ai = new AI(ide);
   ide.actions = createActions(ide);
 
   // ------------------------------------------------------------ sidebar
@@ -323,6 +325,11 @@ function createActions(ide) {
     { id: 'gitShowDiff', label: 'Git: Show Diff of Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.diffOfRel(t.rel); } },
     { id: 'compareClipboard', label: 'Compare with Clipboard', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareWithClipboard(t.rel); } },
     { id: 'compareWith', label: 'Compare Current File With…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWithPicked(t.rel); } },
+    // AI (ai.js): the chat on the right, a question in the code
+    { id: 'aiChat', label: 'AI Chat', key: `${S}${C}I`, global: { mod: true, shift: true, code: 'KeyI' }, run: () => ide.ai.toggle() },
+    { id: 'aiNewChat', label: 'AI: New Chat', run: () => { ide.ai.toggle(true); ide.ai.newChat(); } },
+    { id: 'aiAsk', label: 'AI: Ask About This…', key: `${C}I`, editor: [KM.CtrlCmd | KC.KeyI], run: () => ide.ai.inlineAsk() },
+    { id: 'aiAddSelection', label: 'AI: Add Selection to Chat', run: () => ide.ai.addSelection() },
     ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
     // embedded in atf-web: its coordinator and terminals
     ...(ide.host ? [
@@ -370,6 +377,8 @@ function createActions(ide) {
     });
   }
   // in the editor's context menu, as in IntelliJ
+  e.addAction({ id: 'ide.aiAskMenu', label: 'AI: Ask About This…', contextMenuGroupId: '8_ai', contextMenuOrder: 0, run: () => ide.ai.inlineAsk() });
+  e.addAction({ id: 'ide.aiAddSelection', label: 'AI: Add Selection to Chat', contextMenuGroupId: '8_ai', contextMenuOrder: 1, run: () => ide.ai.addSelection() });
   e.addAction({ id: 'ide.compareClipboard', label: 'Compare with Clipboard', contextMenuGroupId: '9_compare', run: () => list.find((x) => x.id === 'compareClipboard').run() });
   e.addAction({ id: 'ide.gitShowDiff', label: 'Git: Show Diff', contextMenuGroupId: '9_compare', contextMenuOrder: 1, precondition: undefined, run: () => list.find((x) => x.id === 'gitShowDiff').run() });
   e.addAction({ id: 'ide.gitRollback', label: 'Git: Rollback…', contextMenuGroupId: '9_compare', contextMenuOrder: 2, run: () => list.find((x) => x.id === 'gitRollback').run() });

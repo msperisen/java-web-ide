@@ -1,0 +1,491 @@
+// AI in the IDE: chats with a harness (pi, Claude Code, GitHub Copilot CLI, Codex, opencode),
+// run as its CLI once per message and resumed by its session id, and chats with the
+// coordinator of an ATF plan (your message is the human's plan note; the coordinator's
+// `atf plan reply`, notes and questions come back).
+//
+// Every harness's output is turned into the same events for the page:
+//   {type: 'session', id}                     the harness's session (resume with it)
+//   {type: 'text', id, delta | text}          a text block: appended to, or replaced whole
+//   {type: 'tool', id, name, input, status, output}   a tool call (running | done | error)
+//   {type: 'error', message}
+//   {type: 'done', code, usage}               the run ended (always the last event)
+//
+// Your own harnesses and changes to the built-in ones: ~/.config/java-web-ide/ai.json
+// (JAVA_IDE_AI_CONFIG), see README.md.
+
+import { spawn, execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const CONFIG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'java-web-ide');
+const CONFIG = process.env.JAVA_IDE_AI_CONFIG || path.join(CONFIG_DIR, 'ai.json');
+const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'java-web-ide', 'ai');
+
+const opt = (flag, v) => (v ? [flag, v] : []);
+const sandbox = (mode) => (mode === 'agent' ? 'workspace-write' : 'read-only');
+
+/**
+ * The harnesses the IDE knows. `args(run)` gets {prompt, model, thinking, session, mode}
+ * (mode: 'ask' = read only, 'agent' = may change files and run commands) and returns the
+ * CLI's arguments; `parse` names the output parser; `levels`: the thinking levels it takes.
+ */
+export const BUILTIN = {
+  pi: {
+    title: 'pi',
+    bin: 'pi',
+    parse: 'pi',
+    levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+    // pi keeps a session in a file: the IDE names it (so the next message resumes it)
+    newSession: () => path.join(STATE_DIR, 'pi', `${crypto.randomUUID()}.jsonl`),
+    args: ({ prompt, model, thinking, session, mode }) => [
+      '-p', '--mode', 'json', ...opt('--model', model), ...opt('--thinking', thinking), ...opt('--session', session),
+      ...(mode === 'agent' ? [] : ['--tools', 'read,grep,find,ls']), prompt,
+    ],
+  },
+  claude: {
+    title: 'Claude Code',
+    bin: 'claude',
+    parse: 'claude',
+    levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    models: ['sonnet', 'opus', 'haiku', 'fable'],
+    args: ({ prompt, model, thinking, session, mode }) => [
+      '-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      ...opt('--model', model), ...opt('--effort', thinking), ...opt('--resume', session),
+      '--permission-mode', mode === 'agent' ? 'acceptEdits' : 'plan',
+    ],
+  },
+  copilot: {
+    title: 'GitHub Copilot',
+    bin: 'copilot',
+    parse: 'text',
+    levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+    // as ATF starts it: the session id is chosen up front, later messages resume it
+    newSession: () => crypto.randomUUID(),
+    args: ({ prompt, model, thinking, session, mode, fresh }) => [
+      '-p', prompt, '-s', '--no-color', '--experimental', ...(fresh ? ['--session-id', session] : ['--resume', session]),
+      ...opt('--model', model), ...opt('--reasoning-effort', thinking),
+      '--allow-all-tools', ...(mode === 'agent' ? [] : ['--deny-tool', 'write', '--deny-tool', 'shell']),
+    ],
+  },
+  codex: {
+    title: 'Codex',
+    bin: 'codex',
+    parse: 'codex',
+    levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    args: ({ prompt, model, thinking, session, mode }) => [
+      'exec', ...(session ? ['resume'] : []), '--json', '--skip-git-repo-check',
+      '-c', `sandbox_mode="${sandbox(mode)}"`, '-c', 'approval_policy="never"',
+      ...opt('-m', model), ...(thinking ? ['-c', `model_reasoning_effort="${thinking}"`] : []),
+      ...(session ? [session] : []), prompt,
+    ],
+  },
+  opencode: {
+    title: 'opencode',
+    bin: 'opencode',
+    parse: 'opencode',
+    levels: [], // a model's variant: provider/model#high
+    args: ({ prompt, model, session, mode }) => [
+      'run', '--format', 'json', ...opt('--model', model), '--agent', mode === 'agent' ? 'build' : 'plan', ...opt('--session', session), prompt,
+    ],
+  },
+};
+
+// ------------------------------------------------------------------ config
+let cfgCache = { at: 0, v: {} };
+export function readConfig() {
+  if (Date.now() - cfgCache.at < 2000) return cfgCache.v;
+  let v = {};
+  try { v = JSON.parse(fs.readFileSync(CONFIG, 'utf8')) || {}; } catch (e) { if (e.code !== 'ENOENT') v = { error: `${CONFIG}: ${e.message}` }; }
+  cfgCache = { at: Date.now(), v };
+  return v;
+}
+
+/** A template's arguments: {prompt} {model} {thinking} {session} {mode}; an element whose placeholder is empty goes, with the flag before it when the element is only the placeholder. */
+function templateArgs(list, run) {
+  const out = [];
+  for (const a of list) {
+    const m = /^\{(\w+)\}$/.exec(a);
+    if (m) {
+      const v = run[m[1]];
+      if (v === undefined || v === null || v === '') { if (out.length && /^-/.test(out.at(-1))) out.pop(); continue; }
+      out.push(String(v));
+    } else out.push(a.replace(/\{(\w+)\}/g, (_, k) => run[k] ?? ''));
+  }
+  return out;
+}
+
+/** The harnesses: the built-in ones with your changes, and your own. */
+export function harnesses() {
+  const cfg = readConfig().harnesses || {};
+  const out = {};
+  for (const [id, h] of Object.entries(BUILTIN)) out[id] = { ...h, id };
+  for (const [id, c] of Object.entries(cfg)) {
+    if (!/^[a-z][\w-]{0,31}$/.test(id) || !c || typeof c !== 'object') continue;
+    const base = out[id] || { id, title: c.title || id, parse: 'text', levels: [] };
+    const h = { ...base, ...pick(c, ['title', 'bin', 'parse', 'levels', 'models']), env: c.env || base.env, id };
+    if (Array.isArray(c.args)) {
+      const tpl = c.args.map(String);
+      h.args = (run) => templateArgs(tpl, run);
+      h.newSession = null;
+    }
+    if (Array.isArray(c.extraArgs)) { const inner = h.args; h.args = (run) => [...c.extraArgs.map(String), ...inner(run)]; }
+    if (c.disabled) { delete out[id]; continue; }
+    if (h.args) out[id] = h;
+  }
+  return out;
+}
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+
+/** The command's path on $PATH (or itself when absolute), or null. */
+export function which(bin) {
+  if (!bin) return null;
+  if (bin.includes('/')) return fs.existsSync(bin) ? bin : null;
+  for (const d of String(process.env.PATH || '').split(path.delimiter)) {
+    const p = path.join(d, bin);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch { /* */ }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------ models
+const run = (bin, args, opts = {}) => new Promise((resolve) => {
+  execFile(bin, args, { timeout: 15000, maxBuffer: 8 << 20, ...opts }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
+});
+const modelCache = new Map();
+async function listedModels(h) {
+  const c = modelCache.get(h.id);
+  if (c && Date.now() - c.at < 10 * 60_000) return c.list;
+  let list = [];
+  const bin = which(h.bin);
+  if (bin && h.id === 'opencode') list = (await run(bin, ['models'])).stdout.split('\n').map((s) => s.trim()).filter((s) => /^[\w.-]+\/\S+$/.test(s));
+  if (bin && h.id === 'pi') {
+    // a table: provider, model, …; the first line names the columns
+    const lines = (await run(bin, ['--list-models'])).stdout.split('\n').map((s) => s.trim().split(/\s+/)).filter((c) => c.length >= 2 && c[0] && !/^provider$/i.test(c[0]));
+    list = lines.filter((c) => /^[\w.-]+$/.test(c[0]) && /^[\w./:-]+$/.test(c[1])).map((c) => `${c[0]}/${c[1]}`);
+  }
+  if (h.id === 'codex') {
+    try { const m = /^\s*model\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(os.homedir(), '.codex', 'config.toml'), 'utf8')); if (m) list = [m[1]]; } catch { /* */ }
+  }
+  modelCache.set(h.id, { at: Date.now(), list });
+  return list;
+}
+
+/**
+ * The model menus of ATF's config ([sessions.<kind>.models], herdr's [<kind>.models]):
+ * kind -> [{name, model, thinking, use}]. A small reader for the shapes ATF documents.
+ */
+export function atfModelMenus(text) {
+  const out = {};
+  let sect = null;
+  const inline = (s) => {
+    const o = {};
+    for (const m of s.matchAll(/(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g)) o[m[1]] = m[2];
+    return o;
+  };
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/^\s+|\s+$/g, '');
+    if (!line || line.startsWith('#')) continue;
+    const h = /^\[([^\]]+)\]$/.exec(line);
+    if (h) { sect = h[1].split('.').map((s) => s.trim().replace(/^"|"$/g, '')); continue; }
+    if (!sect) continue;
+    const s = sect[0] === 'sessions' ? sect.slice(1) : sect;
+    const kv = /^([\w-]+)\s*=\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    if (s.length === 2 && s[1] === 'models' && kv[2].startsWith('{')) (out[s[0]] ??= []).push({ name: kv[1], ...inline(kv[2]) });
+    else if (s.length === 3 && s[1] === 'models') {
+      const list = (out[s[0]] ??= []);
+      let e = list.find((x) => x.name === s[2]);
+      if (!e) list.push((e = { name: s[2] }));
+      const v = /^"((?:[^"\\]|\\.)*)"/.exec(kv[2]);
+      if (v) e[kv[1]] = v[1];
+    }
+  }
+  for (const k of Object.keys(out)) out[k] = out[k].filter((e) => e.model);
+  return out;
+}
+function atfMenus() {
+  const f = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'atf', 'config.toml');
+  try { return atfModelMenus(fs.readFileSync(f, 'utf8')); } catch { return {}; }
+}
+
+/** What the page offers: each harness, whether it is installed, its thinking levels and models. */
+export async function describe() {
+  const menus = atfMenus();
+  const cfg = readConfig();
+  const list = await Promise.all(Object.values(harnesses()).map(async (h) => {
+    const listed = await listedModels(h).catch(() => []);
+    const models = [
+      ...(menus[h.id] || []).map((e) => ({ model: e.model, label: e.name, thinking: e.thinking || null, use: e.use || null, from: 'atf' })),
+      ...(h.models || []).map((m) => ({ model: m })),
+      ...listed.map((m) => ({ model: m })),
+    ];
+    const seen = new Set();
+    return {
+      id: h.id, title: h.title, bin: h.bin, available: !!which(h.bin), levels: h.levels || [],
+      models: models.filter((m) => !seen.has(m.model + '|' + (m.label || '')) && seen.add(m.model + '|' + (m.label || ''))),
+    };
+  }));
+  return { harnesses: list, config: CONFIG, configError: cfg.error || null };
+}
+
+// ------------------------------------------------------------------ parsers
+const clip = (s, n = 4000) => { s = typeof s === 'string' ? s : s == null ? '' : JSON.stringify(s); return s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s; };
+const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x?.text ?? '')).join('') : c?.text ?? '');
+
+/** A parser per output format: line (one JSON object or text) -> events. */
+export const PARSERS = {
+  claude(line, st) {
+    const d = JSON.parse(line);
+    const out = [];
+    if (d.session_id && d.session_id !== st.session) out.push({ type: 'session', id: (st.session = d.session_id) });
+    if (d.type === 'system' && d.subtype === 'init' && d.model) out.push({ type: 'info', model: d.model });
+    if (d.type === 'stream_event') {
+      const e = d.event || {};
+      if (e.type === 'message_start') { st.msg = e.message?.id; (st.streamed ??= new Set()).add(st.msg); }
+      if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') out.push({ type: 'text', id: `${st.msg}:${e.index}`, delta: e.delta.text });
+    } else if (d.type === 'assistant') {
+      const m = d.message || {};
+      (m.content || []).forEach((c, i) => {
+        if (c.type === 'text' && !st.streamed?.has(m.id)) out.push({ type: 'text', id: `${m.id}:${i}`, text: c.text });
+        if (c.type === 'tool_use') out.push({ type: 'tool', id: c.id, name: c.name, input: c.input, status: 'running' });
+      });
+      if (d.error) st.apiError = textOf(m.content);
+    } else if (d.type === 'user') {
+      for (const c of d.message?.content || []) if (c.type === 'tool_result') out.push({ type: 'tool', id: c.tool_use_id, status: c.is_error ? 'error' : 'done', output: clip(textOf(c.content)) });
+    } else if (d.type === 'result') {
+      if (d.is_error && d.result && d.result !== st.apiError) out.push({ type: 'error', message: d.result });
+      else if (d.is_error && !d.result && !st.apiError) out.push({ type: 'error', message: d.subtype || 'failed' });
+      st.usage = { cost: d.total_cost_usd, turns: d.num_turns, ms: d.duration_ms };
+    }
+    return out;
+  },
+  codex(line, st) {
+    const d = JSON.parse(line);
+    const out = [];
+    if (d.type === 'thread.started' && d.thread_id) out.push({ type: 'session', id: d.thread_id });
+    const it = d.item;
+    if (it && /^item\./.test(d.type)) {
+      const status = d.type === 'item.completed' ? (it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0) ? 'error' : 'done') : 'running';
+      if (it.type === 'agent_message') out.push({ type: 'text', id: it.id, text: it.text || '' });
+      else if (it.type === 'command_execution') out.push({ type: 'tool', id: it.id, name: 'shell', input: { command: it.command }, status, output: clip(it.aggregated_output || '') });
+      else if (it.type === 'file_change') out.push({ type: 'tool', id: it.id, name: 'edit', input: { files: (it.changes || []).map((c) => ({ path: c.path, kind: c.kind })) }, status });
+      else if (it.type === 'mcp_tool_call') out.push({ type: 'tool', id: it.id, name: `${it.server || 'mcp'}.${it.tool || ''}`, input: it.arguments, status, output: clip(it.result ?? it.error ?? '') });
+      else if (it.type === 'web_search') out.push({ type: 'tool', id: it.id, name: 'web search', input: { query: it.query }, status });
+      else if (it.type === 'error') out.push({ type: 'error', message: it.message });
+    }
+    if (d.type === 'turn.failed') out.push({ type: 'error', message: d.error?.message || 'the turn failed' });
+    if (d.type === 'error' && d.message) out.push({ type: 'error', message: d.message });
+    if (d.type === 'turn.completed') st.usage = d.usage;
+    return out;
+  },
+  opencode(line, st) {
+    const d = JSON.parse(line);
+    const out = [];
+    if (d.sessionID && d.sessionID !== st.session) out.push({ type: 'session', id: (st.session = d.sessionID) });
+    const p = d.part || {};
+    if (d.type === 'text') out.push({ type: 'text', id: p.id, text: p.text || '' });
+    else if (d.type === 'tool_use') {
+      const s = p.state || {};
+      out.push({ type: 'tool', id: p.callID || p.id || p.partID, name: p.tool, input: s.input, status: s.status === 'completed' ? 'done' : s.status === 'error' ? 'error' : 'running', output: clip(s.output ?? s.error ?? '') });
+    } else if (d.type === 'error') out.push({ type: 'error', message: d.error?.data?.message || d.error?.message || d.error?.name || 'error' });
+    return out;
+  },
+  pi(line, st) {
+    const d = JSON.parse(line);
+    const out = [];
+    if (d.type === 'message_start' && d.message?.role === 'assistant') st.n = (st.n || 0) + 1;
+    const a = d.assistantMessageEvent;
+    if (d.type === 'message_update' && a?.type === 'text_delta') out.push({ type: 'text', id: `m${st.n || 0}`, delta: a.delta });
+    if (d.type === 'message_end' && d.message?.role === 'assistant' && (d.message.stopReason === 'error' || d.message.errorMessage)) out.push({ type: 'error', message: d.message.errorMessage || 'error' });
+    if (d.type === 'tool_execution_start') out.push({ type: 'tool', id: d.toolCallId, name: d.toolName, input: d.args, status: 'running' });
+    if (d.type === 'tool_execution_end') out.push({ type: 'tool', id: d.toolCallId, status: d.isError ? 'error' : 'done', output: clip(textOf(d.result?.content ?? d.result)) });
+    return out;
+  },
+  text(line) {
+    return [{ type: 'text', id: 'out', delta: line + '\n' }];
+  },
+};
+
+// ------------------------------------------------------------------ runs
+const runs = new Map(); // id -> {id, proc, events, done}
+const KEEP_MS = 30 * 60_000;
+
+/** The environment of a harness the IDE starts: not ATF's roles (it is not a plan's agent) or the IDE's token. */
+export function harnessEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^ATF_(PLAN|ACTOR|ROLE|BACKEND|FOCUS|WAKE|DIR)$/.test(k) || k === 'IDE_TOKEN' || k === 'CLAUDECODE' || k === 'CLAUDE_CODE_ENTRYPOINT') delete env[k];
+  return { ...env, ...extra };
+}
+
+/**
+ * One message to a harness: starts its CLI in `cwd`, calls `emit(ev)` with its events and
+ * returns {run, session}. `emit(ev, run)`. `session`: the harness's session to resume (null: a new one).
+ */
+export function start({ harness, model, thinking, mode, session, prompt, cwd }, emit) {
+  const h = harnesses()[harness];
+  if (!h) throw Object.assign(new Error(`unknown harness: ${harness}`), { status: 400 });
+  const bin = which(h.bin);
+  if (!bin) throw Object.assign(new Error(`${h.title}: \`${h.bin}\` is not installed (not on PATH)`), { status: 400 });
+  if (thinking && h.levels?.length && !h.levels.includes(thinking)) throw Object.assign(new Error(`${h.title} takes no thinking level "${thinking}" (${h.levels.join(', ')})`), { status: 400 });
+  let fresh = false;
+  if (!session && h.newSession) { session = h.newSession(); fresh = true; }
+  if (fresh && session.endsWith('.jsonl')) fs.mkdirSync(path.dirname(session), { recursive: true });
+  const args = h.args({ prompt, model: model || '', thinking: thinking || '', session: session || '', mode: mode === 'agent' ? 'agent' : 'ask', fresh });
+  const id = crypto.randomUUID();
+  const r = { id, events: [], done: false, harness: h.id, started: Date.now() };
+  runs.set(id, r);
+  const send = (ev) => { r.events.push(ev); if (r.events.length > 5000) r.events.splice(0, 1000); emit(ev, id); };
+  if (session) send({ type: 'session', id: session });
+  const proc = spawn(bin, args, { cwd, env: harnessEnv(h.env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  r.proc = proc;
+  const parse = PARSERS[h.parse] || PARSERS.text;
+  const st = {};
+  let buf = '';
+  let err = '';
+  let errors = 0;
+  const line = (l) => {
+    if (!l.trim() && h.parse !== 'text') return;
+    let evs;
+    try { evs = parse(l, st); } catch { evs = h.parse === 'text' ? [] : [{ type: 'log', text: l }]; }
+    for (const ev of evs) { if (ev.type === 'error') errors++; send(ev); }
+  };
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (s) => {
+    buf += s;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+  });
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', (s) => { err = (err + s).slice(-8000); });
+  const finish = (code, e) => {
+    if (r.done) return;
+    if (buf) line(buf), (buf = '');
+    r.done = true;
+    if (e) send({ type: 'error', message: e.message });
+    else if (r.stopped) send({ type: 'error', message: 'stopped' });
+    else if (code && !errors) send({ type: 'error', message: `${h.title} ended with code ${code}${err.trim() ? `:\n${err.trim().split('\n').slice(-12).join('\n')}` : ''}` });
+    send({ type: 'done', code, usage: st.usage || null });
+    setTimeout(() => runs.delete(id), KEEP_MS).unref?.();
+  };
+  proc.on('error', (e) => finish(null, e));
+  proc.on('close', (code) => finish(code));
+  return { run: id, session: session || null };
+}
+
+/** Stops a run (its whole process group). */
+export function stop(id) {
+  const r = runs.get(id);
+  if (!r || r.done) return false;
+  r.stopped = true;
+  try { process.kill(-r.proc.pid, 'SIGTERM'); } catch { try { r.proc.kill('SIGTERM'); } catch { /* */ } }
+  setTimeout(() => { if (!r.done) try { process.kill(-r.proc.pid, 'SIGKILL'); } catch { /* */ } }, 4000).unref?.();
+  return true;
+}
+/** A run's events so far (a page that reloaded picks it up again). */
+export function events(id) {
+  const r = runs.get(id);
+  return r ? { done: r.done, events: r.events } : null;
+}
+export function stopAll() { for (const id of runs.keys()) stop(id); }
+
+// ------------------------------------------------------------------ the prompt
+/**
+ * The message with the IDE's context: where the project is, how to refer to code (so the
+ * IDE links it), and what the person chose to include (the file, the selection, the open
+ * files, the local changes).
+ */
+export function buildPrompt({ text, root, cwd, context = {}, first = true, coordinator = false }) {
+  const parts = [];
+  const where = cwd && cwd !== root ? `${cwd} (in the IDE's folder ${root})` : root;
+  const refer = 'When you refer to code, write its path relative to that folder with the line, as path:line (for example src/main/java/App.java:42) or path:from-to, so the IDE can link it.';
+  // to a coordinator: a plan note people read on the board, so their words first
+  if (coordinator) parts.push(text);
+  else if (first) parts.push(`[java-web-ide] You are asked from an IDE. The project is ${where}. ${refer}`);
+  const c = [];
+  if (context.file) c.push(`- Current file: ${context.file.rel}${context.file.line ? ` (cursor at line ${context.file.line})` : ''}`);
+  if (context.selection?.text) {
+    const s = context.selection;
+    c.push(`- Selected in ${s.rel}:${s.from}${s.to !== s.from ? '-' + s.to : ''}:\n\`\`\`${s.lang || ''}\n${clip(s.text, 60000)}\n\`\`\``);
+  }
+  if (context.openFiles?.length) c.push(`- Open in the editor: ${context.openFiles.slice(0, 40).join(', ')}`);
+  if (context.changes) c.push(`- Local changes (git diff):\n\`\`\`diff\n${clip(context.changes, 40000)}\n\`\`\``);
+  if (c.length) parts.push(`Context from the IDE:\n${c.join('\n')}`);
+  if (coordinator) parts.push(`(Sent from the IDE on ${where}: answer with atf plan reply. ${refer})`);
+  else parts.push(text);
+  return parts.join('\n\n');
+}
+
+// ------------------------------------------------------------------ ATF: the plan's coordinator
+const ATF = () => process.env.JAVA_IDE_ATF || 'atf';
+const HUMAN_ENV = { ATF_ACTOR: 'human', ATF_ROLE: 'human' };
+
+/** The ATF project around `dir`: {project, root} (root: its .atf folder), or null. */
+export function atfProjectOf(dir) {
+  let d = path.resolve(dir);
+  for (;;) {
+    try { if (fs.statSync(path.join(d, '.atf')).isDirectory()) return { project: d, root: path.join(d, '.atf') }; } catch { /* */ }
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+async function atfJson(root, args, env = {}) {
+  const r = await run(ATF(), [...args, '--json'], { cwd: path.dirname(root), env: harnessEnv({ ATF_DIR: root, ...env }) });
+  if (r.err && r.err.code === 'ENOENT') throw Object.assign(new Error('`atf` is not installed (not on PATH; JAVA_IDE_ATF names it)'), { status: 400 });
+  let out;
+  try { out = JSON.parse(r.stdout); } catch { throw Object.assign(new Error((r.stderr || r.stdout || String(r.err?.message || 'atf failed')).trim().split('\n').slice(-3).join('\n')), { status: 400 }); }
+  if (out && out.ok === false) throw Object.assign(new Error(out.message || out.error || 'atf refused'), { status: 400 });
+  return out;
+}
+
+/**
+ * The plans a chat can go to: the ATF project around `dir`, its open plans, and the one
+ * `dir` belongs to (a task directory's plan, else the project's current one).
+ */
+export async function plans(dir) {
+  const ctx = atfProjectOf(dir);
+  if (!ctx) return { project: null, plans: [], reason: 'This folder is not in an ATF project.' };
+  const list = (await atfJson(ctx.root, ['plan', 'list'])).filter((p) => !['completed', 'cancelled', 'failed', 'abandoned'].includes(p.status));
+  let mine = null;
+  const out = [];
+  for (const p of list) {
+    let show = null;
+    try { show = await atfJson(ctx.root, ['plan', 'show', p.id]); } catch { /* */ }
+    let task = null;
+    for (const [id, t] of Object.entries(show?.tasks || {})) {
+      const w = t.workspace?.name && path.join(ctx.project, t.workspace.name);
+      if (w && (dir === w || dir.startsWith(w + path.sep))) task = id;
+    }
+    if (task && !mine) mine = p.id;
+    out.push({ id: p.id, title: p.title, status: p.status, current: !!p.current, coordinator: show?.coordinator || null, task });
+  }
+  if (!mine) mine = (out.find((p) => p.current) || out[0])?.id || null;
+  return { project: ctx.project, root: ctx.root, plans: out, plan: mine, reason: out.length ? null : 'No open plan in this ATF project.' };
+}
+
+/** Your message to the plan's coordinator: a plan note as the human (it wakes the coordinator). Returns its seq. */
+export async function tellCoordinator(dir, plan, text) {
+  const ctx = atfProjectOf(dir);
+  if (!ctx) throw Object.assign(new Error('not in an ATF project'), { status: 400 });
+  await atfJson(ctx.root, ['plan', 'note', text], { ATF_PLAN: plan, ...HUMAN_ENV });
+  const show = await atfJson(ctx.root, ['plan', 'show', plan]);
+  const mine = [...(show.notes || [])].reverse().find((n) => n.actor === 'human' && n.message === text);
+  return { seq: mine?.seq ?? show.last_seq ?? 0, coordinator: show.coordinator || null };
+}
+
+/** What the coordinator (or anyone but the human) said on the plan after `after`: its replies, notes and questions. */
+export async function coordinatorSaid(dir, plan, after = 0) {
+  const ctx = atfProjectOf(dir);
+  if (!ctx) throw Object.assign(new Error('not in an ATF project'), { status: 400 });
+  const show = await atfJson(ctx.root, ['plan', 'show', plan]);
+  const items = [];
+  for (const n of show.notes || []) if (n.seq > after && n.actor !== 'human' && !['checkpoint', 'seen'].includes(n.kind)) items.push({ seq: n.seq, ts: n.ts, actor: n.actor, kind: n.kind, text: n.message });
+  for (const id of show.forder || []) {
+    const q = show.fquestions?.[id];
+    if (q && q.seq > after && q.actor !== 'human' && (q.for === 'human' || !q.for)) items.push({ seq: q.seq, ts: q.ts, actor: q.actor, kind: 'question', id, text: q.message, open: q.status === 'open' });
+  }
+  items.sort((a, b) => a.seq - b.seq);
+  return { items, last: show.last_seq ?? after, coordinator: show.coordinator || null, title: show.title };
+}

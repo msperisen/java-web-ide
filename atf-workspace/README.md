@@ -156,6 +156,7 @@ The options considered, and where each one needs atf-web to change.
 | Open the IDE from a task's page or a task directory | **done** | **yes, small and generic**: `"opens": ["folder"]` and `openFolder` (any workspace can declare it; Files does). Tasks name no workspace: atf-web shows "Open in …" for whatever is installed. |
 | Keyboard: frame keys while the IDE has focus | limitation | keys pressed inside the iframe stay in the IDE (⌘K, `g` work once the focus is outside it). A key bridge (IDE → `atf.onKey`) would need ATF to expose the frame's key handling to iframes. |
 | The IDE's theme follows atf-web's | **done** | **yes, small and generic**: `atf.theme()` and `atf.on('theme', fn)` (a workspace learns that the theme changed). The page hands atf-web's colours to each IDE (`theme`, `onTheme` hooks); the IDE builds its colours and a Monaco theme from them. |
+| **AI chat** with a plan's coordinator or an agent harness, and asks in the code | **done** | no: the IDE runs the harness CLIs itself and talks to a coordinator through ATF (`atf plan note` as the human; its `atf plan reply` back), so it works standalone too. Inside atf-web the page adds two hooks: `coordinatorOf` (does the plan's coordinator run: `atf.plans()`) and `showCoordinator` (`atf.goCoordinator`). See the main README, *AI*. |
 
 ## Limits
 

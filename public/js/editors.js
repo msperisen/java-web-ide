@@ -153,6 +153,9 @@ export class Editors extends Emitter {
     if (!tab) {
       let model;
       try { model = await this.ensureModel(uri); } catch (e) { toast(e.message, 'error'); return null; }
+      // opened meanwhile (a double click opens twice while the file loads): that tab
+      const opened = this.findTab(uri);
+      if (opened) { this.activate(opened, opts); return opened; }
       const rel = this.relOf(uri);
       const title = rel !== null ? basename(rel) : basename(uri.path);
       tab = { uri, model, rel, title, readOnly: !!model.__readOnly || rel === null, viewState: null };

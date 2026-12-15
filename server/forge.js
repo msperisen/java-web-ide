@@ -18,7 +18,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { git, refs, remoteOf, storedLogin } from './git.js';
+import { git, gitlabEnv, refs, remoteOf, storedLogin } from './git.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const text = async (cwd, args, o) => (await git(cwd, args, o)).out.toString('utf8');
@@ -50,8 +50,8 @@ function exec(cmd, args, { input = null, timeout = 30_000, env = {} } = {}) {
 }
 
 /** GitHub: `gh api`. */
-async function gh(f, method, route, body) {
-  const args = ['api', '--hostname', f.host, '-X', method, '-H', 'Accept: application/vnd.github+json', route];
+async function gh(f, method, route, body, { raw = false } = {}) {
+  const args = ['api', '--hostname', f.host, '-X', method, '-H', `Accept: application/vnd.github${raw ? '.raw' : '+json'}`, route];
   if (body !== undefined) args.push('--input', '-');
   const r = await exec(process.env.JAVA_IDE_GH || 'gh', args, { input: body !== undefined ? JSON.stringify(body) : null });
   if (!r.ok) {
@@ -60,17 +60,23 @@ async function gh(f, method, route, body) {
     try { const j = JSON.parse(r.out); if (j.message) msg = `${j.message}${j.errors ? ': ' + j.errors.map((e) => e.message || e.code || JSON.stringify(e)).join('; ') : ''}`; } catch { /* */ }
     throw httpError(/HTTP 404/.test(r.err) ? 404 : 400, `GitHub: ${msg}`);
   }
+  if (raw) return r.out;
   return r.out.trim() ? JSON.parse(r.out) : null;
 }
 
-const gitlabBase = (f) => (process.env.JAVA_IDE_GITLAB_API_URL || `https://${f.host}/api/v4`).replace(/\/+$/, '');
+/** GitLab's API: $JAVA_IDE_GITLAB_API_URL, else $GITLAB_URL's when it is this host, else https://<host>/api/v4. */
+const gitlabBase = (f) => {
+  const g = gitlabEnv();
+  return (process.env.JAVA_IDE_GITLAB_API_URL || (g && g.host === f.host ? `${g.url}/api/v4` : `https://${f.host}/api/v4`)).replace(/\/+$/, '');
+};
 const tokenCache = new Map(); // host -> {header, value} that worked
 
 /** The tokens to try for a GitLab host, in order. */
 async function gitlabTokens(repo, f) {
   const out = [];
+  // $GITLAB_TOKEN: with $GITLAB_URL set, only for that GitLab (it is not sent to another server)
   const env = process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN;
-  if (env) out.push(env);
+  if (env && (!process.env.GITLAB_URL || gitlabEnv()?.host === f.host)) out.push(env);
   const g = await exec(process.env.JAVA_IDE_GLAB || 'glab', ['config', 'get', 'token', '--host', f.host], { timeout: 5000 });
   if (g.ok && g.out.trim()) out.push(g.out.trim());
   if (process.env.JAVA_IDE_GIT_CREDENTIALS !== 'off') { const c = await storedLogin(repo, f.host).catch(() => null); if (c) out.push(c); }
@@ -78,7 +84,7 @@ async function gitlabTokens(repo, f) {
 }
 
 /** One HTTP request through curl; the headers and body go on stdin / a private file, not the command line. */
-async function curl(method, url, headers, body) {
+async function curl(method, url, headers, body, { raw = false } = {}) {
   let bodyFile = null;
   const cfg = [`url = "${url}"`, `request = "${method}"`, ...Object.entries(headers).map(([k, v]) => `header = "${k}: ${String(v).replace(/["\\\n]/g, '')}"`)];
   if (body !== undefined) {
@@ -91,6 +97,7 @@ async function curl(method, url, headers, body) {
     const k = r.out.lastIndexOf('\n');
     const status = Number(r.out.slice(k + 1)) || 0;
     if (!status) return { status: 0, error: r.err.trim().split('\n')[0] || 'no answer' };
+    if (raw) return { status, json: r.out.slice(0, k) };
     let json = null;
     try { json = JSON.parse(r.out.slice(0, k)); } catch { /* */ }
     return { status, json };
@@ -100,7 +107,7 @@ async function curl(method, url, headers, body) {
 }
 
 /** GitLab: its REST API with the first login that works (remembered per host). */
-async function gl(f, repo, method, route, body) {
+async function gl(f, repo, method, route, body, { raw = false } = {}) {
   const url = `${gitlabBase(f)}/${route}`;
   const tries = [];
   const known = tokenCache.get(f.host);
@@ -110,10 +117,12 @@ async function gl(f, repo, method, route, body) {
   let last = null;
   for (let i = 0; i < tries.length; i++) {
     const t = tries[i];
-    const r = await curl(method, url, t ? { [t.header]: t.value } : {}, body);
+    const r = await curl(method, url, t ? { [t.header]: t.value } : {}, body, { raw });
     if (r.status === 0) throw httpError(502, `${f.host}: ${r.error}`);
     if (r.status >= 200 && r.status < 300) { if (t) tokenCache.set(f.host, t); return r.json; }
     last = { ...r, login: !!t };
+    // with the login that works for this host, a 404 is a 404 (a file that is not there)
+    if (r.status === 404 && t && t === known) break;
     // not allowed (GitLab answers 404 for a project it does not show you): the next login
     if ([401, 403, 404].includes(r.status) && i < tries.length - 1) continue;
     break;
@@ -122,7 +131,8 @@ async function gl(f, repo, method, route, body) {
     throw httpError(401, tries.length === 1
       ? `GitLab (${f.host}): no login. Set $GITLAB_TOKEN (a personal access token with the api scope), log in with glab, or let git keep the HTTPS login`
       : `GitLab (${f.host}) refused the login (${last.status}): the token needs the api scope (read_api to read only)`);
-  const msg = last.json?.message || last.json?.error || `answered ${last.status}`;
+  const j = typeof last.json === 'string' ? (() => { try { return JSON.parse(last.json); } catch { return null; } })() : last.json;
+  const msg = j?.message || j?.error || `answered ${last.status}`;
   throw httpError(last.status === 404 ? 404 : 400, `GitLab: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
 }
 
@@ -324,4 +334,81 @@ export async function draft(repo, { target = null } = {}) {
 export async function diffText(repo, base, head, max = 150_000) {
   const d = await text(repo, ['diff', '--no-color', '-M', `${base}...${head}`]);
   return d.length > max ? d.slice(0, max) + `\n… (the diff goes on: ${d.length - max} more characters; read the rest with git)` : d;
+}
+
+// ------------------------------------------------------------------ the MR's code without git
+// When git cannot fetch it (no login git can use), the server's API has its changes and files.
+
+const countLines = (d) => {
+  let a = 0, r = 0;
+  for (const l of String(d || '').split('\n')) { if (l.startsWith('+') && !l.startsWith('+++')) a++; else if (l.startsWith('-') && !l.startsWith('---')) r++; }
+  return [a, r];
+};
+
+/**
+ * The MR's changed files and its diff from the API: {base, head, files: [{path, from, kind,
+ * added, deleted}], diff} (the diff as git prints it, cut at `max`).
+ */
+export async function apiChanges(repo, number, max = 150_000) {
+  const f = await forgeOf(repo);
+  const n = num(number);
+  const files = [];
+  const parts = [];
+  let base, head;
+  if (f.provider === 'github') {
+    const pr = await gh(f, 'GET', `${ghRepo(f)}/pulls/${n}`);
+    base = pr.base.sha; head = pr.head.sha;
+    for (let page = 1; page <= 30; page++) {
+      const list = await gh(f, 'GET', `${ghRepo(f)}/pulls/${n}/files?per_page=100&page=${page}`);
+      for (const x of list) {
+        const from = x.previous_filename || null;
+        const kind = x.status === 'added' ? 'added' : x.status === 'removed' ? 'deleted' : x.status === 'renamed' ? 'renamed' : 'modified';
+        files.push({ path: x.filename, from, kind, added: x.additions, deleted: x.deletions });
+        parts.push(gitHeader(from || x.filename, x.filename, kind) + (x.patch ? x.patch + '\n' : '(no textual diff: binary or too large)\n'));
+      }
+      if (list.length < 100) break;
+    }
+  } else {
+    const m = await gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}`);
+    base = m.diff_refs?.base_sha; head = m.diff_refs?.head_sha;
+    let list = [];
+    try {
+      for (let page = 1; page <= 30; page++) {
+        const chunk = await gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}/diffs?per_page=100&page=${page}`);
+        list.push(...chunk);
+        if (chunk.length < 100) break;
+      }
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      list = (await gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}/changes`)).changes || []; // GitLab before 15.7
+    }
+    for (const x of list) {
+      const kind = x.new_file ? 'added' : x.deleted_file ? 'deleted' : x.renamed_file ? 'renamed' : 'modified';
+      const [added, deleted] = countLines(x.diff);
+      files.push({ path: x.new_path, from: x.renamed_file ? x.old_path : null, kind, added, deleted });
+      parts.push(gitHeader(x.old_path, x.new_path, kind) + (x.diff || '(no textual diff: binary or too large)\n'));
+    }
+  }
+  const d = parts.join('');
+  return { base, head, files, diff: d.length > max ? d.slice(0, max) + `\n… (the diff goes on: ${d.length - max} more characters)` : d };
+}
+const gitHeader = (a, b, kind) => `diff --git a/${a} b/${b}\n${kind === 'added' ? '--- /dev/null' : `--- a/${a}`}\n${kind === 'deleted' ? '+++ /dev/null' : `+++ b/${b}`}\n`;
+
+/** A file of the MR at one of its commits (`sha`: its base or head), from the API: {text} or {missing}. */
+export async function apiFile(repo, sha, file) {
+  const f = await forgeOf(repo);
+  if (!/^[0-9a-f]{7,64}$/i.test(String(sha || ''))) throw httpError(400, `not a commit: ${sha}`);
+  const p = String(file || '');
+  if (!p || p.startsWith('/') || p.split('/').includes('..')) throw httpError(400, `not a path: ${p}`);
+  try {
+    const text = f.provider === 'github'
+      ? await gh(f, 'GET', `${ghRepo(f)}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`, undefined, { raw: true })
+      : await gl(f, repo, 'GET', `${proj(f)}/repository/files/${encodeURIComponent(p)}/raw?ref=${sha}`, undefined, { raw: true });
+    if (text.length > 4 << 20) return { text: null, tooLarge: true };
+    if (text.includes('\u0000')) return { text: null, binary: true };
+    return { text };
+  } catch (e) {
+    if (e.status === 404) return { text: '', missing: true };
+    throw e;
+  }
 }

@@ -500,7 +500,9 @@ const threadText = (threads) => threads.map((t) => `- thread ${t.id}${t.file ? `
  * description for a new MR). The answer ends with one JSON block (extractJson).
  */
 export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, commits = [], focus = '' }) {
-  const where = `The repository is ${repo}. Its checkout may be on another branch: read the MR's version of a file with \`git show ${r.head || 'HEAD'}:<path>\`${r.base ? `, the target's with \`git show ${r.base}:<path>\`` : ''}.`;
+  const where = r.unfetched
+    ? `The repository is ${repo}, but the MR's code could not be fetched here (${r.unfetched.split('\n')[0].slice(0, 200)}): its diff below comes from the server's API. The checkout may be on another branch: the files on disk may not be the MR's version; read them for context, and judge the change by the diff.`
+    : `The repository is ${repo}. Its checkout may be on another branch: read the MR's version of a file with \`git show ${r.head || 'HEAD'}:<path>\`${r.base ? `, the target's with \`git show ${r.base}:<path>\`` : ''}.`;
   const head = mr ? `Merge request ${mr.ref} “${mr.title}” (${mr.source} → ${mr.target}) by ${mr.author?.login || 'someone'}.\n\nIts description:\n${mr.description || '(none)'}` : '';
   const noPost = 'Do not change any file, and do not post, comment or push anything: only answer here.';
   if (task === 'review') return [

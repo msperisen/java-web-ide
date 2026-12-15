@@ -53,6 +53,9 @@ before(async () => {
       if (p === `${P}/merge_requests/7/discussions` && req.method === 'POST') { const d = { id: 'd3', notes: [{ id: 13, body: JSON.parse(body).body, author: { username: 'me' } }] }; discussions.push(d); return send(201, d); }
       if (p === `${P}/merge_requests/7/discussions/d1/notes`) return send(201, { id: 14, body: JSON.parse(body).body });
       if (p === `${P}/merge_requests/7/discussions/d1` && req.method === 'PUT') return send(200, { id: 'd1' });
+      if (p === `${P}/merge_requests/7/diffs`) return send(200, [{ old_path: 'A.java', new_path: 'A.java', diff: '@@ -1,3 +1,4 @@\n class A {\n   int x;\n+  int y;\n }\n', new_file: false, deleted_file: false, renamed_file: false }]);
+      if (p === `${P}/repository/files/A.java/raw`) { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(u.searchParams.get('ref') === head ? 'class A {\n  int x;\n  int y;\n}\n' : 'class A {\n  int x;\n}\n'); }
+      if (p.startsWith(`${P}/repository/files/`)) return send(404, { message: '404 File Not Found' });
       send(404, { message: '404 Not found' });
     });
   });
@@ -86,9 +89,11 @@ const T = {
   'GET repos/o/r/pulls/5': pr,
   'GET repos/o/r/issues/5/comments?per_page=100': [{ id: 1, user: { login: 'a' }, body: 'looks good', created_at: '2026-01-01' }],
   'GET repos/o/r/pulls/5/comments?per_page=100': [{ id: 21, user: { login: 'r' }, body: 'rename?', path: 'X.java', line: 4, side: 'RIGHT', created_at: '2026-01-02' }, { id: 22, in_reply_to_id: 21, user: { login: 'o' }, body: 'ok', created_at: '2026-01-03' }],
+  'GET repos/o/r/pulls/5/files?per_page=100&page=1': [{ filename: 'X.java', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1,2 @@\\n x\\n+y' }],
   'GET repos/o/r/pulls/5/reviews?per_page=100': [{ id: 31, user: { login: 'r' }, body: '', state: 'COMMENTED' }],
 };
 const k = method + ' ' + route;
+if (route.startsWith('repos/o/r/contents/X.java')) { process.stdout.write(route.endsWith('ref=h1') ? 'x\\ny\\n' : 'x\\n'); process.exit(0); }
 if (k in T) { process.stdout.write(JSON.stringify(T[k])); process.exit(0); }
 if (method === 'POST') { process.stdout.write(JSON.stringify({ id: 99, body: 'ok', number: 6, title: 't', head: { ref: 'fix' }, base: { ref: 'main' } })); process.exit(0); }
 process.stdout.write(JSON.stringify({ message: 'Not Found' })); process.stderr.write('gh: Not Found (HTTP 404)\\n'); process.exit(1);
@@ -183,4 +188,62 @@ test('AI: review prompt and reading its findings, by severity', () => {
   assert.deepEqual(AI.sortFindings(v.findings).map((f) => [f.severity, f.title]), [['must-fix', 'b'], ['consider', 'c'], ['nit', 'a']]);
   assert.deepEqual(AI.extractJson('text {"threads":[{"id":"d1","status":"addressed"}]} end').threads[0].id, 'd1');
   assert.equal(AI.extractJson('no json here'), null);
+});
+
+test('git logs in to $GITLAB_URL with $GITLAB_TOKEN, skipping the helpers configured; other hosts keep theirs', async () => {
+  const G = await import('../server/git.js');
+  const saved = { url: process.env.GITLAB_URL, user: process.env.GITLAB_USERNAME };
+  process.env.GITLAB_URL = 'https://gitlab.corp.example/';
+  process.env.GITLAB_USERNAME = 'marc';
+  // a helper of the repository's that would fail (as a company helper without its files does)
+  g(repo, 'config', 'credential.helper', '!f() { echo "open /.fetcher/AccessToken: no such file" >&2; exit 1; }; f');
+  try {
+    const fill = (host) => G.git(repo, ['credential', 'fill'], { input: `protocol=https\nhost=${host}\n\n` }).then((r) => r.out.toString());
+    const out = await fill('gitlab.corp.example');
+    assert.match(out, /^username=marc$/m);
+    assert.match(out, /^password=tok$/m);
+    await assert.rejects(fill('git.other.example'), /terminal prompts disabled|could not read/i);
+    assert.equal(G.gitlabEnv().host, 'gitlab.corp.example');
+  } finally {
+    g(repo, 'config', '--unset', 'credential.helper');
+    if (saved.url === undefined) delete process.env.GITLAB_URL; else process.env.GITLAB_URL = saved.url;
+    if (saved.user === undefined) delete process.env.GITLAB_USERNAME; else process.env.GITLAB_USERNAME = saved.user;
+  }
+});
+
+test('GitLab: $GITLAB_URL is the API of its host; its token goes to no other host', async () => {
+  const saved = process.env.JAVA_IDE_GITLAB_API_URL;
+  const port = server.address().port;
+  delete process.env.JAVA_IDE_GITLAB_API_URL;
+  process.env.GITLAB_URL = `http://127.0.0.1:${port}`;
+  try {
+    g(repo, 'config', 'remote.origin.url', 'https://127.0.0.1/grp/proj.git');
+    const l = await F.list(repo);
+    assert.equal(l.items[0].ref, '!7');
+    g(repo, 'config', 'remote.origin.url', 'https://gitlab3.example.com/grp/proj.git');
+    process.env.JAVA_IDE_GITLAB_API_URL = saved; // the fake answers, but without the token
+    const before = calls.length;
+    await assert.rejects(F.list(repo), /no login/);
+    assert.ok(calls.slice(before).every((c) => c.token === null));
+  } finally {
+    delete process.env.GITLAB_URL;
+    process.env.JAVA_IDE_GITLAB_API_URL = saved;
+    g(repo, 'config', 'remote.origin.url', 'https://gitlab.example.com/grp/proj.git');
+  }
+});
+
+test('the MR’s changes and files from the API, when git cannot fetch them', async () => {
+  const c = await F.apiChanges(repo, 7);
+  assert.deepEqual(c.files, [{ path: 'A.java', from: null, kind: 'modified', added: 1, deleted: 0 }]);
+  assert.match(c.diff, /^diff --git a\/A\.java b\/A\.java\n--- a\/A\.java\n\+\+\+ b\/A\.java\n@@/);
+  assert.match((await F.apiFile(repo, c.head, 'A.java')).text, /int y;/);
+  assert.doesNotMatch((await F.apiFile(repo, c.base, 'A.java')).text, /int y;/);
+  assert.equal((await F.apiFile(repo, c.head, 'Gone.java')).missing, true);
+  await assert.rejects(F.apiFile(repo, c.head, '../etc/passwd'), /not a path/);
+  await assert.rejects(F.apiFile(repo, 'main', 'A.java'), /not a commit/);
+  const gc = await F.apiChanges(ghRepo, 5);
+  assert.deepEqual([gc.base, gc.head, gc.files[0].path], ['b1', 'h1', 'X.java']);
+  assert.equal((await F.apiFile(ghRepo, 'ab12cd3', 'X.java')).text, 'x\n');
+  const p = AI.mrPrompt('review', { mr: { ref: '!7', title: 't', source: 's', target: 'm', description: '' }, repo: '/r', diff: c.diff, refs: { unfetched: 'could not read Username' } });
+  assert.match(p, /could not be fetched here \(could not read Username\)/);
 });

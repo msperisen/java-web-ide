@@ -334,6 +334,8 @@ app.get('/api/mr/list', gitRoute((repo, q) => F.list(repo, { state: q.state || '
 app.get('/api/mr/get', gitRoute((repo, q) => F.get(repo, q.number)));
 app.get('/api/mr/draft', gitRoute((repo, q) => F.draft(repo, { target: q.target || null })));
 app.post('/api/mr/fetch', gitRoute((repo, b) => F.fetchCode(repo, b.number)));
+app.get('/api/mr/changes', gitRoute((repo, q) => F.apiChanges(repo, q.number)));
+app.get('/api/mr/file', gitRoute((repo, q) => F.apiFile(repo, q.sha, q.path)));
 app.post('/api/mr/create', gitRoute((repo, b) => F.create(repo, b)));
 app.post('/api/mr/comment', gitRoute((repo, b) => F.comment(repo, b.number, b)));
 app.post('/api/mr/resolve', gitRoute((repo, b) => F.resolve(repo, b.number, b)));
@@ -346,10 +348,12 @@ app.post('/api/mr/ai', gitRoute(async (repo, b) => {
     const target = `${d.forge.remote}/${d.target}`;
     prompt = AI.mrPrompt('describe', { repo, refs: { source: d.source, target: d.target, head: 'HEAD', base: target }, commits: d.commits, diff: await F.diffText(repo, target, 'HEAD') });
   } else {
-    const [{ mr, threads }, code] = await Promise.all([F.get(repo, b.number), F.fetchCode(repo, b.number)]);
+    // its code fetched with git; when git cannot (no login it can use), its diff from the API
+    const [{ mr, threads }, code] = await Promise.all([F.get(repo, b.number), F.fetchCode(repo, b.number).catch((e) => ({ failed: e.message }))]);
+    const diff = code.failed ? (await F.apiChanges(repo, b.number)).diff : await F.diffText(repo, code.base, code.ref);
     const pickThreads = Array.isArray(b.threads) && b.threads.length ? threads.filter((t) => b.threads.includes(t.id)) : threads.filter((t) => task !== 'comments' || !t.resolved);
     if (task === 'comments' && !pickThreads.length) throw Object.assign(new Error('no open comment threads to go through'), { status: 400 });
-    prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: { base: code.base, head: code.ref }, diff: await F.diffText(repo, code.base, code.ref), focus: String(b.focus || '') });
+    prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: code.failed ? { unfetched: code.failed } : { base: code.base, head: code.ref }, diff, focus: String(b.focus || '') });
   }
   return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }));
 }));

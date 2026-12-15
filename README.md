@@ -284,6 +284,15 @@ through `curl` (the system's certificates and proxy, as git uses them) with `$GI
 personal access token, scope `api`; `read_api` to only read), else `glab`'s token for the host,
 else the HTTPS login git keeps for it (`git credential fill`, off with
 `JAVA_IDE_GIT_CREDENTIALS=off`); without any, public projects can be read.
+With `$GITLAB_URL` set (e.g. `https://gitlab.example.com`), it is that GitLab's address (its API
+at `<GITLAB_URL>/api/v4`), `$GITLAB_TOKEN` goes only to it, and **git uses it too**: every git
+command of the IDE (fetch, pull, push, the MR's code) logs in to that host as
+`$GITLAB_USERNAME` (default `oauth2`) with `$GITLAB_TOKEN` (scope `read_repository`, plus
+`write_repository` to push; `api` covers both) instead of the credential helpers configured
+for it – other hosts keep theirs. The token stays in the environment, not on a command line.
+When git cannot fetch an MR's code anyway, its changes and files come from the API: the
+Changes tab and the AI review work all the same (the tab says why).
+An askpass program set up on purpose (`$GIT_ASKPASS`) is kept.
 `JAVA_IDE_GITLAB_API_URL` sets the API's address (default `https://<host>/api/v4`);
 `JAVA_IDE_FORGE=gitlab|github` when the host does not tell. A token is passed to curl on its
 standard input, never on its command line. GitHub's REST API cannot resolve a conversation:
@@ -447,6 +456,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
+| `GET /api/mr/changes` · `GET /api/mr/file` | `{repo, number}` · `{repo, sha, path}` | the MR's files and diff from the API (git could not fetch them) · a file at its base or head commit |
 | `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |
 | `POST /api/mr/fetch` · `GET /api/mr/draft` · `POST /api/mr/create` | `{repo, number}` · `{repo, target?}` · `{repo, source, target, title, description, draft}` | its code as `refs/ide/mr/<n>`: `{base, head, ref}` · what a new MR from the branch starts with · the new MR |
 | `POST /api/mr/comment` · `POST /api/mr/resolve` | `{repo, number, body, thread? \| file, line, side, otherLine?}` · `{repo, number, thread, resolved}` | a comment on the MR, on a line, or a reply · a thread resolved (GitLab) |

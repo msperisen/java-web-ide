@@ -17,16 +17,45 @@ const SKIP = new Set(['node_modules', 'node_modules.nosync', 'target', 'build', 
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
+/**
+ * The GitLab whose login is in the environment: $GITLAB_URL (its address) with $GITLAB_TOKEN
+ * (or $GITLAB_PRIVATE_TOKEN) and $GITLAB_USERNAME. {url, host, token, user} or null.
+ */
+export function gitlabEnv() {
+  const token = process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN;
+  const raw = String(process.env.GITLAB_URL || '').trim();
+  if (!token || !raw) return null;
+  try {
+    const u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return { url: `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`, host: u.hostname.toLowerCase(), token, user: process.env.GITLAB_USERNAME || 'oauth2' };
+  } catch { return null; }
+}
+/**
+ * For git: that GitLab's login as the only credential helper for its address (the helpers
+ * configured are skipped there, nowhere else). The token stays in the environment: the helper
+ * names the variable, so it is not on any command line.
+ */
+function loginArgs() {
+  const g = gitlabEnv();
+  if (!g) return [];
+  const at = `${g.url.replace(/^http:/, 'https:')}`;
+  const helper = '!f() { test "$1" = get || exit 0; echo "username=${GITLAB_USERNAME:-oauth2}"; echo "password=${GITLAB_TOKEN:-$GITLAB_PRIVATE_TOKEN}"; }; f';
+  const out = [];
+  for (const u of new Set([at, at.replace(/^https:/, 'http:')])) out.push('-c', `credential.${u}.helper=`, '-c', `credential.${u}.helper=${helper}`);
+  return out;
+}
+
 /** Runs git in `cwd`; resolves {out, err}; rejects with git's message (status 400) when it fails. */
 export function git(cwd, args, { timeout = 30_000, input = null, okCodes = [0], maxBuffer = 64 << 20 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', args, {
+    const child = execFile('git', [...loginArgs(), ...args], {
       cwd,
       timeout,
       maxBuffer,
       encoding: 'buffer',
-      // never wait for a password prompt in the server: fail with git's message instead
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GCM_INTERACTIVE: 'never', LC_ALL: 'C' },
+      // never wait for a password prompt in the terminal: fail with git's message instead (an
+      // askpass program set up on purpose is kept: some company logins come through one)
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: process.env.GIT_ASKPASS || '', SSH_ASKPASS: process.env.SSH_ASKPASS || '', GCM_INTERACTIVE: 'never', LC_ALL: 'C' },
     }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       if (err && !okCodes.includes(code)) {
@@ -236,8 +265,12 @@ export function remoteOf(url) {
 function run(cmd, args, cwd, timeout = 15_000) {
   return new Promise((resolve) => execFile(cmd, args, { cwd, timeout, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GLAB_NO_PROMPT: '1' } }, (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), err: String(errOut || err?.message || '') })));
 }
-/** A GitLab token for `host`: $GITLAB_TOKEN (or $GITLAB_PRIVATE_TOKEN, $CI_JOB_TOKEN). */
-const gitlabToken = () => process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || null;
+/** A GitLab token for `host`: $GITLAB_TOKEN (or $GITLAB_PRIVATE_TOKEN); with $GITLAB_URL set, only for its host. */
+const gitlabToken = (host) => {
+  const t = process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || null;
+  const g = gitlabEnv();
+  return t && (!process.env.GITLAB_URL || (g && g.host === host)) ? t : null;
+};
 
 /**
  * The open merge request (GitLab) or pull request (GitHub) of the current branch, from its
@@ -290,7 +323,7 @@ export async function mergeRequest(repo) {
   //    with $GITLAB_TOKEN, else the login git keeps for the host (its credential helper), else none
   const api = `https://${rem.host}/api/v4/projects/${encodeURIComponent(rem.path)}/merge_requests?state=opened&source_branch=${encodeURIComponent(source)}`;
   const tokens = [];
-  if (gitlabToken()) tokens.push({ from: '$GITLAB_TOKEN', value: gitlabToken() });
+  if (gitlabToken(rem.host)) tokens.push({ from: '$GITLAB_TOKEN', value: gitlabToken(rem.host) });
   else if (process.env.JAVA_IDE_GIT_CREDENTIALS !== 'off') {
     const c = await storedLogin(repo, rem.host);
     if (c) tokens.push({ from: 'git’s stored login', value: c });

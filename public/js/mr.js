@@ -299,7 +299,16 @@ export class MergeRequests {
       c.files = r.files;
       if (c.code.stale) toast(c.code.stale, 'warn', 6000);
       return true;
-    } catch (e) { c.codeError = e.message; toast(e.message, 'error', 8000); return false; }
+    } catch (e) {
+      // git could not fetch it (no login git can use): its files and diffs from the server's API
+      try {
+        const r = await this.get('changes', { number: c.number });
+        c.code = { api: true, base: r.base, head: r.head, why: e.message };
+        c.files = r.files;
+        toast(`Its changes come from ${c.mr.provider === 'github' ? 'GitHub' : 'GitLab'}’s API: git could not fetch them (${e.message.split('\n')[0].slice(0, 160)})`, 'warn', 9000);
+        return true;
+      } catch (e2) { c.codeError = `${e.message}\n\nFrom the API neither: ${e2.message}`; toast(e2.message, 'error', 8000); return false; }
+    }
   }
   async loadChanges() {
     const c = this.cur;
@@ -318,6 +327,7 @@ export class MergeRequests {
     const per = new Map();
     for (const t of c.threads) if (t.file) per.set(t.file, (per.get(t.file) || 0) + 1);
     const tot = c.files.reduce((s, f) => [s[0] + (f.added || 0), s[1] + (f.deleted || 0)], [0, 0]);
+    if (c.code?.api) el.append(h('div', { class: 'mr-warn', title: c.code.why }, `From the server's API: git could not fetch the MR's code (${c.code.why.split('\n')[0].slice(0, 200)}).${c.mr.provider === 'gitlab' ? ' With $GITLAB_URL and $GITLAB_TOKEN set, git uses them.' : ''}`));
     el.append(h('div', { class: 'mr-discuss-bar' }, h('span', { class: 'muted' }, `${c.files.length} files `), h('span', { class: 'git-stat' }, h('span', { class: 'add' }, `+${tot[0]}`), ' ', h('span', { class: 'del' }, `−${tot[1]}`)),
       h('span', { class: 'spacer' }), h('span', { class: 'muted', title: 'In the diff: right-click a line, or ⌥⌘C' }, 'any line in the diff takes a comment')));
     let dir = null;
@@ -342,6 +352,11 @@ export class MergeRequests {
         repo: this.repo(), a: c.code.base, b: c.code.ref, mode: '..', files: c.files, index, mr: c.number, fixed: true,
         title: `${c.mr.ref} ${c.mr.title}`, labelA: c.mr.target, labelB: `${c.mr.ref} (${c.mr.source})`,
         comment: (pos) => this.commentOn(pos),
+        // not fetched: each side of a file from the API, at the MR's base and head commits
+        load: c.code.api ? (f) => Promise.all([
+          f.kind === 'added' ? { text: '', missing: true } : this.get('file', { sha: c.code.base, path: f.from || f.path }),
+          f.kind === 'deleted' ? { text: '', missing: true } : this.get('file', { sha: c.code.head, path: f.path }),
+        ]) : null,
         onOpen: (f, viewer) => this.decorate(f, viewer),
         headExtra: (f, viewer) => [h('button', { class: 'tb-btn', title: 'Comment on the line at the cursor (⌥⌘C; or right-click a line)', onmousedown: (e) => e.preventDefault(), onclick: () => viewer.commentAt('new') }, '💬 Comment')],
       };

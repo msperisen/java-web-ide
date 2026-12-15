@@ -66,8 +66,17 @@ export class Editors extends Emitter {
       },
     });
 
-    this.editor.onDidChangeCursorPosition((e) => this.emit('cursor', e.position));
-    this.editor.onDidChangeModelContent(() => this.renderTabs());
+    this.editor.onDidChangeCursorPosition((e) => { this.emit('cursor', e.position); this.trackCursor(e.position); });
+    this.editor.onDidChangeModelContent(() => {
+      this.renderTabs();
+      // an edit: its place is kept for Back once the cursor leaves it; the cursor moves the edit makes are no jump
+      this.editing = true;
+      queueMicrotask(() => {
+        this.editing = false;
+        const p = this.editor.getPosition();
+        if (p && this.active) { this.editedAt = { uri: this.active.uri, line: p.lineNumber, col: p.column }; this.here = this.editedAt; }
+      });
+    });
     window.addEventListener('beforeunload', (e) => { if (this.tabs.some((t) => this.isDirty(t))) { e.preventDefault(); e.returnValue = ''; } });
     this.renderTabs();
   }
@@ -169,7 +178,7 @@ export class Editors extends Emitter {
     const sameFile = this.active && this.active.uri.toString() === uri.toString();
     if (!opts.noHistory) {
       const cur = this.currentLocation();
-      if (cur && !(sameFile && !opts.selection && !opts.line)) { this.back.push(cur); if (this.back.length > 100) this.back.shift(); this.fwd = []; }
+      if (cur && !(sameFile && !opts.selection && !opts.line)) this.remember(cur);
     }
     let tab = this.findTab(uri);
     if (!tab) {
@@ -197,18 +206,21 @@ export class Editors extends Emitter {
     if (this.active && this.active !== tab) this.active.viewState = this.editor.saveViewState();
     const changed = this.active !== tab;
     this.active = tab;
-    if (this.editor.getModel() !== tab.model) {
-      this.editor.setModel(tab.model);
-      if (tab.viewState) this.editor.restoreViewState(tab.viewState);
-    }
-    this.editor.updateOptions({ readOnly: tab.readOnly });
     let sel = opts.selection;
     if (!sel && opts.line) sel = { startLineNumber: opts.line, startColumn: opts.col || 1, endLineNumber: opts.endLine || opts.line, endColumn: opts.endCol || opts.col || 1 };
-    if (sel) {
-      this.editor.setSelection(sel);
-      this.editor.revealRangeInCenterIfOutsideViewport(sel, monaco.editor.ScrollType.Smooth);
-      this.flashLine(sel.startLineNumber);
-    }
+    // the place opened is where open() said: no jump of its own for Back
+    this.quietly(() => {
+      if (this.editor.getModel() !== tab.model) {
+        this.editor.setModel(tab.model);
+        if (tab.viewState) this.editor.restoreViewState(tab.viewState);
+      }
+      this.editor.updateOptions({ readOnly: tab.readOnly });
+      if (sel) {
+        this.editor.setSelection(sel);
+        this.editor.revealRangeInCenterIfOutsideViewport(sel, monaco.editor.ScrollType.Smooth);
+        this.flashLine(sel.startLineNumber);
+      }
+    });
     if (opts.focus !== false) this.editor.focus();
     this.welcome.classList.add('hidden');
     if (tab.rel) this.addRecent(tab.rel);
@@ -332,11 +344,47 @@ export class Editors extends Emitter {
   }
 
   // ------------------------------------------------------------ history
-  async goBack() {
-    const loc = this.back.pop();
+  // Back / Forward go through the places you jumped from: another file (open, Go to
+  // Declaration, a usage, a link), and within a file a move of more than JUMP lines (a click
+  // further down, ⌘↓, a search) or leaving a line you edited. Small moves (arrow keys, typing)
+  // are not remembered.
+  static JUMP = 10;
+  remember(loc) {
     if (!loc) return;
+    const top = this.back[this.back.length - 1];
+    if (top && top.uri.toString() === loc.uri.toString() && top.line === loc.line) return;
+    this.back.push(loc);
+    if (this.back.length > 100) this.back.shift();
+    this.fwd = [];
+    this.emit('navigate', this.active);
+  }
+  /** The cursor moved: a jump within the file is remembered (where it was). */
+  trackCursor(pos) {
+    const tab = this.active;
+    if (!tab || this.navigating || this.editing || tab.kind === 'diff') { if (tab && pos) this.here = { uri: tab.uri, line: pos.lineNumber, col: pos.column }; return; }
+    const here = this.here;
+    const now = { uri: tab.uri, line: pos.lineNumber, col: pos.column };
+    this.here = now;
+    if (!here || here.uri.toString() !== now.uri.toString()) return; // another file: open() remembers it
+    const edited = this.editedAt && this.editedAt.uri.toString() === now.uri.toString() && this.editedAt.line !== now.line;
+    if (Math.abs(now.line - here.line) > Editors.JUMP || edited) {
+      this.remember(edited ? this.editedAt : here);
+      this.editedAt = null;
+    }
+  }
+  /** A location's place without it counting as a jump. */
+  quietly(fn) {
+    this.navigating = true;
+    try { return fn(); } finally { this.navigating = false; const p = this.editor.getPosition(); if (p && this.active) this.here = { uri: this.active.uri, line: p.lineNumber, col: p.column }; }
+  }
+  async goBack() {
     const cur = this.currentLocation();
+    let loc = this.back.pop();
+    // the place you are at already (it was remembered as you left it, then came back)
+    while (loc && cur && loc.uri.toString() === cur.uri.toString() && loc.line === cur.line) loc = this.back.pop();
+    if (!loc) { this.emit('navigate', this.active); return; }
     if (cur) this.fwd.push(cur);
+    this.editedAt = null;
     await this.open(loc.uri, { line: loc.line, col: loc.col, noHistory: true });
   }
   async goForward() {
@@ -344,6 +392,7 @@ export class Editors extends Emitter {
     if (!loc) return;
     const cur = this.currentLocation();
     if (cur) this.back.push(cur);
+    this.editedAt = null;
     await this.open(loc.uri, { line: loc.line, col: loc.col, noHistory: true });
   }
 

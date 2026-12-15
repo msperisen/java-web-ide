@@ -94,8 +94,12 @@ a file watcher.
 
 **Editor & tabs** – Monaco with an IntelliJ "Dark" / "Light" palette, multiple tabs (drag to
 reorder, middle-click to close, close others/all, dirty markers), per-tab view state, breadcrumbs
-(path › class › method at caret), navigation history (back/forward), recent files, session
+(path › class › method at caret), navigation history, recent files, session
 restore of open tabs, external-change reload, read-only tabs for library sources (`jdt://`).
+**Back / Forward** (⌘[ / ⌘], the toolbar's ← →, the mouse's back / forward buttons) go
+through the places you jumped from: another file (opening it, Go to Declaration, a usage, a
+search result, a link) and, within a file, a move of more than 10 lines (a click further down,
+⌘↓, a search) or leaving a line you edited. Arrow keys and typing are not remembered.
 
 **Highlighting** – Monarch grammars (Java built-in, Groovy custom with GStrings, `${…}`
 interpolation, triple-quoted and dollar-slashy strings, Gradle files, Jenkinsfile); semantic
@@ -322,7 +326,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Save / Save All | ⌘S / ⌥⌘S | | Quick Definition | ⌥Space |
 | Close Tab | ⌥W | | Rename | ⇧F6 |
 | Next / Prev Tab | ⌥⇧→ / ⌥⇧← | | Context Actions / Quick Fix | ⌥⏎ |
-| Back / Forward | ⌘[ / ⌘] | | Reformat Code | ⌥⌘L |
+| Back / Forward | ⌘[ / ⌘], mouse back / forward |  | Reformat Code | ⌥⌘L |
 | Project / Structure view | ⌘1 / ⌘7 | | Optimize Imports | ⌃⌥O |
 | Endpoints view | ⌘8 | | Parameter Info | ⌘P |
 | Find / Problems window | ⌘3 / ⌘6 | | Duplicate / Delete line | ⌘D / ⌘⌫ |

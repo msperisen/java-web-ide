@@ -97,6 +97,16 @@ async function boot() {
   };
   $('#btn-back').onclick = () => ide.editors.goBack();
   $('#btn-forward').onclick = () => ide.editors.goForward();
+  // the mouse's back / forward buttons: Navigate Back / Forward (not the browser's history,
+  // which would leave the IDE)
+  for (const type of ['mousedown', 'mouseup', 'auxclick']) {
+    window.addEventListener(type, (e) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (type === 'mouseup') (e.button === 3 ? ide.editors.goBack() : ide.editors.goForward());
+    }, true);
+  }
   $('#btn-find').onclick = () => ide.dialogs.findInFiles();
   $('#btn-search').onclick = () => ide.dialogs.searchEverywhere();
   $('#btn-help').onclick = () => ide.dialogs.shortcuts();
@@ -120,6 +130,7 @@ async function boot() {
     renderBreadcrumbs();
   });
   ide.editors.on('navigate', updateNavButtons);
+  ide.editors.on('cursor', () => { if ($('#btn-back').disabled === !!ide.editors.back.length) updateNavButtons(); });
   ide.editors.on('cursor', debounce(() => { updateStatus(); renderBreadcrumbs(); }, 60));
   ide.editors.on('saved', () => ide.tree.render());
 

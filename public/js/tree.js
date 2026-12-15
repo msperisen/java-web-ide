@@ -123,7 +123,8 @@ export class ProjectTree {
     icon,
     h('span', { class: 'label' }, label),
     n.module && n.dir ? h('span', { class: 'hint' }, n.module) : null,
-    n.sourceRoot && n.dir ? h('span', { class: 'hint' }, n.sourceRoot === 'source' ? 'sources root' : n.sourceRoot === 'test' ? 'test sources root' : 'resources root') : null);
+    n.sourceRoot && n.dir ? h('span', { class: 'hint' }, n.sourceRoot === 'source' ? 'sources root' : n.sourceRoot === 'test' ? 'test sources root' : 'resources root') : null,
+    this.ide.mr?.treeBadge(n) || null);
     return el;
   }
 

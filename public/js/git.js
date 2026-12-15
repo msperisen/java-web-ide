@@ -826,6 +826,7 @@ class DiffViewer {
     this.seq = 0;
     this.armed = null; // 'next' | 'prev': the edge was hit, once more moves to the other file
     this.el.addEventListener('keydown', (e) => {
+      if (e.target.closest?.('.mrb, textarea, input')) return; // typing in a comment box: its own keys
       const mod = e.altKey && (e.metaKey || e.ctrlKey);
       if (e.key === 'Escape') { e.preventDefault(); this.close(); }
       else if (e.key === 'F7') { e.preventDefault(); this.change(e.shiftKey ? -1 : 1); }

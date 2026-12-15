@@ -12,6 +12,7 @@ import { api } from './api.js';
 import { h, toast, localGet, localSet, debounce, basename, dirname } from './util.js';
 import { renderMarkdown } from './markdown.js';
 import { applyEvent, renderBlocks } from './ai.js';
+import { ThreadBoxes, matchLine } from './mrboxes.js';
 
 const ICON = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="4.5" r="1.8"/><circle cx="5.5" cy="15.5" r="1.8"/><circle cx="14.5" cy="15.5" r="1.8"/><path d="M5.5 6.3v7.4M14.5 13.7V9.5c0-2-1.5-3.5-3.5-3.5H8.5"/><path d="M10 4l-1.8 2 1.8 2"/></svg>';
 const SEV = {
@@ -44,6 +45,11 @@ export class MergeRequests {
     this.panel.append(this.head, this.body);
     ide.right.add('mr', { svg: ICON, label: 'Merge Requests', title: 'Merge Requests: list, create, review (with AI)', panel: this.panel, onShow: () => this.show() });
     ide.socket.on('ai', ({ run, ev }) => this.runs.get(run)?.(ev));
+    // the open MR's comments in the files too (in the editor, and counted in the project tree)
+    this.inFiles = localGet('mr.inFiles', true);
+    this.states = new Map(); // thread id -> its box's state (folded, form open, the AI's answer)
+    this.texts = new Map(); // 'head|base:path' -> the MR's version of a file
+    ide.editors.on('active', () => this.fileView());
   }
   repo() { return this.ide.git.repo; }
   isOpen() { return this.ide.right.isOpen('mr'); }
@@ -52,8 +58,8 @@ export class MergeRequests {
     if (this.view === 'list' && !this.items) this.load();
     else this.draw();
   }
-  get(path, params = {}) { return api.get(`/api/mr/${path}?${q({ repo: this.repo(), ...params })}`); }
-  post(path, body = {}) { return api.post(`/api/mr/${path}`, { repo: this.repo(), ...body }); }
+  get(path, params = {}) { return api.get(`/api/mr/${path}?${q({ repo: path === 'list' || path === 'draft' ? this.repo() : this.cur?.repo || this.repo(), ...params })}`); }
+  post(path, body = {}) { return api.post(`/api/mr/${path}`, { repo: this.cur?.repo || this.repo(), ...body }); }
 
   // ------------------------------------------------------------------ the list
   async load() {
@@ -125,7 +131,8 @@ export class MergeRequests {
   async openMr(number, { tab = null } = {}) {
     this.open();
     const keep = this.cur?.number === number ? this.cur : null;
-    this.cur = { number, tab: tab || keep?.tab || 'discussion', loading: true, code: keep?.code || null, files: keep?.files || null };
+    this.cur = { number, repo: this.repo(), tab: tab || keep?.tab || 'discussion', loading: true, code: keep?.code || null, files: keep?.files || null };
+    if (!keep) { this.states.clear(); this.texts.clear(); }
     this.view = 'mr';
     this.drawMr();
     try {
@@ -135,14 +142,26 @@ export class MergeRequests {
       this.cur.ai = keep?.ai || null;
     } catch (e) { Object.assign(this.cur, { loading: false, error: e.message }); }
     this.drawMr();
+    this.afterChange();
     if (this.cur.tab === 'changes') this.loadChanges();
   }
-  reviewKey() { return `mr.review:${this.repo()}:${this.cur.number}`; }
+  reviewKey() { return `mr.review:${this.cur.repo || this.repo()}:${this.cur.number}`; }
   async refreshMr() {
     if (!this.cur) return;
     try { Object.assign(this.cur, await this.get('get', { number: this.cur.number })); } catch (e) { toast(e.message, 'error'); }
     this.drawMr();
+    this.afterChange();
+  }
+  /** The threads changed (opened, a reply, resolved): the diff, the file in the editor, the tree. */
+  afterChange() {
     this.decorateOpenDiff();
+    this.fileView();
+    this.counts = null;
+    this.ide.tree?.render();
+  }
+  boxState(id) {
+    if (!this.states.has(id)) this.states.set(id, { folded: false, open: null, draft: '', ask: null });
+    return this.states.get(id);
   }
   drawMr() {
     if (!this.isOpen()) return;
@@ -174,7 +193,10 @@ export class MergeRequests {
       h('div', { class: 'mr-actions' },
         h('button', { title: 'Its files and diffs', onclick: () => { c.tab = 'changes'; this.drawMr(); this.loadChanges(); } }, '⇆ Changes'),
         h('button', { title: `Check out ${m.source}`, onclick: () => this.checkout() }, '⎇ Check out'),
-        h('button', { class: 'mr-ai-btn', title: 'An AI reviews it: findings by severity, nothing posted', onclick: () => { c.tab = 'review'; this.drawMr(); this.runReview(); } }, '✦ AI Review')));
+        h('button', { class: 'mr-ai-btn', title: 'An AI reviews it: findings by severity, nothing posted', onclick: () => { c.tab = 'review'; this.drawMr(); this.runReview(); } }, '✦ AI Review'),
+        h('button', { class: 'mr-ai-btn', title: 'A chat about this MR in the AI Chat: its threads, the AI review, the diff; replies and resolving come as buttons', onclick: () => this.discuss() }, '✦ Discuss in AI Chat')),
+      h('label', { class: 'mr-check mr-small', title: 'The MR’s comments in the files you open (where its lines can be found) and counted in the project tree' },
+        h('input', { type: 'checkbox', checked: this.inFiles, onchange: (e) => { this.inFiles = e.target.checked; localSet('mr.inFiles', this.inFiles); this.afterChange(); } }), ' Show its comments in the files and the tree'));
     const content = c.tab === 'changes' ? this.changesEl() : c.tab === 'review' ? this.reviewEl() : this.discussionEl();
     this.body.replaceChildren(meta, tabs, content);
   }
@@ -199,6 +221,7 @@ export class MergeRequests {
     if (c.ai) el.append(this.aiStatus(c.ai));
     el.append(this.composer());
     for (const t of c.threads) el.append(this.threadEl(t));
+    el.append(this.discussBar());
     return el;
   }
   /** A new comment: on the MR, or on the line chosen in the diff. */
@@ -273,8 +296,27 @@ export class MergeRequests {
       toast('Reply posted');
       this.cur.ai?.result?.delete(t.id);
       this.refreshMr();
-    } catch (e) { toast(e.message, 'error', 8000); }
+      return true;
+    } catch (e) { toast(e.message, 'error', 8000); return false; }
   }
+  /** Your own comment, its text changed. */
+  async editNote(t, n, body) {
+    try {
+      await this.post('edit', { number: this.cur.number, thread: t.id, note: n.id, body });
+      toast('Comment changed');
+      this.refreshMr();
+      return true;
+    } catch (e) { toast(e.message, 'error', 8000); return false; }
+  }
+  /** Ask the AI about one thread (empty question: suggest a reply); its answer in the thread's box. */
+  askThread(t, question, redraw) {
+    const st = this.boxState(t.id);
+    st.ask = { question: question || 'Suggest a reply' };
+    redraw?.();
+    const again = () => { redraw?.(); this.redrawBoxes(); };
+    this.runAi('ask', { threads: [t.id], focus: question || 'Suggest a reply to post in this thread, if one is needed, and say why.' }, st.ask, (v) => { if (v?.reply) st.ask.reply = String(v.reply); }, { redraw: again, optional: true });
+  }
+  redrawBoxes() { for (const b of [this.fileBoxes, this.diffBoxes?.new, this.diffBoxes?.old]) b?.redraw(); }
   async resolve(t, resolved) {
     try { await this.post('resolve', { number: this.cur.number, thread: t.id, resolved }); this.refreshMr(); } catch (e) { toast(e.message, 'error', 8000); }
   }
@@ -375,24 +417,21 @@ export class MergeRequests {
     }
     this.openDiff(i, { line, side });
   }
-  /** The MR's threads in the diff: marked lines, and each thread under its line. */
   /** The MR's comments and findings out of the diff editor (another diff tab comes to the front). */
   undecorate(viewer) {
-    if (!viewer?.editor) return;
-    const ed = { new: viewer.editor.getModifiedEditor(), old: viewer.editor.getOriginalEditor() };
-    for (const [side, e] of Object.entries(ed)) {
-      e.changeViewZones((acc) => { for (const id of (this.zones?.[side] || [])) acc.removeZone(id); });
-      this.decos?.[side]?.clear();
-    }
-    this.zones = { new: [], old: [] };
+    this.diffBoxes?.new.clear();
+    this.diffBoxes?.old.clear();
+    for (const d of Object.values(this.decos || {})) d?.clear();
     this.decos = {};
   }
+  /** The MR's threads in the diff: marked lines, and each thread in a box under its line. */
   decorate(f, viewer) {
     const c = this.cur;
     const ed = { new: viewer.editor.getModifiedEditor(), old: viewer.editor.getOriginalEditor() };
+    if (this.diffBoxes?.editor !== viewer.editor) this.diffBoxes = { editor: viewer.editor, new: new ThreadBoxes(this, ed.new), old: new ThreadBoxes(this, ed.old) };
     this.undecorate(viewer);
     this.lastDiff = { f, viewer };
-    if (!c || c.number !== this.ide.git.compareState?.mr) return;
+    if (!c?.threads || c.number !== this.ide.git.compareState?.mr) return;
     const mine = c.threads.filter((t) => t.file && (t.file === f.path || t.file === f.from) && t.line);
     const findings = (c.review?.findings || []).filter((x) => x.file === f.path && x.line && !x.dismissed);
     for (const side of ['new', 'old']) {
@@ -400,20 +439,11 @@ export class MergeRequests {
       const ts = mine.filter((t) => (t.side || 'new') === side);
       const fs = side === 'new' ? findings.filter((x) => (x.side || 'new') === 'new') : findings.filter((x) => x.side === 'old');
       this.decos[side] = e.createDecorationsCollection([
-        ...ts.map((t) => ({ range: new monaco.Range(t.line, 1, t.line, 1), options: { isWholeLine: true, className: 'mr-line-comment', glyphMarginClassName: 'mr-glyph-comment', glyphMarginHoverMessage: { value: `${t.notes[0].author}: ${t.notes[0].body.slice(0, 300)}` } } })),
+        ...ts.map((t) => ({ range: new monaco.Range(t.line, 1, t.line, 1), options: { isWholeLine: true, className: 'mr-line-comment', glyphMarginClassName: 'mr-glyph-comment' } })),
         ...fs.map((x) => ({ range: new monaco.Range(x.line, 1, x.endLine || x.line, 1), options: { isWholeLine: true, className: `mr-line-finding ${SEV[x.severity]?.cls || ''}`, hoverMessage: { value: `**AI · ${SEV[x.severity]?.label || x.severity}: ${x.title}**\n\n${x.body || ''}` } } })),
       ]);
       e.updateOptions({ glyphMargin: true });
-      e.changeViewZones((acc) => {
-        for (const t of ts) {
-          const dom = h('div', { class: 'mr-zone' + (t.resolved ? ' resolved' : '') },
-            ...t.notes.slice(0, 3).map((n) => h('div', { class: 'mr-zone-note' }, h('b', {}, n.author || '?'), ' ', n.body.length > 220 ? n.body.slice(0, 220) + '…' : n.body)),
-            t.notes.length > 3 ? h('div', { class: 'muted' }, `… ${t.notes.length - 3} more`) : null,
-            h('div', { class: 'mr-zone-btns' }, h('button', { onclick: () => this.showThread(t.id) }, 'Reply in the panel'), t.resolved ? h('span', { class: 'muted' }, ' · resolved') : null));
-          const lines = Math.min(6, t.notes.slice(0, 3).length + 1 + (t.notes.length > 3 ? 1 : 0));
-          this.zones[side].push(acc.addZone({ afterLineNumber: t.line, heightInLines: lines + 0.6, domNode: dom, suppressMouseDown: true }));
-        }
-      });
+      this.diffBoxes[side].set(ts.map((t) => ({ thread: t, line: t.line })));
     }
   }
   decorateOpenDiff() {
@@ -430,6 +460,12 @@ export class MergeRequests {
     if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); }
   }
 
+  discussBar() {
+    return h('div', { class: 'mr-discuss-more' },
+      h('button', { class: 'mr-ai-btn', onclick: () => this.discuss() }, '✦ Discuss the whole review in the AI Chat'),
+      h('div', { class: 'muted mr-small' }, 'Ask about the threads and the findings, have replies drafted, resolve what is done; in Agent mode it can change the code. It posts nothing: replies and resolving come as buttons.'));
+  }
+
   // ------------------------------------------------------------------ the AI
   harness() {
     const ai = this.ide.ai;
@@ -438,13 +474,13 @@ export class MergeRequests {
     return { hh, body: { harness: s.harness, model: s.models[s.harness] || '', thinking: s.thinking[s.harness] || '' }, label: hh ? `${hh.title} · ${s.models[s.harness] || 'default model'}` : 'no harness' };
   }
   /** An AI task on this MR: its run's events into `job` (blocks, done), then its JSON. */
-  async runAi(task, extra, job, onResult) {
+  async runAi(task, extra, job, onResult, { redraw: redrawFn = null, optional = false } = {}) {
     const { hh, body } = this.harness();
     if (!hh?.available) { toast(`${hh?.title || 'No harness'} is not installed here: pick one in the AI Chat’s ⚙`, 'error', 6000); return false; }
     Object.assign(job, { running: true, blocks: [], done: false, error: null, harness: this.harness().label });
-    const redraw = debounce(() => this.drawMr(), 150);
+    const redraw = debounce(() => (redrawFn ? redrawFn() : this.drawMr()), 150);
     try {
-      const r = await this.post('ai', { number: this.cur?.number, task, ...body, ...extra });
+      const r = await this.post('ai', { number: this.cur?.number, task, ...body, ...extra, ...(this.cur?.repo ? { repo: this.cur.repo } : {}) });
       job.run = r.run;
       const early = this.ide.ai.early.get(r.run) || [];
       this.ide.ai.early.delete(r.run);
@@ -456,10 +492,10 @@ export class MergeRequests {
           job.running = false;
           const textAll = job.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n\n');
           const { value } = await api.post('/api/ai/extract', { text: textAll }).catch(() => ({ value: null }));
-          if (!value && !job.error) job.error = 'The AI’s answer had no result the IDE could read (see its answer below).';
+          if (!value && !job.error && !optional) job.error = 'The AI’s answer had no result the IDE could read (see its answer below).';
           if (value) onResult(value);
-          this.drawMr();
-          this.decorateOpenDiff();
+          if (redrawFn) redrawFn();
+          else { this.drawMr(); this.decorateOpenDiff(); }
           return;
         }
         redraw();
@@ -467,7 +503,7 @@ export class MergeRequests {
       this.runs.set(r.run, onEv);
       for (const ev of early) onEv(ev);
     } catch (e) { Object.assign(job, { running: false, error: e.message }); }
-    this.drawMr();
+    if (redrawFn) redrawFn(); else this.drawMr();
     return true;
   }
   stopAi(job) { if (job?.run && job.running) api.post('/api/ai/stop', { run: job.run }); }
@@ -515,7 +551,7 @@ export class MergeRequests {
       h('div', { class: 'muted mr-small' }, `${this.harness().label} (the AI Chat’s ⚙), in Ask mode: it reads the code and posts nothing. You choose what becomes a comment.`));
     if (c.reviewJob && (c.reviewJob.running || c.reviewJob.error)) el.append(this.aiStatus(c.reviewJob));
     const r = c.review;
-    if (!r) return el;
+    if (!r) { el.append(this.discussBar()); return el; }
     if (r.head && c.mr.sha?.head && r.head !== c.mr.sha.head) el.append(h('div', { class: 'mr-warn' }, 'The MR changed since this review (new commits): its lines may have moved.'));
     el.append(h('div', { class: 'mr-review-sum' },
       r.verdict ? h('span', { class: `mr-verdict v-${String(r.verdict).replace(/\s+/g, '-')}` }, r.verdict) : null,
@@ -531,6 +567,7 @@ export class MergeRequests {
     }
     const gone = findings.filter((x) => x.dismissed);
     if (gone.length) el.append(h('button', { class: 'mr-link', onclick: () => { for (const x of r.findings) delete x.dismissed; localSet(this.reviewKey(), r); this.drawMr(); } }, `Show ${gone.length} dismissed`));
+    el.append(this.discussBar());
     return el;
   }
   findingEl(x) {
@@ -661,3 +698,162 @@ export class MergeRequests {
       `${file}${line ? ':' + line + (endLine && endLine !== line ? '-' + endLine : '') : ''}`);
   }
 }
+
+// ------------------------------------------------------------------ the open MR in the files
+Object.assign(MergeRequests.prototype, {
+  /** A file of the IDE's folder as a path of the MR's repository (null: outside it). */
+  repoPath(rel) {
+    const repo = this.cur?.repo;
+    const abs = `${this.ide.project.root}/${rel}`;
+    return repo && abs.startsWith(repo + '/') ? abs.slice(repo.length + 1) : repo === this.ide.project.root ? rel : null;
+  },
+  /** The MR's version of a file: 'head' (its code) or 'base' (where it started). */
+  async versionText(which, path) {
+    const c = this.cur;
+    const key = `${which}|${path}`;
+    if (this.texts.has(key)) return this.texts.get(key);
+    let r;
+    if (c.code.api) r = await this.get('file', { sha: which === 'head' ? c.code.head : c.code.base, path });
+    else r = await api.get(`/api/git/show?${q({ repo: c.repo, rev: which === 'head' ? c.code.ref : c.code.base, path })}`);
+    const text = r.text ?? null;
+    this.texts.set(key, text);
+    return text;
+  },
+  /** The comments of the file in the editor, under their lines, when its lines can be found. */
+  async fileView() {
+    const ed = this.ide.editors.editor;
+    this.fileBoxes ||= new ThreadBoxes(this, ed);
+    const my = (this.fileSeq = (this.fileSeq || 0) + 1);
+    this.fileBoxes.clear();
+    this.notice(null);
+    const c = this.cur;
+    const tab = this.ide.editors.active;
+    if (!this.inFiles || !c?.threads || !tab || tab.rel == null || !tab.model) return;
+    const path = this.repoPath(tab.rel);
+    const ts = path ? c.threads.filter((t) => t.file === path && t.line) : [];
+    if (!ts.length) return;
+    if (c.codeError || !(c.code || (await this.ensureCode()))) return this.notice(ts.length, 'the MR’s code could not be loaded');
+    const work = tab.model.getLinesContent();
+    const items = [];
+    let lost = 0;
+    for (const t of ts) {
+      const text = await this.versionText(t.side === 'old' ? 'base' : 'head', path).catch(() => null);
+      if (text == null) { lost++; continue; }
+      const lines = text.split('\n');
+      const line = text === tab.model.getValue() ? t.line : matchLine(lines, work, t.line);
+      if (line) items.push({ thread: t, line }); else lost++;
+    }
+    if (my !== this.fileSeq || this.ide.editors.active !== tab) return;
+    this.fileBoxes.set(items);
+    if (lost) this.notice(lost, 'this file differs from the MR’s version there');
+  },
+  /** A bar over the editor: comments that could not be placed in the file. */
+  notice(n, why) {
+    const ed = this.ide.editors.editor;
+    if (this.noticeWidget) { ed.removeOverlayWidget(this.noticeWidget); this.noticeWidget = null; }
+    if (!n) return;
+    const c = this.cur;
+    const tab = this.ide.editors.active;
+    const dom = h('div', { class: 'mr-notice' },
+      `💬 ${n} comment${n === 1 ? '' : 's'} of ${c.mr.ref} not shown here: ${why}. `,
+      h('button', { class: 'mr-link', onclick: () => { const t = c.threads.find((x) => x.file === this.repoPath(tab.rel)); if (t) this.openAt(t.file, t.line, t.side); } }, 'Open in the diff'),
+      h('button', { class: 'mr-link', title: 'Hide', onclick: () => this.notice(null) }, '×'));
+    this.noticeWidget = { getId: () => 'mr.notice', getDomNode: () => dom, getPosition: () => ({ preference: monaco.editor.OverlayWidgetPositionPreference.TOP_RIGHT_CORNER }) };
+    ed.addOverlayWidget(this.noticeWidget);
+  },
+  /** The project tree's 💬: the open MR's threads per file, a folder's in all its files. */
+  treeBadge(n) {
+    const c = this.cur;
+    if (!this.inFiles || !c?.threads?.length) return null;
+    if (!this.counts) {
+      this.counts = new Map();
+      for (const t of c.threads) {
+        if (!t.file) continue;
+        const rel = this.ide.git.ideRel(c.repo, t.file);
+        if (rel == null) continue;
+        const x = this.counts.get(rel) || { all: 0, open: 0, first: t };
+        x.all++;
+        if (t.resolvable && !t.resolved) x.open++;
+        this.counts.set(rel, x);
+      }
+    }
+    let all = 0, open = 0, first = null;
+    for (const [rel, x] of this.counts) {
+      if (n.dir ? !(n.path === '' || rel.startsWith(n.path + '/')) : rel !== n.path) continue;
+      all += x.all; open += x.open; first ||= x.first;
+    }
+    if (!all) return null;
+    return h('span', {
+      class: 'mr-tree-badge' + (open ? ' open' : ''),
+      title: `${c.mr.ref}: ${all} comment thread${all === 1 ? '' : 's'}${open ? `, ${open} open` : ''}${n.dir ? '' : ' (click: the first one)'}`,
+      onclick: n.dir ? null : (e) => { e.stopPropagation(); this.ide.editors.open(n.path, { line: first.side === 'old' ? undefined : first.line }); },
+    }, `💬 ${all}`);
+  },
+
+  // ------------------------------------------------------------------ the AI Chat about the MR
+  discuss() {
+    const c = this.cur;
+    this.ide.ai.discussMr({ repo: c.repo, number: c.number, ref: c.mr.ref, title: c.mr.title });
+  },
+  /** The review's findings, for the chat's prompt. */
+  findingsFor(repo, number) {
+    const r = localGet(`mr.review:${repo}:${number}`, null);
+    return (r?.findings || []).map((x) => ({ severity: x.severity, title: x.title, file: x.file, line: x.line, body: x.body, posted: !!x.posted, dismissed: !!x.dismissed }));
+  },
+  /** An mr-actions block of the chat: its proposals as buttons (posting needs your click). */
+  actionsEl(code, mrOf) {
+    let list;
+    try { list = JSON.parse(code); } catch { return null; }
+    if (!Array.isArray(list)) list = [list];
+    const box = h('div', { class: 'mr-actions-box' }, h('div', { class: 'mr-small muted' }, `✦ Proposed for ${mrOf.ref} (nothing is posted until you click)`));
+    for (const a of list) {
+      if (!a || typeof a !== 'object') continue;
+      const done = h('span', { class: 'mr-posted' });
+      const label = a.action === 'reply' ? 'Post reply' : a.action === 'resolve' ? 'Resolve' : a.action === 'reopen' ? 'Reopen' : 'Post comment';
+      const what = a.action === 'reply' ? `Reply in thread ${a.thread}` : a.action === 'resolve' ? `Resolve thread ${a.thread}` : a.action === 'reopen' ? `Reopen thread ${a.thread}` : a.file ? `Comment on ${a.file}${a.line ? ':' + a.line : ''}` : 'Comment on the MR';
+      const btn = h('button', { class: 'btn-primary', onclick: async () => { btn.disabled = true; const ok = await this.act(a, mrOf); btn.disabled = !!ok; if (ok) done.textContent = '✓ done'; } }, label);
+      box.append(h('div', { class: 'mr-action' },
+        h('div', { class: 'mr-small' }, h('b', {}, what)),
+        a.body ? this.md(String(a.body)) : null,
+        h('div', { class: 'mr-row-btns' }, done, h('span', { class: 'spacer' }),
+          a.action === 'reply' || a.action === 'comment' ? h('button', { onclick: () => this.editAction(a, mrOf) }, 'Edit first') : null,
+          btn)));
+    }
+    return box;
+  },
+  async act(a, m) {
+    try {
+      const repo = m.repo, number = m.number;
+      if (a.action === 'reply') await api.post('/api/mr/comment', { repo, number, thread: String(a.thread), body: String(a.body || '') });
+      else if (a.action === 'resolve' || a.action === 'reopen') await api.post('/api/mr/resolve', { repo, number, thread: String(a.thread), resolved: a.action === 'resolve' });
+      else if (a.action === 'comment') await api.post('/api/mr/comment', { repo, number, body: String(a.body || ''), ...(a.file && a.line ? { file: String(a.file), line: Number(a.line), side: a.side === 'old' ? 'old' : 'new' } : {}) });
+      else { toast(`Unknown action ${a.action}`); return false; }
+      toast('Done');
+      if (this.cur?.number === number && this.cur?.repo === repo) this.refreshMr();
+      return true;
+    } catch (e) { toast(e.message, 'error', 8000); return false; }
+  },
+  /** A proposed reply or comment into its box in the MR window, to edit before posting. */
+  async editAction(a, m) {
+    if (this.cur?.number !== m.number || this.cur?.repo !== m.repo) await this.openMr(m.number);
+    this.open();
+    const c = this.cur;
+    if (a.action === 'reply') {
+      const t = c.threads.find((x) => x.id === String(a.thread));
+      if (!t) return toast(`No thread ${a.thread}`);
+      Object.assign(this.boxState(t.id), { open: 'reply', draft: String(a.body || ''), folded: false });
+      this.redrawBoxes();
+      c.tab = 'discussion';
+      this.drawMr();
+      this.showThread(t.id);
+      const el = this.body.querySelector(`[data-thread="${CSS.escape(t.id)}"]`);
+      if (el) this.replyBox(el, t, String(a.body || ''));
+    } else {
+      c.draftText = String(a.body || '');
+      c.pending = a.file && a.line ? { file: String(a.file), oldFile: String(a.file), line: Number(a.line), side: 'new' } : null;
+      c.tab = 'discussion';
+      this.drawMr();
+      setTimeout(() => this.composerInput?.focus(), 0);
+    }
+  },
+});

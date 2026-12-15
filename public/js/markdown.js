@@ -6,6 +6,7 @@
 //   resolve(target) -> {rel, line, endLine, label} | null   a reference to a project file
 //   open(ref)                                               opens it
 //   codeActions(code, lang) -> [{label, title, run}]        buttons on a code block
+//   fence(lang, code) -> element | null                     a fenced block drawn by the page
 
 import { h } from './util.js';
 
@@ -27,7 +28,8 @@ export function renderMarkdown(text, opts = {}) {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(close)) body.push(lines[i++]);
       i++;
-      root.append(codeBlock(body.join('\n'), fence[2], opts));
+      const own = opts.fence ? opts.fence(fence[2], body.join('\n')) : null; // a block the page draws itself (mr-actions)
+      root.append(own || codeBlock(body.join('\n'), fence[2], opts));
       continue;
     }
     const head = /^(#{1,6})\s+(.*)$/.exec(line);

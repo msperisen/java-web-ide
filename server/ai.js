@@ -412,6 +412,7 @@ export function buildPrompt({ text, root, cwd, context = {}, first = true, coord
   if (context.openFiles?.length) c.push(`- Open in the editor: ${context.openFiles.slice(0, 40).join(', ')}`);
   if (context.changes) c.push(`- Local changes (git diff):\n\`\`\`diff\n${clip(context.changes, 40000)}\n\`\`\``);
   if (c.length) parts.push(`Context from the IDE:\n${c.join('\n')}`);
+  if (context.mrText) parts.push(context.mrText);
   if (coordinator) parts.push(`(Sent from the IDE on ${where}: answer with atf plan reply. ${refer})`);
   else parts.push(text);
   return parts.join('\n\n');
@@ -521,6 +522,14 @@ export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, com
     `The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``,
     `Answer with a short overview, then exactly one JSON block:\n\`\`\`json\n{"threads": [{"id": "the thread's id as given", "status": "addressed" | "open" | "question" | "disagree" | "outdated", "assessment": "what the code does about it now (Markdown, with path:line)", "reply": "a reply to post in the thread, written as the MR's author or reviewer would (empty when none is needed)"}]}\n\`\`\``,
   ].filter(Boolean).join('\n\n');
+  if (task === 'ask') return [
+    `[java-web-ide] A question about one review thread of this merge request. ${noPost}`,
+    head, where,
+    `The thread:\n${threadText(threads)}`,
+    `The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``,
+    `The question: ${focus || 'What does this thread ask for, is it addressed, and what should be done?'}`,
+    `Answer in Markdown, short, with path:line for code. If a reply to post in the thread would help, end with one JSON block:\n\`\`\`json\n{"reply": "the reply, written as the person asking would post it"}\n\`\`\``,
+  ].filter(Boolean).join('\n\n');
   if (task === 'describe') return [
     `[java-web-ide] Write the title and description of a new merge request from ${r.source} to ${r.target}. ${noPost}`,
     where,
@@ -552,4 +561,23 @@ export function sortFindings(list) {
     .filter((f) => f && typeof f === 'object')
     .map((f) => ({ ...f, severity: SEVERITIES.includes(String(f.severity).toLowerCase()) ? String(f.severity).toLowerCase() : 'consider' }))
     .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+}
+
+/**
+ * What a chat about a merge request knows: the MR, its threads, the AI review's findings, and
+ * (in its first message) the diff; how to propose actions the IDE turns into buttons.
+ */
+export function mrChatContext({ mr, threads, findings = [], diff = null, refs: r = {}, repo, first }) {
+  const parts = [`This chat is about the merge request ${mr.ref} “${mr.title}” (${mr.source} → ${mr.target}, ${mr.state}${mr.draft ? ', draft' : ''}) by ${mr.author?.login || 'someone'}: ${mr.url}. The repository is ${repo}; paths in the MR are relative to it.`];
+  if (first) {
+    parts.push(`Its description:\n${mr.description || '(none)'}`);
+    parts.push(r.unfetched
+      ? `Its code could not be fetched here (${String(r.unfetched).split('\n')[0].slice(0, 200)}): the diff below is from the server's API, and the files on disk may be another branch's.`
+      : `Read the MR's version of a file with \`git show ${r.head}:<path>\`, the target's with \`git show ${r.base}:<path>\`; the checkout may be on another branch.`);
+  }
+  parts.push(threads.length ? `Its review threads now (ids for actions):\n${threadText(threads)}` : 'It has no review threads yet.');
+  if (findings.length) parts.push(`An AI review's findings (not posted):\n${findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title}${f.file ? ` (${f.file}${f.line ? ':' + f.line : ''})` : ''}${f.posted ? ' [posted]' : ''}${f.dismissed ? ' [dismissed]' : ''}: ${String(f.body || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`);
+  if (first && diff) parts.push(`The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``);
+  if (first) parts.push('You never post anything yourself. When replies, new comments or resolving threads would help, propose them in one block the IDE shows as buttons for the person to post:\n```mr-actions\n[{"action": "reply", "thread": "<thread id>", "body": "…"}, {"action": "resolve", "thread": "<thread id>"}, {"action": "comment", "file": "<path>", "line": 12, "body": "…"}, {"action": "comment", "body": "a comment on the MR"}]\n```');
+  return parts.join('\n\n');
 }

@@ -296,6 +296,7 @@ async function localChanges() {
 }
 /** Where a chat runs: the IDE's folder, the repository of the current file, or the ATF project. */
 async function aiCwd(where, context) {
+  if (context?.mr?.repo) return repoOf(String(context.mr.repo)); // a chat about an MR: in its repository
   if (where === 'project') return AI.atfProjectOf(ws.root)?.project || ws.root;
   if (where === 'repo' && context?.file?.rel) {
     const abs = ws.resolve(context.file.rel);
@@ -307,7 +308,22 @@ async function aiCwd(where, context) {
 async function aiPrompt(b, cwd) {
   const context = { ...(b.context || {}) };
   context.changes = context.changes ? await localChanges() : null;
+  if (context.mr) context.mrText = await mrChatText(context.mr);
+  delete context.mr;
   return AI.buildPrompt({ text: String(b.text || ''), root: ws.root, cwd, context, first: b.first !== false, coordinator: !!b.coordinator });
+}
+/** The MR a chat is about, as its prompt gives it: all of it in the first message, its threads after. */
+async function mrChatText(m) {
+  const repo = await repoOf(String(m.repo || ''));
+  const first = m.first !== false;
+  const { mr, threads } = await F.get(repo, m.number);
+  let diff = null, refs = {};
+  if (first) {
+    const code = await F.fetchCode(repo, m.number).catch((e) => ({ failed: e.message }));
+    if (code.failed) { refs = { unfetched: code.failed }; diff = (await F.apiChanges(repo, m.number)).diff; }
+    else { refs = { base: code.base, head: code.ref }; diff = await F.diffText(repo, code.base, code.ref); }
+  }
+  return AI.mrChatContext({ mr, threads, findings: Array.isArray(m.findings) ? m.findings.slice(0, 60) : [], diff, refs, repo, first });
 }
 app.get('/api/ai/harnesses', route(() => AI.describe()));
 app.post('/api/ai/run', route(async (req) => {
@@ -338,6 +354,7 @@ app.get('/api/mr/changes', gitRoute((repo, q) => F.apiChanges(repo, q.number)));
 app.get('/api/mr/file', gitRoute((repo, q) => F.apiFile(repo, q.sha, q.path)));
 app.post('/api/mr/create', gitRoute((repo, b) => F.create(repo, b)));
 app.post('/api/mr/comment', gitRoute((repo, b) => F.comment(repo, b.number, b)));
+app.post('/api/mr/edit', gitRoute((repo, b) => F.editNote(repo, b.number, b)));
 app.post('/api/mr/resolve', gitRoute((repo, b) => F.resolve(repo, b.number, b)));
 /** An AI's work on an MR (task: review | comments | describe), run as an Ask with the chat's harness; its events as `ai` messages. */
 app.post('/api/mr/ai', gitRoute(async (repo, b) => {
@@ -352,6 +369,7 @@ app.post('/api/mr/ai', gitRoute(async (repo, b) => {
     const [{ mr, threads }, code] = await Promise.all([F.get(repo, b.number), F.fetchCode(repo, b.number).catch((e) => ({ failed: e.message }))]);
     const diff = code.failed ? (await F.apiChanges(repo, b.number)).diff : await F.diffText(repo, code.base, code.ref);
     const pickThreads = Array.isArray(b.threads) && b.threads.length ? threads.filter((t) => b.threads.includes(t.id)) : threads.filter((t) => task !== 'comments' || !t.resolved);
+    if (task === 'ask' && pickThreads.length !== 1) throw Object.assign(new Error('which thread?'), { status: 400 });
     if (task === 'comments' && !pickThreads.length) throw Object.assign(new Error('no open comment threads to go through'), { status: 400 });
     prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: code.failed ? { unfetched: code.failed } : { base: code.base, head: code.ref }, diff, focus: String(b.focus || '') });
   }

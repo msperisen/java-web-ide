@@ -265,8 +265,9 @@ company's own) or the pull requests of its GitHub repository.
     *Reply…*, *Resolve* / *Reopen* (GitLab), and a box for a new comment on the MR.
   - *Changes*: its files; a click opens the diff in the editor area, as the MR shows it (its
     code is fetched as `refs/ide/mr/<n>`, nothing is checked out). The MR's comments show under
-    their lines (💬), and any line of either side takes a new one: right-click › *Comment on
-    This Line…*, ⌥⌘C, or *💬 Comment* in the diff's header. *⎇ Check out* switches to its branch.
+    their lines (💬, see *The threads in the editor* below), and any line of either side takes a
+    new one: right-click › *Comment on This Line…*, ⌥⌘C, or *💬 Comment* in the diff's header.
+    *⎇ Check out* switches to its branch.
   - *AI Review*: an AI reviews it and **posts nothing**. Its findings come ordered by severity
     – *Must fix*, *Should fix*, *Consider*, *Nit* – each with its file and line linked (to the
     MR's diff there, where the finding's lines are marked too), what is wrong and why, and a
@@ -279,6 +280,23 @@ company's own) or the pull requests of its GitHub repository.
   reply* (one): for each thread, whether the code now addresses it (*addressed*, *still open*,
   *a question*, *disagree*, *outdated*), why, and a reply to post – *Post reply* or *Edit as
   reply*; nothing is posted by itself.
+- **The threads in the editor**: in the MR's diff, and in the files you open – there where the
+  file has the line the comment is on (the same as the MR's version, or the line's text found
+  nearby); the others are named in a bar over the file, with *Open in the diff*. Each thread is a
+  box under its line: its comments in full Markdown (a long one folded, *Show all*), foldable
+  (▾), ↗ to it in the MR window, and right there *Reply*, *Edit* (your own comments),
+  *Resolve* / *Reopen*, *✦ Ask AI* (a question about the thread: its answer in the box, with
+  a reply to post – *Post as reply* or *Edit as reply*) and *✦ Suggest a reply*. ⌘⏎ posts, esc
+  cancels. In the project tree, 💬 *n* marks the files with threads (blue: some are open) and
+  sums them on the folders; a click opens the file at the first one. *Show its comments in the
+  files and the tree* turns this off.
+- **The whole review in the AI Chat**: *✦ Discuss in AI Chat* (also at the bottom of
+  *Discussion* and *AI Review*) starts a chat about the MR in the AI Chat (💬 *!n* among its
+  context chips): each message sends its threads (with their ids) and the AI review's findings,
+  the first also its description and diff. Ask what is still open, have replies drafted, decide
+  what to resolve: what it proposes comes as buttons – *Post reply*, *Resolve*, *Post comment*,
+  *Edit first* – and **nothing is posted until you click**. In *Agent* mode, with the MR's
+  branch checked out, it can change the code too.
 - **A new MR**: source → target (the remote's default branch first), title and description
   from the commits, or *✦ AI: write them* from the commits and the diff; *Draft*. It says when
   the branch is not pushed (or behind) and offers *Push*.

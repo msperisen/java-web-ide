@@ -128,6 +128,20 @@ export class AI {
     if (show) this.draw();
     return c;
   }
+  /** A chat about a merge request: its threads, the AI review and the diff go with it (a harness, not a coordinator). */
+  discussMr(mr) {
+    const s = this.settings;
+    const hh = this.harness();
+    const c = this.newChat({ show: false });
+    c.mr = mr;
+    c.title = `${mr.ref} ${mr.title}`.slice(0, 60);
+    c.target = { kind: 'harness', harness: s.harness, title: hh?.title || s.harness };
+    this.save();
+    this.toggle(true);
+    this.draw();
+    if (this.input) this.input.placeholder = `Ask about ${mr.ref}: its threads, the findings, what is left to do…`;
+    return c;
+  }
   persist() {
     // what is kept: the messages, without long tool output
     const slim = this.chats.map((c) => ({ ...c, messages: c.messages.slice(-200).map((m) => (m.blocks ? { ...m, blocks: m.blocks.map((b) => (b.output && b.output.length > 2000 ? { ...b, output: b.output.slice(0, 2000) + '\n…' } : b)) } : m)) }));
@@ -188,8 +202,9 @@ export class AI {
     const text = this.input.value.trim();
     if (!text) return;
     if (this.busy()) return toast('Wait for the answer, or stop it (■)');
-    const target = this.targetNow();
-    if (target.kind === 'harness' && !this.harness()?.available) return toast(`${target.title || 'No harness'}: not installed here (⚙ to pick another)`, 'error');
+    const cur = this.chat();
+    const target = cur?.mr ? cur.target : this.targetNow();
+    if (target.kind === 'harness' && !this.harness(target.harness)?.available) return toast(`${target.title || 'No harness'}: not installed here (⚙ to pick another)`, 'error');
     if (target.kind === 'coordinator' && !target.plan) return toast(this.plans?.reason || 'No plan to send to (⚙)', 'error');
     let c = this.chat();
     if (!c || (c.messages.length && !this.sameTarget(c.target, target))) c = this.newChat({ show: false });
@@ -220,7 +235,8 @@ export class AI {
     this.scrollDown(true);
     try {
       if (t.kind === 'harness') {
-        const r = await api.post('/api/ai/run', { harness: t.harness, model, thinking, mode: md, session: c.session || null, text, context: ctx, cwd: s.cwd, first: !c.session });
+        const context = c.mr ? { ...ctx, mr: { repo: c.mr.repo, number: c.mr.number, first: !c.session, findings: this.ide.mr?.findingsFor(c.mr.repo, c.mr.number) || [] } } : ctx;
+        const r = await api.post('/api/ai/run', { harness: t.harness, model, thinking, mode: md, session: c.session || null, text, context, cwd: s.cwd, first: !c.session });
         reply.run = r.run;
         if (r.session) c.session = r.session;
         // events that came before the answer did
@@ -369,7 +385,9 @@ export class AI {
   }
   open(ref) { this.ide.editors.open(ref.rel, ref.line ? { line: ref.line, endLine: ref.endLine || ref.line } : {}); }
   mdOpts(extra = {}) {
-    return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code), ...extra };
+    const mr = this.chat()?.mr;
+    return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code),
+      fence: (lang, code) => (lang === 'mr-actions' && mr && this.ide.mr ? this.ide.mr.actionsEl(code, mr) : null), ...extra };
   }
   codeActions(code) {
     return [
@@ -446,7 +464,9 @@ export class AI {
     const chip = (on, label, title, toggle) => h('button', { class: 'ai-ctx-chip' + (on ? ' on' : ''), title, onclick: toggle }, label);
     const flip = (k) => () => { s[k] = !s[k]; this.save(); this.drawContext(); };
     const lines = sel && !sel.isEmpty() ? `:${sel.startLineNumber}${sel.endLineNumber !== sel.startLineNumber ? '-' + sel.endLineNumber : ''}` : '';
+    const mr = this.chat()?.mr;
     this.ctxRow.replaceChildren(
+      ...(mr ? [h('button', { class: 'ai-ctx-chip on mr', title: `This chat is about ${mr.ref}: its threads, the AI review's findings (and in the first message its diff) go with each message. A click opens it.`, onclick: () => this.ide.mr?.openMr(mr.number) }, `💬 ${mr.ref}`)] : []),
       ...(this.pinned ? [h('span', { class: 'ai-ctx-chip on pinned', title: 'Added to this chat: sent with the next message' }, `▤ ${this.pinned.rel.split('/').pop()}:${this.pinned.from}-${this.pinned.to}`, h('button', { class: 'x', title: 'Remove', onclick: () => { this.pinned = null; this.drawContext(); } }, '×'))] : []),
       chip(s.file, `▢ ${tab?.rel != null ? tab.title : 'current file'}`, 'Send which file is open (and the cursor’s line)', flip('file')),
       ...(this.pinned ? [] : [chip(s.selection, `▤ selection${lines}`, 'Send the selected code', flip('selection'))]),

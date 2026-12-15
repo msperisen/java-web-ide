@@ -53,6 +53,7 @@ before(async () => {
       if (p === `${P}/merge_requests/7/discussions` && req.method === 'POST') { const d = { id: 'd3', notes: [{ id: 13, body: JSON.parse(body).body, author: { username: 'me' } }] }; discussions.push(d); return send(201, d); }
       if (p === `${P}/merge_requests/7/discussions/d1/notes`) return send(201, { id: 14, body: JSON.parse(body).body });
       if (p === `${P}/merge_requests/7/discussions/d1` && req.method === 'PUT') return send(200, { id: 'd1' });
+      if (p === `${P}/merge_requests/7/discussions/d1/notes/11` && req.method === 'PUT') return send(200, { id: 11, body: JSON.parse(body).body });
       if (p === `${P}/merge_requests/7/diffs`) return send(200, [{ old_path: 'A.java', new_path: 'A.java', diff: '@@ -1,3 +1,4 @@\n class A {\n   int x;\n+  int y;\n }\n', new_file: false, deleted_file: false, renamed_file: false }]);
       if (p === `${P}/repository/files/A.java/raw`) { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(u.searchParams.get('ref') === head ? 'class A {\n  int x;\n  int y;\n}\n' : 'class A {\n  int x;\n}\n'); }
       if (p.startsWith(`${P}/repository/files/`)) return send(404, { message: '404 File Not Found' });
@@ -95,7 +96,7 @@ const T = {
 const k = method + ' ' + route;
 if (route.startsWith('repos/o/r/contents/X.java')) { process.stdout.write(route.endsWith('ref=h1') ? 'x\\ny\\n' : 'x\\n'); process.exit(0); }
 if (k in T) { process.stdout.write(JSON.stringify(T[k])); process.exit(0); }
-if (method === 'POST') { process.stdout.write(JSON.stringify({ id: 99, body: 'ok', number: 6, title: 't', head: { ref: 'fix' }, base: { ref: 'main' } })); process.exit(0); }
+if (method === 'POST' || method === 'PATCH' || method === 'PUT') { process.stdout.write(JSON.stringify({ id: 99, body: 'ok', number: 6, title: 't', head: { ref: 'fix' }, base: { ref: 'main' } })); process.exit(0); }
 process.stdout.write(JSON.stringify({ message: 'Not Found' })); process.stderr.write('gh: Not Found (HTTP 404)\\n'); process.exit(1);
 `);
   fs.chmodSync(gh, 0o755);
@@ -246,4 +247,38 @@ test('the MR’s changes and files from the API, when git cannot fetch them', as
   assert.equal((await F.apiFile(ghRepo, 'ab12cd3', 'X.java')).text, 'x\n');
   const p = AI.mrPrompt('review', { mr: { ref: '!7', title: 't', source: 's', target: 'm', description: '' }, repo: '/r', diff: c.diff, refs: { unfetched: 'could not read Username' } });
   assert.match(p, /could not be fetched here \(could not read Username\)/);
+});
+
+test('editing your own comment: GitLab and GitHub (each kind of thread)', async () => {
+  await F.editNote(repo, 7, { thread: 'd1', note: '11', body: 'why y? (edited)' });
+  assert.equal(calls.at(-1).method, 'PUT');
+  assert.match(calls.at(-1).path, /discussions\/d1\/notes\/11$/);
+  assert.equal(calls.at(-1).body.body, 'why y? (edited)');
+  await assert.rejects(F.editNote(repo, 7, { thread: 'd1', note: '../x', body: 'x' }), /not a comment/);
+  await assert.rejects(F.editNote(repo, 7, { thread: 'd1', note: '11', body: ' ' }), /empty/);
+  fs.writeFileSync(ghLog, '');
+  await F.editNote(ghRepo, 5, { thread: 'line-21', note: '22', body: 'a' });
+  await F.editNote(ghRepo, 5, { thread: 'issue-1', note: '1', body: 'b' });
+  await F.editNote(ghRepo, 5, { thread: 'review-31', note: '31', body: 'c' });
+  const log = fs.readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(log.map((x) => `${x.method} ${x.route}`), ['PATCH repos/o/r/pulls/comments/22', 'PATCH repos/o/r/issues/comments/1', 'PUT repos/o/r/pulls/5/reviews/31']);
+});
+
+test('AI: a question about one thread, and what a chat about the MR knows', () => {
+  const mr = { ref: '!7', title: 'Add y', source: 'feature', target: 'main', state: 'opened', author: { login: 'me' }, url: 'u', description: 'adds y' };
+  const threads = [{ id: 'd1', file: 'A.java', line: 3, side: 'new', resolved: false, notes: [{ author: 'rev', body: 'why y?' }] }];
+  const p = AI.mrPrompt('ask', { mr, repo: '/r', threads, diff: '+y', refs: { base: 'b', head: 'h' }, focus: 'Is this addressed?' });
+  assert.match(p, /The question: Is this addressed\?/);
+  assert.match(p, /thread d1 on A\.java:3/);
+  assert.match(p, /\{"reply": /);
+  const first = AI.mrChatContext({ mr, threads, findings: [{ severity: 'must-fix', title: 'Bug', file: 'A.java', line: 3, body: 'x' }], diff: '+y', refs: { base: 'b', head: 'refs/ide/mr/7' }, repo: '/r', first: true });
+  assert.match(first, /adds y/);
+  assert.match(first, /```diff\n\+y/);
+  assert.match(first, /1\. \[must-fix\] Bug \(A\.java:3\)/);
+  assert.match(first, /```mr-actions/);
+  const later = AI.mrChatContext({ mr, threads, repo: '/r', first: false });
+  assert.doesNotMatch(later, /```diff|mr-actions|adds y/);
+  assert.match(later, /thread d1/);
+  const b = AI.buildPrompt({ text: 'which are open?', root: '/r', context: { mrText: 'MR CONTEXT' } });
+  assert.match(b, /MR CONTEXT\n\nwhich are open\?$/);
 });

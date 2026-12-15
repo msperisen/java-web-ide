@@ -308,6 +308,23 @@ export async function comment(repo, number, { body, thread = null, file = null, 
   return { note: await gl(f, repo, 'POST', `${proj(f)}/merge_requests/${n}/discussions`, { body }) };
 }
 
+/** A comment's text changed (your own): `thread` and `note` as get() gives them. */
+export async function editNote(repo, number, { thread, note, body }) {
+  const f = await forgeOf(repo);
+  const n = num(number);
+  if (!String(body || '').trim()) throw httpError(400, 'an empty comment');
+  const id = String(note || '');
+  if (!/^\d+$/.test(id)) throw httpError(400, `not a comment: ${note}`);
+  if (f.provider === 'github') {
+    const t = String(thread || '');
+    if (t.startsWith('issue-')) return { note: await gh(f, 'PATCH', `${ghRepo(f)}/issues/comments/${id}`, { body }) };
+    if (t.startsWith('line-')) return { note: await gh(f, 'PATCH', `${ghRepo(f)}/pulls/comments/${id}`, { body }) };
+    if (t.startsWith('review-')) return { note: await gh(f, 'PUT', `${ghRepo(f)}/pulls/${n}/reviews/${id}`, { body }) };
+    throw httpError(400, `not a thread: ${thread}`);
+  }
+  return { note: await gl(f, repo, 'PUT', `${proj(f)}/merge_requests/${n}/discussions/${encodeURIComponent(thread)}/notes/${id}`, { body }) };
+}
+
 /** A thread resolved or opened again (GitLab; GitHub's REST API has no such thing). */
 export async function resolve(repo, number, { thread, resolved = true }) {
   const f = await forgeOf(repo);

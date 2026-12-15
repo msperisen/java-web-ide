@@ -150,9 +150,21 @@ nested ones):
   the base as it is today (also `origin/<base>` when it differs from the local one).
 - **Its merge request**: when the branch has an open GitLab merge request or GitHub pull
   request, the dialog shows it (title, target, author, a link) and *Compare as the merge
-  request shows it*: `origin/<target>...origin/<source>` (fetched first when needed). GitHub
-  is asked through `gh` (its own login); GitLab (gitlab.com or your own) through `glab` when
-  installed, else its API with `$GITLAB_TOKEN` (public projects need none);
+  request shows it*: `origin/<target>...origin/<source>` (fetched first when needed). The
+  server comes from the repository's remote (`origin`, or the branch's upstream): GitHub is
+  asked through `gh` (its own login). Any other host is asked as a GitLab (gitlab.com or a
+  company's own), in this order:
+  1. `glab`, when installed and logged in;
+  2. its API through `curl` (so the system's certificates and `https_proxy` apply, as for
+     git), with `$GITLAB_TOKEN`, else the login git keeps for that host (its credential
+     helper, asked without a prompt, sent only to that host; `JAVA_IDE_GIT_CREDENTIALS=off`
+     stops that), else none (public projects);
+  3. git itself, with whatever access `git fetch` has (an SSH key is enough): GitLab keeps
+     every merge request as `refs/merge-requests/<n>/head`, and the one at the branch's
+     pushed commit is its MR. Git does not know its title or whether it is still open, and
+     the target is guessed (the branch it was made from, else the remote's default branch).
+  If none finds it, the dialog says what each way answered. `JAVA_IDE_GITLAB_API=off` skips
+  the API;
 - **Compare** any two of branches, tags, commits (or `HEAD~3`) and the working tree, either
   directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
   tool window lists the files with `+/−` counts, grouped by folder; a click opens the

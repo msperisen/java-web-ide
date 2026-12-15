@@ -100,6 +100,38 @@ test('where a branch came from: reflog, nearest, chosen; remote URLs', async () 
   sh(['switch', '-q', 'main']);
 });
 
+test('a GitLab merge request found through git: refs/merge-requests/<iid>/head', async () => {
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-gl-')) + '/p.git';
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  const url = 'https://gitlab.test/group/p.git';
+  sh(['remote', 'add', 'gl', url]);
+  sh(['config', `url.${bare}.insteadOf`, url]);
+  sh(['push', '-q', 'gl', 'main']);
+  sh(['switch', '-qc', 'mr-branch']);
+  fs.writeFileSync(path.join(repo, 'mr.txt'), 'mr\n');
+  await git.commit(repo, { message: 'mr', paths: ['mr.txt'] });
+  sh(['push', '-q', '-u', 'gl', 'mr-branch']);
+  const head = sh(['rev-parse', 'HEAD']).trim();
+  execFileSync('git', ['update-ref', 'refs/merge-requests/7/head', head], { cwd: bare });
+  execFileSync('git', ['update-ref', 'refs/merge-requests/3/head', sh(['rev-parse', 'main']).trim()], { cwd: bare });
+  process.env.JAVA_IDE_GITLAB_API = 'off';
+  try {
+    const r = await git.mergeRequest(repo);
+    assert.equal(r.mr?.id, '!7');
+    assert.equal(r.mr.how, 'git');
+    assert.equal(r.mr.source, 'mr-branch');
+    assert.equal(r.mr.url, 'https://gitlab.test/group/p/-/merge_requests/7');
+    assert.equal(r.mr.target, 'main');
+    assert.equal(r.mr.targetRef, 'gl/main');
+    assert.equal(r.mr.sourceRef, 'gl/mr-branch');
+  } finally {
+    delete process.env.JAVA_IDE_GITLAB_API;
+    sh(['switch', '-q', 'main']);
+    sh(['remote', 'remove', 'gl']);
+    fs.rmSync(path.dirname(bare), { recursive: true, force: true });
+  }
+});
+
 test('worktrees: add, list, remove', async () => {
   const dir = path.join(tmp, 'demo-wt');
   await git.worktreeAdd(repo, { dir, branch: 'wt/one', base: 'v1' });

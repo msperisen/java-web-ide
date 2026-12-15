@@ -254,8 +254,9 @@ export async function mergeRequest(repo) {
   const remoteName = upstream?.split('/')[0] || 'origin';
   const source = upstream ? upstream.slice(remoteName.length + 1) : branch;
   const url = (await text(repo, ['remote', 'get-url', remoteName], { okCodes: [0, 2, 128] }).catch(() => '')).trim();
-  const rem = remoteOf(url);
-  if (!rem) return { mr: null, why: `no remote ${remoteName}` };
+  // the URL as configured when git rewrites it (url.<x>.insteadOf) into something without a host
+  const rem = remoteOf(url) || remoteOf((await text(repo, ['config', '--get', `remote.${remoteName}.url`], { okCodes: [0, 1] }).catch(() => '')).trim());
+  if (!rem) return { mr: null, why: url ? `${remoteName} (${url}) is not on a GitLab or GitHub server` : `no remote ${remoteName}` };
   const known = new Set(st.remote.map((b) => b.name));
   const finish = (mr) => {
     const target = `${remoteName}/${mr.target}`;
@@ -272,23 +273,101 @@ export async function mergeRequest(repo) {
     if (!pr) return { mr: null, why: `no open pull request for ${source}` };
     return finish({ provider: 'github', kind: 'PR', id: `#${pr.number}`, number: pr.number, title: pr.title, url: pr.url, target: pr.baseRefName, source: pr.headRefName, draft: !!pr.isDraft, author: pr.author?.login ?? null });
   }
-  // GitLab (gitlab.com or a GitLab of its own: any other host is asked as one)
+  // GitLab (gitlab.com or a GitLab of its own: any other host is asked as one). Each way
+  // that cannot answer says why; the next is tried.
+  const whys = [];
+  const fromApi = (mr, how) => finish({ provider: 'gitlab', kind: 'MR', id: `!${mr.iid}`, number: mr.iid, title: mr.title, url: mr.web_url, target: mr.target_branch, source: mr.source_branch, draft: !!(mr.draft || mr.work_in_progress), author: mr.author?.username ?? null, how });
+  // 1. glab, when installed and logged in to that host
   const g = await run('glab', ['mr', 'list', '--repo', `${rem.host === 'gitlab.com' ? '' : 'https://' + rem.host + '/'}${rem.path}`, '--source-branch', source, '-F', 'json'], repo);
-  let list = null;
-  if (g.ok) { try { list = JSON.parse(g.out || '[]'); } catch { list = null; } }
-  if (!list) {
-    const api = `https://${rem.host}/api/v4/projects/${encodeURIComponent(rem.path)}/merge_requests?state=opened&source_branch=${encodeURIComponent(source)}`;
-    const token = gitlabToken();
+  if (g.ok) {
     try {
-      const res = await fetch(api, { headers: token ? { 'PRIVATE-TOKEN': token } : {}, signal: AbortSignal.timeout(10_000) });
-      if (res.status === 401 || res.status === 403 || res.status === 404) return { mr: null, why: token ? `GitLab at ${rem.host} said ${res.status} for ${rem.path}` : `${rem.host}: no access to its merge requests (set GITLAB_TOKEN, or install glab and log in)` };
-      if (!res.ok) return { mr: null, why: `${rem.host} answered ${res.status}` };
-      list = await res.json();
-    } catch (e) { return { mr: null, why: `${rem.host}: ${e.name === 'TimeoutError' ? 'no answer' : e.message}` }; }
+      const list = JSON.parse(g.out || '[]');
+      if (list[0]) return fromApi(list[0], 'glab');
+      return { mr: null, why: `no open merge request for ${source} (glab)` };
+    } catch { whys.push('glab: no answer it could read'); }
+  } else if (!/ENOENT|not found/i.test(g.err)) whys.push(`glab: ${g.err.trim().split('\n')[0]}`);
+  // 2. its API, through curl (the system's certificates and proxy settings, as git uses them),
+  //    with $GITLAB_TOKEN, else the login git keeps for the host (its credential helper), else none
+  const api = `https://${rem.host}/api/v4/projects/${encodeURIComponent(rem.path)}/merge_requests?state=opened&source_branch=${encodeURIComponent(source)}`;
+  const tokens = [];
+  if (gitlabToken()) tokens.push({ from: '$GITLAB_TOKEN', value: gitlabToken() });
+  else if (process.env.JAVA_IDE_GIT_CREDENTIALS !== 'off') {
+    const c = await storedLogin(repo, rem.host);
+    if (c) tokens.push({ from: 'git’s stored login', value: c });
   }
-  const mr = Array.isArray(list) ? list[0] : null;
-  if (!mr) return { mr: null, why: `no open merge request for ${source}` };
-  return finish({ provider: 'gitlab', kind: 'MR', id: `!${mr.iid}`, number: mr.iid, title: mr.title, url: mr.web_url, target: mr.target_branch, source: mr.source_branch, draft: !!(mr.draft || mr.work_in_progress), author: mr.author?.username ?? null });
+  tokens.push({ from: null, value: null });
+  for (const t of process.env.JAVA_IDE_GITLAB_API === 'off' ? [] : tokens) {
+    const heads = t.value ? [['PRIVATE-TOKEN', t.value], ['Authorization', `Bearer ${t.value}`]] : [[null, null]];
+    let done = false;
+    for (const [k, v] of heads) {
+      const r = await curlJson(api, k ? { [k]: v } : {});
+      if (r.status === 200 && Array.isArray(r.json)) {
+        if (r.json[0]) return fromApi(r.json[0], t.from ? `API (${t.from})` : 'API');
+        if (t.value || r.json.length === 0) return refsFallback(`no open merge request for ${source}`);
+      }
+      if (r.status === 401 || r.status === 403 || r.status === 404) continue; // the next way to log in
+      whys.push(`${rem.host} API: ${r.error || `answered ${r.status}`}`);
+      done = true;
+      break;
+    }
+    if (done) break;
+  }
+  if (process.env.JAVA_IDE_GITLAB_API === 'off') whys.push('GitLab API off ($JAVA_IDE_GITLAB_API)');
+  else if (!whys.some((w) => w.includes(' API: '))) whys.push(`${rem.host} API: no access to ${rem.path} without a token (glab, $GITLAB_TOKEN, or git’s stored login)`);
+  return refsFallback(null);
+
+  // 3. through git itself (its SSH key or HTTPS login, whatever fetch uses): GitLab keeps each
+  //    merge request as refs/merge-requests/<iid>/head; the one at this branch's pushed
+  //    commit is its MR. Its title and target are not in git: the target is guessed (the
+  //    branch it was made from, else the remote's default branch).
+  async function refsFallback(apiSaid) {
+    let gitErr = null;
+    const pushed = (await text(repo, ['ls-remote', remoteName, `refs/heads/${source}`], { timeout: 20_000 }).catch((e) => ((gitErr = e.message.split('\n')[0]), ''))).split(/\s/)[0];
+    if (gitErr) return { mr: null, why: [apiSaid, ...whys, `git could not reach ${remoteName}: ${gitErr}`].filter(Boolean).join(' · ') };
+    if (!pushed) return { mr: null, why: [apiSaid, ...whys, `${source} is not pushed to ${remoteName}: an MR needs it there`].filter(Boolean).join(' · ') };
+    const lines = (await text(repo, ['ls-remote', remoteName, 'refs/merge-requests/*/head'], { timeout: 30_000 }).catch((e) => { whys.push(`git ls-remote: ${e.message}`); return ''; })).split('\n');
+    const hits = lines.map((l) => /^([0-9a-f]{40})\s+refs\/merge-requests\/(\d+)\/head$/.exec(l)).filter((m) => m && m[1] === pushed).map((m) => Number(m[2])).sort((a, b) => b - a);
+    if (!hits.length) return { mr: null, why: apiSaid || [...whys, `no merge request on ${remoteName} at ${source}’s pushed commit (${pushed.slice(0, 7)})`].join(' · ') };
+    // the target: the branch it was made from (on the remote), else the remote's default
+    const bb = await branchBase(repo).catch(() => null);
+    let target = bb?.base?.name?.replace(/^[^/]+\//, '') || null;
+    if (!target || !known.has(`${remoteName}/${target}`)) {
+      const head = (await text(repo, ['ls-remote', '--symref', remoteName, 'HEAD'], { timeout: 20_000 }).catch(() => '')).match(/ref: refs\/heads\/(\S+)\s+HEAD/);
+      target = head?.[1] || target || 'main';
+    }
+    const iid = hits[0];
+    const r = finish({ provider: 'gitlab', kind: 'MR', id: `!${iid}`, number: iid, title: `merge request !${iid} (found through git: its title needs GitLab’s API)`, url: `https://${rem.host}/${rem.path}/-/merge_requests/${iid}`, target, source, draft: false, author: null, how: 'git', guessedTarget: true });
+    r.why = [r.why, `found through git: open, merged or closed, git does not say; target ${target} is a guess; ${hits.length > 1 ? `${hits.length} merge requests point at this commit, the newest is shown; ` : ''}${whys.join(' · ')}`].filter(Boolean).join(' · ');
+    return r;
+  }
+}
+
+/** The password or token git keeps for https://host (its credential helper), asked without any prompt; null if none. */
+async function storedLogin(repo, host) {
+  const r = await new Promise((resolve) => {
+    const child = execFile('git', ['credential', 'fill'], { cwd: repo, timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GCM_INTERACTIVE: 'never' } }, (err, out) => resolve(err ? '' : String(out)));
+    child.stdin.end(`protocol=https\nhost=${host}\n\n`);
+  });
+  const m = /^password=(.+)$/m.exec(r);
+  return m ? m[1] : null;
+}
+
+/** GET a JSON URL through curl (system certificates, proxy variables): {status, json, error}. */
+function curlJson(url, headers = {}) {
+  // headers go through a config on stdin, not the command line (a token is not shown in ps)
+  const cfg = [`url = "${url}"`, ...Object.entries(headers).map(([k, v]) => `header = "${k}: ${String(v).replace(/["\\]/g, '')}"`)].join('\n');
+  return new Promise((resolve) => {
+    const child = execFile('curl', ['-sS', '--max-time', '12', '-K', '-', '-w', '\n%{http_code}'], { timeout: 15_000, maxBuffer: 16 << 20 }, (err, out, errOut) => {
+      const s = String(out || '');
+      const k = s.lastIndexOf('\n');
+      const status = Number(s.slice(k + 1)) || 0;
+      if (err && !status) return resolve({ status: 0, error: String(errOut || err.message).trim().split('\n')[0] || 'no answer' });
+      let json = null;
+      try { json = JSON.parse(s.slice(0, k)); } catch { /* not JSON: a login page, a proxy's */ }
+      resolve({ status, json, error: status && json == null && status === 200 ? 'answered with something other than JSON (a login page?)' : null });
+    });
+    child.stdin.end(cfg);
+  });
 }
 
 // ---------------------------------------------------------------- comparing

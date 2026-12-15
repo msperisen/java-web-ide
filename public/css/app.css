@@ -363,3 +363,17 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 #btn-git .git-icon { color: var(--fg-muted); }
 .git-paste { width: 100%; min-height: 220px; box-sizing: border-box; font-family: var(--mono); font-size: 12px; background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 6px; resize: vertical; }
 #editor-wrap:has(#diffview:not([hidden])) #welcome { display: none; }
+
+/* Compare: the current branch and its merge request */
+.git-compare-dlg.dialog.small { width: min(560px, 94vw); }
+.git-cmp-branch, .git-cmp-mr { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.git-cmp-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.git-cmp-head select { width: auto !important; max-width: 220px; }
+.git-cmp-facts { font-size: 11px; margin-bottom: 2px; }
+.git-cmp-btn { text-align: left; padding: 5px 8px; background: var(--bg-input); border: 1px solid var(--border-soft); border-radius: 4px; color: var(--fg); cursor: pointer; }
+.git-cmp-btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.git-cmp-mrrow { display: flex; gap: 8px; align-items: center; }
+.git-cmp-mrrow .git-cmp-btn { flex: 1; }
+.git-cmp-link { color: var(--accent); white-space: nowrap; }
+.git-cmp-sep { display: flex; align-items: center; gap: 8px; color: var(--fg-dim); font-size: 11px; margin: 6px 0; }
+.git-cmp-sep::before, .git-cmp-sep::after { content: ''; flex: 1; border-top: 1px solid var(--border-soft); }

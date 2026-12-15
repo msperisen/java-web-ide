@@ -161,7 +161,7 @@ export class Git {
     const cur = this.status?.branch;
     const actions = [
       { label: '＋ New Branch…', run: () => this.newBranch() },
-      { label: '⇆ Compare…', run: () => this.compareDialog() },
+      { label: '⇆ Compare…', hint: 'branch base, merge request, any two', run: () => this.compareDialog() },
       { label: '⎘ Worktrees…', run: () => this.worktreesDialog() },
       { label: '⟳ Fetch', run: () => this.fetch() },
       { label: '↓ Update (Pull)…', run: () => this.pull() },
@@ -175,6 +175,7 @@ export class Git {
         { label: `New Branch from '${name}'…`, run: () => this.newBranch(name) },
         kind !== 'current' && { label: `Compare with '${cur || 'HEAD'}'`, run: () => this.compare(cur || 'HEAD', name) },
         kind !== 'current' && { label: `Show Changes Since Branching ('${name}' only)`, run: () => this.compare(cur || 'HEAD', name, '...') },
+        kind !== 'current' && kind !== 'tag' && cur && { label: `Show Changes of '${cur}' Since It Left '${name}'`, run: () => this.compare(name, WT, '...') },
         { label: 'Show Diff with Working Tree', run: () => this.compare(name, WT) },
         { label: 'Show History', run: () => this.history(name) },
         '-',
@@ -418,12 +419,15 @@ export class Git {
     const B = h('input', { list: id, value: b || WT, spellcheck: 'false' });
     const mode = h('select', {}, h('option', { value: '..' }, 'Direct: everything that differs (A ↔ B)'), h('option', { value: '...' }, 'Since branching: only what B changed since it left A (A...B)'));
     const swap = h('button', { class: 'secondary', title: 'Swap', onclick: () => { const t = A.value; A.value = B.value; B.value = t; } }, '⇅');
+    const branchPart = this.status?.branch ? this.branchSection(() => this.ide.dialogs.close()) : null;
     return new Promise((resolve) => {
       const go = () => { const a1 = A.value.trim(), b1 = B.value.trim(); if (!a1 || !b1) return; this.ide.dialogs.close(); resolve(this.compare(a1, b1, mode.value)); };
       for (const i of [A, B]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') this.ide.dialogs.close(); });
       const dlg = h('div', { class: 'dialog small git-compare-dlg' },
         h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, `Compare — ${this.repoName()}`)),
         h('div', { class: 'dlg-body' },
+          branchPart || '',
+          branchPart ? h('div', { class: 'git-cmp-sep' }, 'or any two revisions') : '',
           h('label', {}, 'A (base): a branch, tag, commit or HEAD~n'), A,
           h('div', { style: { display: 'flex', justifyContent: 'center', margin: '4px 0' } }, swap),
           h('label', {}, `B: the same, or ${WT} (your working tree)`), B,
@@ -433,6 +437,68 @@ export class Git {
       A.focus(); A.select();
     });
   }
+  /**
+   * The current branch against where it came from: the branch it was made from (found by the
+   * server: its reflog, else the nearest; another can be picked), compared since it branched
+   * (all of this branch's changes: what a review shows) or with that branch as it is now; and
+   * its open merge / pull request (GitLab, GitHub), compared as the MR shows it.
+   */
+  branchSection(close) {
+    const cur = this.status.branch;
+    const box = h('div', { class: 'git-cmp-branch' }, h('div', { class: 'dim' }, `Looking for where ${cur} came from…`));
+    const mrBox = h('div', { class: 'git-cmp-mr' }, h('div', { class: 'dim' }, 'Looking for its merge request…'));
+    const go = (fn) => () => { close(); fn(); };
+    const row = (label, hint, run) => h('button', { class: 'git-cmp-btn', title: hint, onclick: go(run) }, label);
+    const draw = (r) => {
+      box.innerHTML = '';
+      if (!r.base) {
+        box.append(h('div', { class: 'dim' }, `${cur}: no branch found it was made from.`));
+        return;
+      }
+      const b = r.base;
+      const pick = h('select', { title: 'the branch it was made from (pick another if this is not it)', onchange: () => load(pick.value) },
+        ...[...new Set([b.name, ...r.candidates])].map((n) => h('option', { value: n, selected: n === b.name ? true : null }, n)));
+      const why = { reflog: 'its reflog says so', nearest: 'the nearest branch', chosen: 'chosen' }[r.how] || '';
+      box.append(...[
+        h('div', { class: 'git-cmp-head' }, h('b', {}, `⎇ ${cur}`), ' branched from ', pick,
+          h('span', { class: 'dim' }, ` at ${b.short} (${why})`)),
+        h('div', { class: 'dim git-cmp-facts' }, `${b.ours} commit${b.ours === 1 ? '' : 's'} on ${cur} since; ${b.name} moved on by ${b.moved}${b.twin && b.twin.ahead !== b.moved ? `, ${b.twin.name} by ${b.twin.ahead}` : ''}.`),
+        row(`Changes on ${cur} since it left ${b.name}`, `everything this branch changed since ${b.short} (its merge base with ${b.name}), with your uncommitted changes: what a review shows`, () => this.compare(b.name, WT, '...')),
+        row(`${b.name} as it is now ↔ ${cur}`, `${b.name} now against your working tree: also what ${b.name} got since (shown as the other way round)`, () => this.compare(b.name, WT, '..')),
+        b.twin && b.twin.ahead !== b.moved ? row(`${b.twin.name} as it is now ↔ ${cur}`, `${b.twin.name} now against your working tree`, () => this.compare(b.twin.name, WT, '..')) : null,
+      ].filter(Boolean));
+    };
+    const load = (base = null) => this.get('branch-base', base ? { base } : {}).then(draw).catch((e) => { box.innerHTML = ''; box.append(h('div', { class: 'dim' }, e.message)); });
+    load();
+    // the merge request
+    const drawMr = (r) => {
+      mrBox.innerHTML = '';
+      const m = r.mr;
+      if (!m) { mrBox.append(h('div', { class: 'dim' }, `Merge request: ${r.why || 'none'}`)); return; }
+      const name = m.kind === 'MR' ? 'merge request' : 'pull request';
+      const compareIt = async () => {
+        let t = m.targetRef;
+        if (!t) {
+          await this.fetch();
+          const again = await this.get('merge-request').catch(() => null);
+          t = again?.mr?.targetRef;
+          if (!t) return toast(`${m.remote}/${m.target} is not there after fetching`, 'error');
+          m.sourceRef = again.mr.sourceRef;
+        }
+        this.compare(t, m.sourceRef || 'HEAD', '...');
+      };
+      mrBox.append(...[
+        h('div', { class: 'git-cmp-head' }, h('b', {}, `${m.kind} ${m.id}`), ' ', m.draft ? h('span', { class: 'dim' }, 'Draft · ') : '', m.title,
+          h('span', { class: 'dim' }, `  ${m.source} → ${m.target}${m.author ? ` · ${m.author}` : ''}`)),
+        h('div', { class: 'git-cmp-mrrow' },
+          row(`Compare as the ${name} shows it`, `${m.remote}/${m.target} ... ${m.sourceRef || 'HEAD'}: what ${m.source} changed since it left ${m.target}${m.sourceRef ? ' (as pushed; your unpushed commits are not in it)' : ''}${m.targetRef ? '' : '. Fetches first.'}`, compareIt),
+          h('a', { class: 'git-cmp-link', href: m.url, target: '_blank', rel: 'noopener', title: m.url }, `Open ${m.id} ↗`)),
+        r.why ? h('div', { class: 'dim' }, r.why) : null].filter(Boolean));
+    };
+    this.get('merge-request').then(drawMr).catch((e) => drawMr({ mr: null, why: e.message }));
+    return h('div', {}, box, mrBox);
+  }
+
   /** The files that differ between a and b → the Compare tool window, then the diffs. */
   async compare(a, b = WT, mode = '..') {
     const repo = this.repo;

@@ -76,6 +76,30 @@ test('branches since the merge base, checkout, rollback', async () => {
   assert.equal(fs.existsSync(path.join(repo, 'src/New.java')), false);
 });
 
+test('where a branch came from: reflog, nearest, chosen; remote URLs', async () => {
+  sh(['switch', '-q', 'main']);
+  sh(['switch', '-qc', 'topic']);
+  fs.writeFileSync(path.join(repo, 'topic.txt'), 't\n');
+  await git.commit(repo, { message: 'topic', paths: ['topic.txt'] });
+  const b = await git.branchBase(repo);
+  assert.equal(b.branch, 'topic');
+  assert.equal(b.base.name, 'main');
+  assert.equal(b.how, 'reflog'); // "Created from HEAD": HEAD moved from main to topic
+  assert.equal(b.base.ours, 1);
+  sh(['reflog', 'expire', '--expire=now', '--all']);
+  const n = await git.branchBase(repo);
+  assert.equal(n.base.name, 'main');
+  assert.equal(n.how, 'nearest');
+  const c = await git.branchBase(repo, { base: 'feature/x' });
+  assert.equal(c.how, 'chosen');
+  await assert.rejects(git.branchBase(repo, { base: '--all' }));
+  assert.deepEqual(git.remoteOf('git@gitlab.example.com:group/sub/proj.git'), { host: 'gitlab.example.com', path: 'group/sub/proj' });
+  assert.deepEqual(git.remoteOf('ssh://git@gitlab.x.ch:2222/g/p.git'), { host: 'gitlab.x.ch', path: 'g/p' });
+  assert.deepEqual(git.remoteOf('https://github.com/o/r'), { host: 'github.com', path: 'o/r' });
+  assert.equal((await git.mergeRequest(repo)).mr, null); // no remote
+  sh(['switch', '-q', 'main']);
+});
+
 test('worktrees: add, list, remove', async () => {
   const dir = path.join(tmp, 'demo-wt');
   await git.worktreeAdd(repo, { dir, branch: 'wt/one', base: 'v1' });

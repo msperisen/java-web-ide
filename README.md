@@ -142,6 +142,17 @@ nested ones):
   Commit tool window (a file's menu, or the checked files). It asks first and lists the files;
   an added file is deleted, unsaved edits in an open editor are dropped too, open editors
   show the file as it is then. Unversioned files are never touched;
+- **Compare with where the branch came from**: the Compare dialog (⇆ Compare) starts with
+  the current branch and the branch it was made from (its reflog says, else the nearest
+  branch; pick another if that is wrong), with how many commits each side has since. *Changes
+  on <branch> since it left <base>* shows everything the branch changed (with your
+  uncommitted changes): what a review shows. *<base> as it is now ↔ <branch>* compares with
+  the base as it is today (also `origin/<base>` when it differs from the local one).
+- **Its merge request**: when the branch has an open GitLab merge request or GitHub pull
+  request, the dialog shows it (title, target, author, a link) and *Compare as the merge
+  request shows it*: `origin/<target>...origin/<source>` (fetched first when needed). GitHub
+  is asked through `gh` (its own login); GitLab (gitlab.com or your own) through `glab` when
+  installed, else its API with `$GITLAB_TOKEN` (public projects need none);
 - **Compare** any two of branches, tags, commits (or `HEAD~3`) and the working tree, either
   directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
   tool window lists the files with `+/−` counts, grouped by folder; a click opens the
@@ -319,6 +330,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/git/log?repo=&rev=&file=&limit=` · `/commit?repo=&rev=` | | commits · one commit with its files |
 | `GET /api/git/changes?repo=&a=&b=&mode=` | `b=WORKTREE`: the working tree; `mode=...`: since the merge base | changed files with `+/−` |
 | `GET /api/git/show?repo=&rev=&path=` | `rev=WORKTREE`: from disk | a file's text at a revision |
+| `GET /api/git/branch-base` · `GET /api/git/merge-request` | `{repo, base?}` · `{repo}` | where the current branch came from · its open MR / PR |
 | `POST /api/git/{commit,rollback,checkout,fetch,pull,push}` | `{repo, message, paths, amend}` · `{repo, paths}` · `{repo, ref \| create, base}` · `{repo}` · `{repo, how}` · `{repo}` | |
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged` | |

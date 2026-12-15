@@ -264,6 +264,8 @@ app.get('/api/git/refs', gitRoute((repo) => G.refs(repo)));
 app.get('/api/git/log', gitRoute((repo, q) => G.log(repo, { rev: q.rev || 'HEAD', limit: q.limit, skip: q.skip, file: q.file || null })));
 app.get('/api/git/commit', gitRoute((repo, q) => G.commitInfo(repo, q.rev)));
 app.get('/api/git/changes', gitRoute((repo, q) => G.changes(repo, q.a, q.b || G.WORKTREE, { mode: q.mode === '...' ? '...' : '..' })));
+app.get('/api/git/branch-base', gitRoute((repo, q) => G.branchBase(repo, { base: q.base || null })));
+app.get('/api/git/merge-request', gitRoute((repo) => G.mergeRequest(repo)));
 app.get('/api/git/show', gitRoute((repo, q) => G.show(repo, q.rev, q.path)));
 app.get('/api/git/worktrees', gitRoute(async (repo) => ({ main: await G.mainClone(repo), worktrees: await G.worktrees(repo) })));
 app.post('/api/git/commit', gitRoute((repo, b) => G.commit(repo, b)));

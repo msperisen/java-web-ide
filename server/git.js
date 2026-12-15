@@ -158,6 +158,139 @@ export async function commitInfo(repo, rev) {
   return { hash, author, when: Number(at) * 1000, parents: parents.trim().split(' ').filter(Boolean), message: body.trim(), files };
 }
 
+// ---------------------------------------------------------------- where a branch came from
+
+const DEFAULTS = ['main', 'master', 'develop', 'development', 'trunk'];
+const count = async (repo, range) => Number((await text(repo, ['rev-list', '--count', range]).catch(() => '0')).trim()) || 0;
+
+/**
+ * The branch the current one was made from: what its reflog says ("branch: Created from
+ * master"), else the branch whose merge base with HEAD is the newest (fewest of this
+ * branch's own commits since), the usual default branches first on a tie. With it: the
+ * merge base, this branch's commits since, and how far the base moved on since (both its
+ * local and remote branch, which may differ until a pull). `base` given: that one.
+ */
+export async function branchBase(repo, { base = null } = {}) {
+  const branch = (await text(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1] })).trim() || null;
+  const r = await refs(repo);
+  const cur = r.local.find((b) => b.current);
+  const own = new Set([branch, cur?.upstream].filter(Boolean));
+  const names = [...r.local.map((b) => b.name), ...r.remote.map((b) => b.name)].filter((n) => !own.has(n));
+  const known = new Set(names);
+  let how = null, pick = null;
+  if (base) { revOk(base); pick = base; how = 'chosen'; }
+  if (!pick && branch) {
+    // the oldest reflog entry of the branch: "branch: Created from <rev>"
+    const lines = (await text(repo, ['reflog', 'show', '--format=%gs', `refs/heads/${branch}`, '--'], { okCodes: [0, 128] }).catch(() => '')).split('\n').filter(Boolean);
+    const m = /^branch: Created from (.+)$/.exec(lines[lines.length - 1] || '');
+    let from = m?.[1]?.replace(/^refs\/(heads|remotes)\//, '');
+    if (from === 'HEAD') {
+      // made from where HEAD was: the branch it moved from to this one (HEAD's reflog, oldest first)
+      const moves = (await text(repo, ['reflog', 'show', '--format=%gs', 'HEAD', '--'], { okCodes: [0, 128] }).catch(() => '')).split('\n').reverse();
+      const mv = moves.map((l) => /^checkout: moving from (.+) to (.+)$/.exec(l)).find((x) => x && x[2] === branch);
+      from = mv?.[1] ?? null;
+    }
+    if (from && known.has(from)) { pick = from; how = 'reflog'; }
+  }
+  if (!pick) {
+    // nearest: the candidate with the fewest commits of ours since the merge base (not one
+    // that already holds HEAD: that one was made from us, or is us)
+    const recent = [...r.local, ...r.remote].filter((b) => !own.has(b.name)).slice(0, 40).map((b) => b.name);
+    const cands = [...new Set([...DEFAULTS.flatMap((d) => [d, `origin/${d}`]).filter((n) => known.has(n)), ...recent])];
+    let best = null;
+    for (const c of cands) {
+      const mb = (await text(repo, ['merge-base', c, 'HEAD'], { okCodes: [0, 1] }).catch(() => '')).trim();
+      if (!mb) continue;
+      const head = (await text(repo, ['rev-parse', 'HEAD'])).trim();
+      if (mb === head) continue;
+      const ours = await count(repo, `${mb}..HEAD`);
+      const rank = DEFAULTS.indexOf(c.replace(/^[^/]+\//, '')) < 0 ? 1 : 0;
+      if (!best || ours < best.ours || (ours === best.ours && rank < best.rank) || (ours === best.ours && rank === best.rank && !c.includes('/') && best.name.includes('/'))) best = { name: c, ours, rank };
+    }
+    if (best) { pick = best.name; how = 'nearest'; }
+  }
+  const candidates = names;
+  if (!pick) return { branch, base: null, candidates };
+  const mergeBase = (await text(repo, ['merge-base', pick, 'HEAD'], { okCodes: [0, 1] })).trim() || null;
+  // its other side: master ↔ origin/master (where it is now may differ until a pull)
+  const bare = pick.replace(/^[^/]+\//, '');
+  const remoteName = cur?.upstream?.split('/')[0] || 'origin';
+  const twin = pick.includes('/') && known.has(bare) ? bare : !pick.includes('/') && known.has(`${remoteName}/${pick}`) ? `${remoteName}/${pick}` : null;
+  const info = async (name) => ({ name, ahead: mergeBase ? await count(repo, `${mergeBase}..${name}`) : 0 });
+  return {
+    branch, how, candidates,
+    base: { name: pick, mergeBase, short: mergeBase?.slice(0, 7) ?? null, ours: mergeBase ? await count(repo, `${mergeBase}..HEAD`) : 0, moved: (await info(pick)).ahead, twin: twin ? await info(twin) : null },
+  };
+}
+
+// ---------------------------------------------------------------- the branch's merge request
+
+/** host and project path of a remote URL (https, ssh://, scp-like git@host:path). */
+export function remoteOf(url) {
+  const u = String(url || '').trim();
+  let m = /^[a-z+]+:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(u);
+  if (!m) m = /^(?:[^@]+@)?([^:/]+):(.+?)(?:\.git)?\/?$/.exec(u);
+  return m ? { host: m[1].toLowerCase(), path: m[2].replace(/^\/+/, '') } : null;
+}
+
+function run(cmd, args, cwd, timeout = 15_000) {
+  return new Promise((resolve) => execFile(cmd, args, { cwd, timeout, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GLAB_NO_PROMPT: '1' } }, (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), err: String(errOut || err?.message || '') })));
+}
+/** A GitLab token for `host`: $GITLAB_TOKEN (or $GITLAB_PRIVATE_TOKEN, $CI_JOB_TOKEN). */
+const gitlabToken = () => process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || null;
+
+/**
+ * The open merge request (GitLab) or pull request (GitHub) of the current branch, from its
+ * remote: GitHub through `gh` (its own login), GitLab through `glab` when installed, else its
+ * API (with $GITLAB_TOKEN when set; public projects without). The refs to compare are the
+ * remote branches: the MR's target ... its source, as the MR shows its changes.
+ * {mr: null, why} when there is none or it cannot be asked.
+ */
+export async function mergeRequest(repo) {
+  const branch = (await text(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], { okCodes: [0, 1] })).trim();
+  if (!branch) return { mr: null, why: 'not on a branch' };
+  const st = await refs(repo);
+  const upstream = st.local.find((b) => b.current)?.upstream;
+  const remoteName = upstream?.split('/')[0] || 'origin';
+  const source = upstream ? upstream.slice(remoteName.length + 1) : branch;
+  const url = (await text(repo, ['remote', 'get-url', remoteName], { okCodes: [0, 2, 128] }).catch(() => '')).trim();
+  const rem = remoteOf(url);
+  if (!rem) return { mr: null, why: `no remote ${remoteName}` };
+  const known = new Set(st.remote.map((b) => b.name));
+  const finish = (mr) => {
+    const target = `${remoteName}/${mr.target}`;
+    const src = `${remoteName}/${mr.source}`;
+    return {
+      mr: { ...mr, remote: remoteName, targetRef: known.has(target) ? target : null, sourceRef: known.has(src) ? src : null },
+      why: known.has(target) ? null : `${target} is not fetched yet: Fetch first`,
+    };
+  };
+  if (rem.host === 'github.com' || process.env.GH_HOST === rem.host) {
+    const r = await run('gh', ['pr', 'list', '--repo', `${rem.host === 'github.com' ? '' : rem.host + '/'}${rem.path}`, '--head', source, '--state', 'open', '--json', 'number,title,url,baseRefName,headRefName,isDraft,author', '--limit', '1'], repo);
+    if (!r.ok) return { mr: null, why: /not found|ENOENT/i.test(r.err) ? 'gh (the GitHub CLI) is not installed' : `gh: ${r.err.trim().split('\n')[0]}` };
+    const pr = JSON.parse(r.out || '[]')[0];
+    if (!pr) return { mr: null, why: `no open pull request for ${source}` };
+    return finish({ provider: 'github', kind: 'PR', id: `#${pr.number}`, number: pr.number, title: pr.title, url: pr.url, target: pr.baseRefName, source: pr.headRefName, draft: !!pr.isDraft, author: pr.author?.login ?? null });
+  }
+  // GitLab (gitlab.com or a GitLab of its own: any other host is asked as one)
+  const g = await run('glab', ['mr', 'list', '--repo', `${rem.host === 'gitlab.com' ? '' : 'https://' + rem.host + '/'}${rem.path}`, '--source-branch', source, '-F', 'json'], repo);
+  let list = null;
+  if (g.ok) { try { list = JSON.parse(g.out || '[]'); } catch { list = null; } }
+  if (!list) {
+    const api = `https://${rem.host}/api/v4/projects/${encodeURIComponent(rem.path)}/merge_requests?state=opened&source_branch=${encodeURIComponent(source)}`;
+    const token = gitlabToken();
+    try {
+      const res = await fetch(api, { headers: token ? { 'PRIVATE-TOKEN': token } : {}, signal: AbortSignal.timeout(10_000) });
+      if (res.status === 401 || res.status === 403 || res.status === 404) return { mr: null, why: token ? `GitLab at ${rem.host} said ${res.status} for ${rem.path}` : `${rem.host}: no access to its merge requests (set GITLAB_TOKEN, or install glab and log in)` };
+      if (!res.ok) return { mr: null, why: `${rem.host} answered ${res.status}` };
+      list = await res.json();
+    } catch (e) { return { mr: null, why: `${rem.host}: ${e.name === 'TimeoutError' ? 'no answer' : e.message}` }; }
+  }
+  const mr = Array.isArray(list) ? list[0] : null;
+  if (!mr) return { mr: null, why: `no open merge request for ${source}` };
+  return finish({ provider: 'gitlab', kind: 'MR', id: `!${mr.iid}`, number: mr.iid, title: mr.title, url: mr.web_url, target: mr.target_branch, source: mr.source_branch, draft: !!(mr.draft || mr.work_in_progress), author: mr.author?.username ?? null });
+}
+
 // ---------------------------------------------------------------- comparing
 
 /**

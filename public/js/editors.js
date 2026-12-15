@@ -12,8 +12,9 @@ export class Editors extends Emitter {
   constructor(ide) {
     super();
     this.ide = ide;
-    this.tabs = [];
-    this.active = null;
+    this.tabs = []; // file tabs and diff tabs ({kind: 'diff'}), in the order shown
+    this.active = null; // the file tab (the editor's), also while a diff tab is in front
+    this.shown = null; // the tab in front: a file tab, or a diff tab
     this.back = [];
     this.fwd = [];
     this.recent = localGet('recent', []);
@@ -130,9 +131,30 @@ export class Editors extends Emitter {
   }
 
   // ------------------------------------------------------------ tabs
-  findTab(uri) { const k = uri.toString(); return this.tabs.find((t) => t.uri.toString() === k); }
+  findTab(uri) { const k = uri.toString(); return this.tabs.find((t) => t.kind !== 'diff' && t.uri.toString() === k); }
 
-  isDirty(tab) { return !tab.readOnly && tab.model.getAlternativeVersionId() !== tab.model.__savedVersion; }
+  isDirty(tab) { return tab.kind !== 'diff' && !tab.readOnly && tab.model.getAlternativeVersionId() !== tab.model.__savedVersion; }
+
+  // ------------------------------------------------------------ diff tabs
+  /** A new diff tab (after the tab in front); the diff viewer fills it. */
+  addDiffTab(props) {
+    const tab = { kind: 'diff', id: Math.random().toString(36).slice(2), title: 'Diff', rel: null, readOnly: true, ...props };
+    const idx = this.shown ? this.tabs.indexOf(this.shown) + 1 : this.tabs.length;
+    this.tabs.splice(idx, 0, tab);
+    return tab;
+  }
+  /** A diff tab in front (the diff viewer shows it); the file tab stays this.active. */
+  showDiff(tab) {
+    if (this.shown && this.shown.kind !== 'diff' && this.shown === this.active) this.active.viewState = this.editor.saveViewState();
+    this.shown = tab;
+    this.welcome.classList.add('hidden');
+    this.renderTabs();
+  }
+  /** Any tab to the front. */
+  select(tab, opts = {}) {
+    if (tab.kind === 'diff') return this.ide.git.diff.showTab(tab, opts);
+    return this.activate(tab, opts);
+  }
 
   currentLocation() {
     if (!this.active) return null;
@@ -169,6 +191,9 @@ export class Editors extends Emitter {
   }
 
   activate(tab, opts = {}) {
+    // a diff tab in front steps back (it stays open)
+    if (this.shown?.kind === 'diff') this.ide.git.diff.hide();
+    this.shown = tab;
     if (this.active && this.active !== tab) this.active.viewState = this.editor.saveViewState();
     const changed = this.active !== tab;
     this.active = tab;
@@ -199,6 +224,7 @@ export class Editors extends Emitter {
 
   async close(tab, { force = false } = {}) {
     if (!tab) return;
+    if (tab.kind === 'diff') return this.closeDiff(tab);
     if (!force && this.isDirty(tab)) {
       const choice = await this.ide.dialogs.choice(`Save changes to ${tab.title}?`, ['Save', "Don't Save", 'Cancel']);
       if (choice === 'Cancel' || choice === null) return false;
@@ -212,12 +238,41 @@ export class Editors extends Emitter {
     if (!tab.readOnly) tab.model.dispose();
     if (this.active === tab) {
       this.active = null;
-      const next = this.tabs[Math.min(i, this.tabs.length - 1)];
-      if (next) this.activate(next, { focus: true });
-      else { this.editor.setModel(null); this.welcome.classList.remove('hidden'); this.emit('active', null); }
+      if (this.shown === tab) {
+        this.shown = null;
+        const next = this.tabs[Math.min(i, this.tabs.length - 1)];
+        if (next) this.select(next, { focus: true });
+        else this.nothingShown();
+      } else {
+        // a diff tab is in front: the editor holds no file any more
+        this.editor.setModel(null);
+        this.emit('active', null);
+      }
     }
     this.renderTabs();
     return true;
+  }
+  closeDiff(tab) {
+    const i = this.tabs.indexOf(tab);
+    if (i < 0) return true;
+    this.tabs.splice(i, 1);
+    const wasShown = this.shown === tab;
+    this.ide.git.diff.dropTab(tab);
+    if (wasShown) {
+      this.shown = null;
+      // back to the file tab that was in front before, else the neighbour
+      const next = (this.active && this.tabs.includes(this.active) ? this.active : null) || this.tabs[Math.min(i, this.tabs.length - 1)];
+      if (next) this.select(next, { focus: true });
+      else this.nothingShown();
+    }
+    this.renderTabs();
+    return true;
+  }
+  nothingShown() {
+    this.active = null;
+    this.editor.setModel(null);
+    this.welcome.classList.remove('hidden');
+    this.emit('active', null);
   }
   async closeOthers(tab) { for (const t of [...this.tabs]) if (t !== tab) if ((await this.close(t)) === false) return; }
   async closeAll() { for (const t of [...this.tabs]) if ((await this.close(t)) === false) return; }
@@ -299,8 +354,8 @@ export class Editors extends Emitter {
 
   nextTab(delta) {
     if (!this.tabs.length) return;
-    const i = this.tabs.indexOf(this.active);
-    this.activate(this.tabs[(i + delta + this.tabs.length) % this.tabs.length]);
+    const i = this.tabs.indexOf(this.shown || this.active);
+    this.select(this.tabs[(i + delta + this.tabs.length) % this.tabs.length]);
   }
 
   // ------------------------------------------------------------ rendering
@@ -311,18 +366,20 @@ export class Editors extends Emitter {
     for (const t of this.tabs) names.set(t.title, (names.get(t.title) || 0) + 1);
     for (const t of this.tabs) {
       const dup = names.get(t.title) > 1;
+      const diff = t.kind === 'diff';
       const tabEl = h('div', {
-        class: `tab${t === this.active ? ' active' : ''}${this.isDirty(t) ? ' dirty' : ''}${t.readOnly ? ' readonly' : ''}`,
-        title: t.rel || t.uri.path,
+        class: `tab${t === (this.shown || this.active) ? ' active' : ''}${this.isDirty(t) ? ' dirty' : ''}${t.readOnly && !diff ? ' readonly' : ''}${diff ? ' diff-tab' : ''}`,
+        title: diff ? t.tooltip || t.title : t.rel || t.uri.path,
         draggable: 'true',
         onmousedown: (e) => { if (e.button === 1) { e.preventDefault(); this.close(t); } },
-        onclick: () => this.activate(t),
+        onclick: () => this.select(t),
         oncontextmenu: (e) => {
           e.preventDefault();
           contextMenu(e.clientX, e.clientY, [
             { label: 'Close', key: '⌥W', run: () => this.close(t) },
             { label: 'Close Other Tabs', run: () => this.closeOthers(t) },
             { label: 'Close All Tabs', run: () => this.closeAll() },
+            diff && t.reuse && { label: 'Keep This Diff (the next one opens in a new tab)', run: () => { t.reuse = false; t.tooltip = (t.tooltip || t.title) + ' (kept)'; this.renderTabs(); } },
             '-',
             t.rel !== null && { label: 'Select in Project View', key: '⌥F1', run: () => this.ide.tree.reveal(t.rel, { focus: true }) },
             t.rel !== null && { label: 'Copy Path', run: () => navigator.clipboard.writeText(this.root + '/' + t.rel) },
@@ -342,12 +399,12 @@ export class Editors extends Emitter {
           this.renderTabs();
         },
       },
-      h('span', { class: 'ico ' + fileIconClass(t.title) }),
+      diff ? h('span', { class: 'ico diff-ico' }, '⇆') : h('span', { class: 'ico ' + fileIconClass(t.title) }),
       h('span', { class: 'tlabel' }, t.title),
       dup && t.rel ? h('span', { class: 'tdir' }, basename(dirname(t.rel))) : null,
       h('span', { class: 'close', title: 'Close', onclick: (e) => { e.stopPropagation(); this.close(t); } }));
       el.append(tabEl);
-      if (t === this.active) setTimeout(() => tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+      if (t === (this.shown || this.active)) setTimeout(() => tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
     }
     this.emit('tabs');
   }

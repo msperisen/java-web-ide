@@ -602,3 +602,7 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .mr-zone.resolved { opacity: .6; }
 .mr-zone-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 18px; }
 .mr-zone-btns button { color: var(--accent); font-size: 11.5px; padding: 0; }
+
+/* diff tabs */
+.tab .diff-ico { color: var(--accent); font-size: 12px; width: auto; display: inline-flex; align-items: center; }
+.tab.diff-tab .tlabel { font-style: italic; }

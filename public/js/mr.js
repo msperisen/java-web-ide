@@ -358,6 +358,7 @@ export class MergeRequests {
           f.kind === 'deleted' ? { text: '', missing: true } : this.get('file', { sha: c.code.head, path: f.path }),
         ]) : null,
         onOpen: (f, viewer) => this.decorate(f, viewer),
+        onLeave: (viewer) => this.undecorate(viewer),
         headExtra: (f, viewer) => [h('button', { class: 'tb-btn', title: 'Comment on the line at the cursor (⌥⌘C; or right-click a line)', onmousedown: (e) => e.preventDefault(), onclick: () => viewer.commentAt('new') }, '💬 Comment')],
       };
     }
@@ -375,8 +376,9 @@ export class MergeRequests {
     this.openDiff(i, { line, side });
   }
   /** The MR's threads in the diff: marked lines, and each thread under its line. */
-  decorate(f, viewer) {
-    const c = this.cur;
+  /** The MR's comments and findings out of the diff editor (another diff tab comes to the front). */
+  undecorate(viewer) {
+    if (!viewer?.editor) return;
     const ed = { new: viewer.editor.getModifiedEditor(), old: viewer.editor.getOriginalEditor() };
     for (const [side, e] of Object.entries(ed)) {
       e.changeViewZones((acc) => { for (const id of (this.zones?.[side] || [])) acc.removeZone(id); });
@@ -384,6 +386,11 @@ export class MergeRequests {
     }
     this.zones = { new: [], old: [] };
     this.decos = {};
+  }
+  decorate(f, viewer) {
+    const c = this.cur;
+    const ed = { new: viewer.editor.getModifiedEditor(), old: viewer.editor.getOriginalEditor() };
+    this.undecorate(viewer);
     this.lastDiff = { f, viewer };
     if (!c || c.number !== this.ide.git.compareState?.mr) return;
     const mine = c.threads.filter((t) => t.file && (t.file === f.path || t.file === f.from) && t.line);

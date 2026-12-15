@@ -168,12 +168,15 @@ nested ones):
 - **Compare** any two of branches, tags, commits (or `HEAD~3`) and the working tree, either
   directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
   tool window lists the files with `+/−` counts, grouped by folder; a click opens the
-  **diff viewer** over the editor (Monaco's diff editor, side by side or unified, unchanged
-  regions collapsible). Its navigation is on the left, as in IntelliJ: ← → previous / next
+  **diff viewer** in a tab of the editor area (⇆, Monaco's diff editor, side by side or
+  unified, unchanged regions collapsible). Clicking a file tab puts the diff behind it, and
+  clicking the diff's tab brings it back where it was. Moving through a comparison's files,
+  and the next comparison (another branch, a commit, Commit's *Show Diff*, an MR), use this
+  same tab; its menu's *Keep This Diff* leaves it as it is, and the next one opens a new tab. Its navigation is on the left, as in IntelliJ: ← → previous / next
   file (⌥⌘← / ⌥⌘→, or ↑ ↓ in the list), ↑ ↓ previous / next change (⇧F7 / F7, ⌥⌘↑ / ⌥⌘↓).
   At the last change, ↓ says so and pressing it again opens the next file at its first
   change (↑ at the first change: the previous file at its last). The list keeps its scroll
-  and selects the file in view. *Open* goes to the file at that line, Esc closes;
+  and selects the file in view. *Open* goes to the file at that line (the diff stays in its tab), Esc or ✕ closes the tab;
 - **history** of a branch or of the current file; a commit's changes in the same viewer;
   *Compare Current File with Branch…*;
 - **worktrees** (*Git: Worktrees…*): list, open, remove, and create one, on a new branch (from
@@ -181,7 +184,7 @@ nested ones):
   project with an open plan, a worktree can also be made **as an ATF task directory**, for an
   existing task or a new one (see [atf-workspace/README.md](atf-workspace/README.md)).
 
-**Compare files** – without git, in the same diff viewer: select two files in the project tree
+**Compare files** – without git, each in a diff tab of its own that stays until closed: select two files in the project tree
 (click the first, ⌘-click the second; Ctrl-click on Linux and Windows) and choose *Compare
 Files* in the context menu or press ⌘D (Ctrl+D). On one file, ⌘D or *Compare With…* asks for the
 other file. *Compare with Clipboard* (the tree's context menu, the editor's context menu, *Find

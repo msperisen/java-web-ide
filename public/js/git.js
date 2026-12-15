@@ -571,13 +571,14 @@ export class Git {
     return r.binary ? { text: null, binary: true } : { text: r.text };
   }
   /** Two files of the folder, side by side (IntelliJ: Compare Files, ⌘D on two files). */
-  compareTwoFiles(a, b) {
-    this.compareState = {
-      kind: 'files', repo: this.ide.project.root, files: [{ path: b, kind: 'modified' }], index: 0,
+  compareTwoFiles(a, b, tab = null) {
+    const cs = this.compareState = {
+      kind: 'files', own: true, tab, repo: this.ide.project.root, files: [{ path: b, kind: 'modified' }], index: 0,
       title: `${basename(a)} ↔ ${basename(b)}`, labelA: a, labelB: b,
       load: async () => Promise.all([this.textOf(a), this.textOf(b)]),
-      swap: () => this.compareTwoFiles(b, a),
+      swap: () => this.compareTwoFiles(b, a, cs.tab), // in the same tab
     };
+    if (tab) tab.cs = cs;
     this.diff.open(0);
   }
   /** A file (its text in the editor, unsaved edits too) against the clipboard. */
@@ -587,7 +588,7 @@ export class Git {
     if (clip == null) clip = await this.pasteDialog();
     if (clip == null) return;
     this.compareState = {
-      kind: 'files', repo: this.ide.project.root, files: [{ path: rel, kind: 'modified' }], index: 0,
+      kind: 'files', own: true, repo: this.ide.project.root, files: [{ path: rel, kind: 'modified' }], index: 0,
       title: `${basename(rel)} ↔ clipboard`, labelA: rel, labelB: 'Clipboard',
       load: async () => [await this.textOf(rel), { text: clip }],
     };
@@ -804,7 +805,10 @@ export class Git {
 
 // ==================================================================== diff viewer
 // Over the editor: Monaco's diff editor for one file of the comparison, with the list of
-// files in the Compare tool window. Navigation, as IntelliJ's: ← → previous / next file,
+// files in the Compare tool window. Each diff is a tab of the editor area: a comparison's files
+// (branches, commits, Commit, an MR) are shown one after the other in one tab, reused by the
+// next comparison; Compare Files and Compare with Clipboard get a tab each, kept until closed.
+// The tabs share one diff editor; each keeps its models and where it was scrolled. Navigation, as IntelliJ's: ← → previous / next file,
 // ↑ ↓ previous / next change (F7 / ⇧F7). At the last change, "next" says that pressing it
 // again goes on to the next file (and at the first change, back to the previous file's last).
 class DiffViewer {
@@ -831,11 +835,67 @@ class DiffViewer {
     this.box.addEventListener('mousedown', () => this.disarm());
   }
   isOpen() { return !this.el.hidden; }
+  /** The diff tab in front (null: a file tab is). */
+  tab() { const t = this.ide.editors.shown; return t?.kind === 'diff' && this.isOpen() ? t : null; }
+  /** Closes the diff's tab (Esc, ✕). */
   close() {
+    const t = this.tab();
+    if (t) this.ide.editors.close(t);
+    else this.hide();
+  }
+  /** The diff steps back (a file tab comes to the front); its tab stays. */
+  hide() {
+    const t = this.tab();
+    if (t && this.editor) t.viewState = this.editor.saveViewState();
+    this.leave(t);
     this.el.hidden = true;
     this.disarm();
     this.git.markCompare();
-    this.ide.editors.editor.focus();
+  }
+  leave(t) { t?.cs?.onLeave?.(this); }
+  /** A diff tab to the front: its comparison, its file, where it was. */
+  showTab(t, { focus = true } = {}) {
+    const prev = this.tab();
+    if (prev && prev !== t) { prev.viewState = this.editor.saveViewState(); this.leave(prev); }
+    this.ide.editors.showDiff(t);
+    this.git.compareState = t.cs;
+    if (!t.models) return this.open(t.cs.index);
+    this.ensureEditor();
+    if (this.editor.getModel()?.original !== t.models.original) this.editor.setModel(t.models);
+    if (t.viewState) this.editor.restoreViewState(t.viewState);
+    const f = t.cs.files[t.cs.index];
+    for (const k of this.commentKeys || []) k.set(!!t.cs.comment);
+    this.renderHead(f);
+    this.el.hidden = false;
+    this.git.markCompare();
+    if (focus) this.editor.getModifiedEditor().focus();
+    t.cs.onOpen?.(f, this);
+  }
+  /** A diff tab closed: its models go. */
+  dropTab(t) {
+    if (this.tab() === t || this.ide.editors.shown === t) { this.leave(t); this.el.hidden = true; this.disarm(); }
+    if (t.models) {
+      if (this.editor?.getModel()?.original === t.models.original) this.editor.setModel(null);
+      t.models.original.dispose();
+      t.models.modified.dispose();
+      t.models = null;
+    }
+    if (t.cs?.tab === t) t.cs.tab = null;
+    this.git.markCompare();
+  }
+  /** The tab for a comparison: its own; a new one for a comparison of two files; else the one comparisons reuse. */
+  tabFor(cs) {
+    const ed = this.ide.editors;
+    if (cs.tab && ed.tabs.includes(cs.tab)) return cs.tab;
+    let t = !cs.own && ed.tabs.find((x) => x.kind === 'diff' && x.reuse);
+    if (t) {
+      if (t.cs && t.cs !== cs) { this.leave(t); t.cs.tab = null; }
+      if (t.models) { if (this.editor?.getModel()?.original === t.models.original) this.editor.setModel(null); t.models.original.dispose(); t.models.modified.dispose(); t.models = null; }
+      t.viewState = null;
+    } else t = ed.addDiffTab({ reuse: !cs.own });
+    t.cs = cs;
+    cs.tab = t;
+    return t;
   }
   /** Previous / next file; `at`: the change to show there ('first' | 'last'). */
   step(d, at = 'first') {
@@ -939,6 +999,12 @@ class DiffViewer {
     cs.index = index;
     this.disarm();
     const f = cs.files[index];
+    const tab = this.tabFor(cs);
+    const prev = this.tab();
+    if (prev && prev !== tab) { prev.viewState = this.editor.saveViewState(); this.leave(prev); }
+    tab.title = cs.own ? cs.title : basename(f.path);
+    tab.tooltip = `${cs.title}${cs.own ? '' : ` — ${f.path}`}`;
+    this.ide.editors.showDiff(tab);
     const my = ++this.seq;
     const repo = cs.repo;
     this.git.markCompare();
@@ -951,10 +1017,13 @@ class DiffViewer {
     this.ensureEditor();
     const lang = languageFor(f.path);
     const note = (x) => (x.binary ? '(binary file)' : x.tooLarge ? '(too large to show)' : '');
-    const old = this.editor.getModel();
+    if (this.ide.editors.shown !== tab) return; // another tab came to the front meanwhile
+    const old = tab.models;
     const original = monaco.editor.createModel(A.text ?? note(A), lang);
     const modified = monaco.editor.createModel(B.text ?? note(B), lang);
-    this.editor.setModel({ original, modified });
+    tab.models = { original, modified };
+    tab.viewState = null;
+    this.editor.setModel(tab.models);
     if (old) { old.original.dispose(); old.modified.dispose(); }
     this.renderHead(f);
     this.el.hidden = false;
@@ -999,8 +1068,8 @@ class DiffViewer {
       b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); this.renderCount(); }),
       b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
       ...(cs.headExtra ? cs.headExtra(f, this) : []),
-      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line', () => { const line = this.line(); this.el.hidden = true; this.ide.editors.open(rel, { line }); }) : null,
-      b('✕', 'Close (Esc)', () => this.close()),
+      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line; the diff stays in its tab', () => { const line = this.line(); this.ide.editors.open(rel, { line }); }) : null,
+      b('✕', 'Close this diff tab (Esc)', () => this.close()),
     );
   }
 }

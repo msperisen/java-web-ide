@@ -50,19 +50,16 @@ export class AI {
     ide.socket.on('fs', ({ changes }) => { if (changes.some((c) => c.kind !== 'changed')) refreshFiles(); });
     this.load();
     this.resumeRuns();
-    if (localGet('ai.open', false)) this.toggle(true);
   }
 
   // ------------------------------------------------------------------ layout
   build() {
-    const panel = $('#aipanel');
+    const panel = h('aside', { id: 'aipanel', class: 'rpanel' });
     this.panel = panel;
-    this.stripe = $('#rightbar');
-    const btn = h('button', { class: 'rb-btn', id: 'rb-ai', title: `AI Chat (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`, onclick: () => this.toggle() });
-    btn.innerHTML = SPARK;
-    btn.append(h('span', { class: 'rb-label' }, 'AI Chat'));
-    this.stripe.append(btn);
-    this.btn = btn;
+    this.btn = this.ide.right.add('ai', {
+      svg: SPARK, label: 'AI Chat', title: `AI Chat (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`, panel,
+      onShow: ({ focus = true } = {}) => { this.draw(); if (focus) setTimeout(() => this.input.focus(), 0); this.poll(); },
+    });
     this.head = h('div', { class: 'tw-header ai-head' });
     this.settingsEl = h('div', { class: 'ai-settings', hidden: true });
     this.msgs = h('div', { class: 'ai-msgs', tabindex: '-1' });
@@ -92,26 +89,14 @@ export class AI {
     grip.addEventListener('dblclick', () => { this.inputH = null; localSet('ai.inputHeight', null); this.autosize(); });
     panel.append(this.head, this.settingsEl, this.msgs, h('div', { class: 'ai-compose' }, grip, this.ctxRow, this.input, this.footRow));
     this.autosize();
-    splitter($('#split-ai'), panel, { axis: 'x', min: 280, max: 1100, invert: true, key: 'aiWidth' });
     // the context row follows the editor (the file, the selection)
     const redrawCtx = debounce(() => this.drawContext(), 120);
     this.ide.editors.on('active', redrawCtx);
     this.ide.editors.on('cursor', redrawCtx);
   }
 
-  isOpen() { return !this.panel.hidden; }
-  toggle(show = !this.isOpen(), { focus = true } = {}) {
-    this.panel.hidden = !show;
-    $('#split-ai').hidden = !show;
-    this.btn.classList.toggle('on', show);
-    localSet('ai.open', show);
-    window.dispatchEvent(new Event('ide-layout'));
-    if (show) {
-      this.draw();
-      if (focus) setTimeout(() => this.input.focus(), 0);
-      this.poll();
-    }
-  }
+  isOpen() { return this.ide.right.isOpen('ai'); }
+  toggle(show = !this.isOpen(), { focus = true } = {}) { this.ide.right.toggle('ai', show, { focus }); }
 
   async load() {
     try {

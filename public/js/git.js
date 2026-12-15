@@ -521,10 +521,10 @@ export class Git {
     const head = h('div', { class: 'rv-head git-head' },
       cs.kind === 'files' ? h('span', { html: `<b>${esc(cs.title)}</b> <span class="muted">${esc(cs.labelA)} ↔ ${esc(cs.labelB)}</span>` }) : h('span', { html: `<b>${esc(cs.title)}</b> — ${cs.files.length} file${cs.files.length === 1 ? '' : 's'} <span class="git-stat"><span class="add">+${tot[0]}</span> <span class="del">−${tot[1]}</span></span>${this.repos.length > 1 ? ` <span class="muted">in ${esc(this.repoName(cs.repo))}</span>` : ''}` }),
       h('span', { class: 'spacer' }),
-      cs.kind === 'files'
+      cs.fixed ? null : cs.kind === 'files'
         ? (cs.swap ? h('button', { title: 'Swap the sides', onclick: () => cs.swap() }, '⇄ Swap') : null)
         : h('button', { title: 'Swap the sides', onclick: () => cs.b !== WT && this.compare(cs.b, cs.a, cs.mode) }, '⇄ Swap'),
-      cs.kind === 'files' ? null : h('button', { onclick: () => this.compareDialog({ a: cs.a, b: cs.b }) }, 'Change…'));
+      cs.kind === 'files' || cs.fixed ? null : h('button', { onclick: () => this.compareDialog({ a: cs.a, b: cs.b }) }, 'Change…'));
     const list = h('div', { class: 'git-files', tabindex: '0' });
     // grouped by folder, as IntelliJ's changes tree
     let dir = null;
@@ -898,8 +898,42 @@ class DiffViewer {
       ignoreTrimWhitespace: false, hideUnchangedRegions: { enabled: localGet('diff.collapse', false) },
     });
     this.editor.getModifiedEditor().onDidChangeCursorPosition(() => this.renderCount());
+    // a comparison that takes comments (a merge request's): on a line of either side
+    for (const [ed, side] of [[this.editor.getModifiedEditor(), 'new'], [this.editor.getOriginalEditor(), 'old']]) {
+      const key = ed.createContextKey('ideDiffComments', false);
+      (this.commentKeys ||= []).push(key);
+      ed.addAction({
+        id: 'ide.diffComment', label: 'Comment on This Line…', contextMenuGroupId: '0_comment', precondition: 'ideDiffComments',
+        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyC],
+        run: () => this.commentAt(side),
+      });
+    }
   }
-  async open(index, { focusList = false, at = 'first' } = {}) {
+  /** The line under the cursor of one side, to comment on (cs.comment does it). */
+  commentAt(side) {
+    const cs = this.git.compareState;
+    const f = cs?.files[cs.index];
+    if (!f || !cs.comment) return;
+    const ed = side === 'old' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+    const line = ed.getPosition()?.lineNumber || 1;
+    cs.comment({ file: f.path, oldFile: f.from || f.path, side, line, otherLine: this.otherLine(side, line) });
+  }
+  /** An unchanged line's number on the other side (null: the line is part of a change). */
+  otherLine(side, line) {
+    let shift = 0;
+    for (const c of this.editor.getLineChanges() || []) {
+      const [s0, e0, s1, e1] = side === 'new'
+        ? [c.modifiedStartLineNumber, c.modifiedEndLineNumber, c.originalStartLineNumber, c.originalEndLineNumber]
+        : [c.originalStartLineNumber, c.originalEndLineNumber, c.modifiedStartLineNumber, c.modifiedEndLineNumber];
+      const mine = e0 === 0 ? 0 : e0 - s0 + 1; // lines of this side in the change (0: none)
+      const theirs = e1 === 0 ? 0 : e1 - s1 + 1;
+      const start = mine ? s0 : s0 + 1; // a change with no lines here sits after line s0
+      if (mine && line >= s0 && line <= e0) return null;
+      if (line >= start) shift += theirs - mine; else break;
+    }
+    return line + shift;
+  }
+  async open(index, { focusList = false, at = 'first', line = null, side = 'new' } = {}) {
     const cs = this.git.compareState;
     if (!cs || !cs.files[index]) return;
     cs.index = index;
@@ -924,6 +958,7 @@ class DiffViewer {
     if (old) { old.original.dispose(); old.modified.dispose(); }
     this.renderHead(f);
     this.el.hidden = false;
+    for (const k of this.commentKeys || []) k.set(!!cs.comment);
     if (focusList) this.ide.bottom.views.compare.querySelector('.git-files')?.focus();
     else this.editor.getModifiedEditor().focus();
     // to the first (or last) change, once the diff is computed
@@ -931,8 +966,16 @@ class DiffViewer {
       d.dispose();
       if (my !== this.seq) return;
       const starts = this.changes();
-      if (starts.length) this.goLine(at === 'last' ? starts[starts.length - 1] : starts[0]);
+      if (line) {
+        // a given line (a comment's): on its side
+        const ed = side === 'old' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+        ed.setPosition({ lineNumber: line, column: 1 });
+        ed.revealLineInCenter(line);
+        ed.focus();
+        this.renderCount();
+      } else if (starts.length) this.goLine(at === 'last' ? starts[starts.length - 1] : starts[0]);
       else this.renderCount();
+      cs.onOpen?.(f, this);
     });
   }
   renderHead(f) {
@@ -955,6 +998,7 @@ class DiffViewer {
       h('span', { class: 'diff-sides' }, h('span', { class: 'side a' }, cs.labelA), ' ↔ ', h('span', { class: 'side b' }, cs.labelB)),
       b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); this.renderCount(); }),
       b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
+      ...(cs.headExtra ? cs.headExtra(f, this) : []),
       rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line', () => { const line = this.line(); this.el.hidden = true; this.ide.editors.open(rel, { line }); }) : null,
       b('✕', 'Close (Esc)', () => this.close()),
     );

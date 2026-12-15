@@ -489,3 +489,65 @@ export async function coordinatorSaid(dir, plan, after = 0) {
   items.sort((a, b) => a.seq - b.seq);
   return { items, last: show.last_seq ?? after, coordinator: show.coordinator || null, title: show.title };
 }
+
+// ------------------------------------------------------------------ merge requests
+const SEVERITIES = ['must-fix', 'should-fix', 'consider', 'nit'];
+const threadText = (threads) => threads.map((t) => `- thread ${t.id}${t.file ? ` on ${t.file}:${t.line} (${t.side} side)` : ' (general)'}${t.resolved ? ' [resolved]' : ''}${t.outdated ? ' [outdated]' : ''}:\n${t.notes.map((n) => `  - ${n.author}: ${n.body.replace(/\n/g, '\n    ')}`).join('\n')}`).join('\n');
+
+/**
+ * The prompt for an AI's work on a merge request: 'review' (findings by severity), 'comments'
+ * (each thread: addressed or not, and a reply to suggest), 'describe' (a title and
+ * description for a new MR). The answer ends with one JSON block (extractJson).
+ */
+export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, commits = [], focus = '' }) {
+  const where = `The repository is ${repo}. Its checkout may be on another branch: read the MR's version of a file with \`git show ${r.head || 'HEAD'}:<path>\`${r.base ? `, the target's with \`git show ${r.base}:<path>\`` : ''}.`;
+  const head = mr ? `Merge request ${mr.ref} “${mr.title}” (${mr.source} → ${mr.target}) by ${mr.author?.login || 'someone'}.\n\nIts description:\n${mr.description || '(none)'}` : '';
+  const noPost = 'Do not change any file, and do not post, comment or push anything: only answer here.';
+  if (task === 'review') return [
+    `[java-web-ide] Review this merge request as a careful senior reviewer. ${noPost}`,
+    head, where,
+    threads.length ? `Comments already made (do not repeat them):\n${threadText(threads)}` : '',
+    focus ? `The person asks you to look especially at: ${focus}` : '',
+    `The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``,
+    `Look for bugs, wrong logic, missing error handling, security problems, concurrency and data issues, missing or wrong tests, API and compatibility breaks, then readability. Read the surrounding code where the diff is not enough. Each finding must point at the line in the MR's version of the file (the new side) or, for removed code, the old side.`,
+    `Answer with a short overall assessment (two or three sentences), then exactly one JSON block, the findings ordered by severity:\n\`\`\`json\n{"summary": "…", "verdict": "approve" | "approve with changes" | "request changes", "findings": [{"severity": "must-fix" | "should-fix" | "consider" | "nit", "title": "one line", "file": "path in the repository", "line": 42, "endLine": 44, "side": "new" | "old", "body": "what is wrong, why it matters, what to do (Markdown)", "suggestion": "replacement code for line..endLine, only when it is clear"}]}\n\`\`\`\nmust-fix: wrong behaviour, data loss, security, a break; should-fix: likely problems, missing tests; consider: design and maintainability; nit: style. No findings: an empty list.`,
+  ].filter(Boolean).join('\n\n');
+  if (task === 'comments') return [
+    `[java-web-ide] Go through the review comments of this merge request and say, for each thread, whether the MR's current code addresses it, and what to reply. ${noPost}`,
+    head, where,
+    `The threads:\n${threadText(threads)}`,
+    `The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``,
+    `Answer with a short overview, then exactly one JSON block:\n\`\`\`json\n{"threads": [{"id": "the thread's id as given", "status": "addressed" | "open" | "question" | "disagree" | "outdated", "assessment": "what the code does about it now (Markdown, with path:line)", "reply": "a reply to post in the thread, written as the MR's author or reviewer would (empty when none is needed)"}]}\n\`\`\``,
+  ].filter(Boolean).join('\n\n');
+  if (task === 'describe') return [
+    `[java-web-ide] Write the title and description of a new merge request from ${r.source} to ${r.target}. ${noPost}`,
+    where,
+    commits.length ? `Its commits:\n${commits.map((c) => `- ${c.subject}${c.body ? `\n  ${c.body.replace(/\n/g, '\n  ')}` : ''}`).join('\n')}` : '',
+    `The diff:\n\`\`\`diff\n${diff}\n\`\`\``,
+    `The description: what changes and why, how it was tested, what reviewers should look at (Markdown, short). Answer with exactly one JSON block:\n\`\`\`json\n{"title": "…", "description": "…"}\n\`\`\``,
+  ].filter(Boolean).join('\n\n');
+  throw Object.assign(new Error(`unknown task ${task}`), { status: 400 });
+}
+
+/** The last JSON object of an answer (a ```json block, else the last {...} that parses). */
+export function extractJson(text) {
+  const s = String(text || '');
+  const blocks = [...s.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]).reverse();
+  for (const b of blocks) { try { return JSON.parse(b); } catch { /* */ } }
+  for (let i = s.lastIndexOf('{'); i >= 0; i = s.lastIndexOf('{', i - 1)) {
+    let depth = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '{') depth++;
+      else if (s[j] === '}' && --depth === 0) { try { const v = JSON.parse(s.slice(i, j + 1)); if (v && typeof v === 'object' && (v.findings || v.threads || v.title)) return v; } catch { /* */ } break; }
+    }
+    if (i === 0) break;
+  }
+  return null;
+}
+/** Findings in order: must-fix first; unknown severities as "consider". */
+export function sortFindings(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((f) => f && typeof f === 'object')
+    .map((f) => ({ ...f, severity: SEVERITIES.includes(String(f.severity).toLowerCase()) ? String(f.severity).toLowerCase() : 'consider' }))
+    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+}

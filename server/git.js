@@ -343,7 +343,7 @@ export async function mergeRequest(repo) {
 }
 
 /** The password or token git keeps for https://host (its credential helper), asked without any prompt; null if none. */
-async function storedLogin(repo, host) {
+export async function storedLogin(repo, host) {
   const r = await new Promise((resolve) => {
     const child = execFile('git', ['credential', 'fill'], { cwd: repo, timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GCM_INTERACTIVE: 'never' } }, (err, out) => resolve(err ? '' : String(out)));
     child.stdin.end(`protocol=https\nhost=${host}\n\n`);

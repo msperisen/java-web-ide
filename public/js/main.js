@@ -13,6 +13,8 @@ import { Dialogs } from './dialogs.js';
 import { Git } from './git.js';
 import { applyHostTheme } from './theme.js';
 import { AI } from './ai.js';
+import { RightBar } from './rightbar.js';
+import { MergeRequests } from './mr.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -56,7 +58,10 @@ async function boot() {
   ide.tree = new ProjectTree(ide, $('#tree'));
   ide.structure = new StructureView(ide, $('#structure'));
   ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
+  ide.right = new RightBar();
   ide.ai = new AI(ide);
+  ide.mr = new MergeRequests(ide);
+  ide.right.restore();
   ide.actions = createActions(ide);
 
   // ------------------------------------------------------------ sidebar

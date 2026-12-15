@@ -247,6 +247,48 @@ IDE's server user, in the chosen folder, with its own login, settings and permis
 without ATF's agent variables (it is no plan's agent). pi and Copilot are wired as their
 documentation describes but were not tried here.
 
+**Merge requests** – *Merge Requests*, the second button on the stripe at the right edge (beside *AI Chat*; one of
+the two is shown at a time): the merge requests of the repository's GitLab (gitlab.com or a
+company's own) or the pull requests of its GitHub repository.
+
+- **The list**: *Open*, *Mine*, *To review* (waiting for your review), *Merged*, *Closed*; with
+  several repositories in the folder, a picker. *+ New* proposes the current branch.
+- **One MR**: its description (Markdown), branches, author, reviewers, and three tabs.
+  - *Discussion*: its comment threads (general ones and those on a line, with the line linked),
+    *Reply…*, *Resolve* / *Reopen* (GitLab), and a box for a new comment on the MR.
+  - *Changes*: its files; a click opens the diff in the editor area, as the MR shows it (its
+    code is fetched as `refs/ide/mr/<n>`, nothing is checked out). The MR's comments show under
+    their lines (💬), and any line of either side takes a new one: right-click › *Comment on
+    This Line…*, ⌥⌘C, or *💬 Comment* in the diff's header. *⎇ Check out* switches to its branch.
+  - *AI Review*: an AI reviews it and **posts nothing**. Its findings come ordered by severity
+    – *Must fix*, *Should fix*, *Consider*, *Nit* – each with its file and line linked (to the
+    MR's diff there, where the finding's lines are marked too), what is wrong and why, and a
+    suggested replacement when it is clear; plus an overall verdict. For each: *Add as
+    comment* (on that line; a GitLab or GitHub `suggestion` block when there is a
+    replacement), *Edit as comment* (into the comment box first), *Dismiss*. A field asks it to
+    look at something in particular. The review is kept in the browser per MR, and says so
+    when the MR got new commits since.
+- **AI on the comments**: *✦ AI: go through the comments* (all open threads) or *✦ Suggest a
+  reply* (one): for each thread, whether the code now addresses it (*addressed*, *still open*,
+  *a question*, *disagree*, *outdated*), why, and a reply to post – *Post reply* or *Edit as
+  reply*; nothing is posted by itself.
+- **A new MR**: source → target (the remote's default branch first), title and description
+  from the commits, or *✦ AI: write them* from the commits and the diff; *Draft*. It says when
+  the branch is not pushed (or behind) and offers *Push*.
+
+The AI is the AI Chat's harness and model (its ⚙), run in *Ask* mode in the repository, with
+the MR's diff in the prompt; it reads more with `git show refs/ide/mr/<n>:<path>`.
+
+**Logins.** GitHub: `gh` (`gh auth login`; GitHub Enterprise: `GH_HOST`). GitLab: its REST API
+through `curl` (the system's certificates and proxy, as git uses them) with `$GITLAB_TOKEN` (a
+personal access token, scope `api`; `read_api` to only read), else `glab`'s token for the host,
+else the HTTPS login git keeps for it (`git credential fill`, off with
+`JAVA_IDE_GIT_CREDENTIALS=off`); without any, public projects can be read.
+`JAVA_IDE_GITLAB_API_URL` sets the API's address (default `https://<host>/api/v4`);
+`JAVA_IDE_FORGE=gitlab|github` when the host does not tell. A token is passed to curl on its
+standard input, never on its command line. GitHub's REST API cannot resolve a conversation:
+*Resolve* is GitLab's only.
+
 **Spring Endpoints view** – lists every `@GetMapping`/`@PostMapping`/… handler (class-level
 `@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
 grouped by service; click to jump to the handler.
@@ -278,6 +320,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
+| MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works
@@ -404,6 +447,10 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
+| `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |
+| `POST /api/mr/fetch` · `GET /api/mr/draft` · `POST /api/mr/create` | `{repo, number}` · `{repo, target?}` · `{repo, source, target, title, description, draft}` | its code as `refs/ide/mr/<n>`: `{base, head, ref}` · what a new MR from the branch starts with · the new MR |
+| `POST /api/mr/comment` · `POST /api/mr/resolve` | `{repo, number, body, thread? \| file, line, side, otherLine?}` · `{repo, number, thread, resolved}` | a comment on the MR, on a line, or a reply · a thread resolved (GitLab) |
+| `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?}` · `{text}` | `{run}`, its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
 | `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
 | `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
 | `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai` | |
@@ -418,14 +465,15 @@ java-web-ide/
 │   ├── search.js         ripgrep / JS search
 │   ├── lsp.js            jdtls process + multiplexing bridge
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
-│   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator
+│   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
+│   ├── forge.js          merge requests: GitLab's API, GitHub through gh
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, rightbar, markdown, intel, lsp-client, languages, api, util
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index.test.js, git.test.js, ai.test.js
+└── test/                index.test.js, git.test.js, ai.test.js, forge.test.js
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
@@ -447,6 +495,8 @@ mode the atf-web workspace starts it in, behind atf-web's sign-in.
 
 The AI chat starts agent harnesses as the server's user: in *Agent* mode they change files and
 run commands as their own permission rules allow. *Ask* mode asks them to only read.
+Merge requests: what the IDE posts (comments, replies, a new MR) it posts with your login, and
+only when you click to; the AI's work on an MR is never posted by itself.
 
 `--host 0.0.0.0` turns the host check off (e.g. inside a container behind your own proxy). There
 is no authentication — put it behind something that adds it before exposing it on a network.

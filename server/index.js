@@ -24,6 +24,7 @@ import { ProjectIndex, langOf } from './indexer/index.js';
 import { JdtlsBridge } from './lsp.js';
 import * as G from './git.js';
 import * as AI from './ai.js';
+import * as F from './forge.js';
 import { execFile } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -327,6 +328,36 @@ app.post('/api/ai/coordinator', route(async (req) => {
   return AI.tellCoordinator(ws.root, String(b.plan), text);
 }));
 app.get('/api/ai/coordinator', route((req) => AI.coordinatorSaid(ws.root, String(req.query.plan || ''), Number(req.query.after) || 0)));
+
+// ---- merge requests (server/forge.js): GitLab and GitHub, and the AI's work on them
+app.get('/api/mr/list', gitRoute((repo, q) => F.list(repo, { state: q.state || 'opened', scope: q.scope || 'all' })));
+app.get('/api/mr/get', gitRoute((repo, q) => F.get(repo, q.number)));
+app.get('/api/mr/draft', gitRoute((repo, q) => F.draft(repo, { target: q.target || null })));
+app.post('/api/mr/fetch', gitRoute((repo, b) => F.fetchCode(repo, b.number)));
+app.post('/api/mr/create', gitRoute((repo, b) => F.create(repo, b)));
+app.post('/api/mr/comment', gitRoute((repo, b) => F.comment(repo, b.number, b)));
+app.post('/api/mr/resolve', gitRoute((repo, b) => F.resolve(repo, b.number, b)));
+/** An AI's work on an MR (task: review | comments | describe), run as an Ask with the chat's harness; its events as `ai` messages. */
+app.post('/api/mr/ai', gitRoute(async (repo, b) => {
+  const task = String(b.task || '');
+  let prompt;
+  if (task === 'describe') {
+    const d = await F.draft(repo, { target: b.target || null });
+    const target = `${d.forge.remote}/${d.target}`;
+    prompt = AI.mrPrompt('describe', { repo, refs: { source: d.source, target: d.target, head: 'HEAD', base: target }, commits: d.commits, diff: await F.diffText(repo, target, 'HEAD') });
+  } else {
+    const [{ mr, threads }, code] = await Promise.all([F.get(repo, b.number), F.fetchCode(repo, b.number)]);
+    const pickThreads = Array.isArray(b.threads) && b.threads.length ? threads.filter((t) => b.threads.includes(t.id)) : threads.filter((t) => task !== 'comments' || !t.resolved);
+    if (task === 'comments' && !pickThreads.length) throw Object.assign(new Error('no open comment threads to go through'), { status: 400 });
+    prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: { base: code.base, head: code.ref }, diff: await F.diffText(repo, code.base, code.ref), focus: String(b.focus || '') });
+  }
+  return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }));
+}));
+app.post('/api/ai/extract', route((req) => {
+  const v = AI.extractJson(String(req.body.text || ''));
+  if (v?.findings) v.findings = AI.sortFindings(v.findings);
+  return { value: v };
+}));
 
 app.post('/api/lsp/restart', route(() => { startLsp(); return { ok: true }; }));
 app.post('/api/lsp/clean', route(async () => {

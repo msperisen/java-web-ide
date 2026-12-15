@@ -16,6 +16,29 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IDE = path.join(HERE, '..', 'server', 'index.js');
+/**
+ * The state of the IDE server's code: the newest change in server/ and package.json. An IDE
+ * started before a change (a git pull of the IDE) runs the old code: on its next page load it
+ * is restarted first (the page itself is read from disk, new at once).
+ */
+let stampCache = { at: 0, v: '' };
+function codeStamp() {
+  if (Date.now() - stampCache.at < 2000) return stampCache.v;
+  let newest = 0;
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(m?js|json)$/.test(e.name)) newest = Math.max(newest, fs.statSync(p).mtimeMs);
+    }
+  };
+  try {
+    walk(path.dirname(IDE));
+    newest = Math.max(newest, fs.statSync(path.join(HERE, '..', 'package.json')).mtimeMs);
+  } catch {}
+  stampCache = { at: Date.now(), v: String(newest) };
+  return stampCache.v;
+}
 const NAME = 'java-ide';
 
 const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : String(p));
@@ -223,6 +246,7 @@ function makeCore(atf) {
     x.port = null;
     x.started = Date.now();
     x.used = Date.now();
+    x.stamp = codeStamp();
     const env = { ...process.env, IDE_TOKEN: x.token, IDE_FIXED_ROOT: '1' };
     delete env.PORT;
     const args = [x.dir, '--port', '0', '--fixed-root', ...(lsp ? [] : ['--no-lsp'])];
@@ -316,9 +340,19 @@ function makeCore(atf) {
   };
 
   /** A known instance, started again if it stopped (idle, or too many running); null: unknown. */
-  async function instanceOf(id) {
+  async function instanceOf(id, { page = false } = {}) {
     const x = instances.get(id);
     if (!x) return null;
+    // the page loads while its server runs code older than what is on disk: restart it first
+    if (page && x.proc && x.state === 'running' && x.stamp !== codeStamp()) {
+      atf.log(`java-ide: ${x.dir}: its code changed since it started; restarting it`);
+      const proc = x.proc;
+      await new Promise((resolve) => {
+        const t = setTimeout(() => (proc.kill('SIGKILL'), resolve()), 8000);
+        proc.once('exit', () => (clearTimeout(t), resolve()));
+        stop(x);
+      });
+    }
     if (x.state !== 'running') await open(x.dir);
     return x;
   }
@@ -352,7 +386,8 @@ export function app(atf) {
       const m = /^\/i\/([0-9a-f]{12})(\/.*)?$/.exec(rest);
       if (!m) return void res.writeHead(404, { 'Content-Type': 'text/plain' }).end('no such IDE\n');
       if (!m[2]) return void res.writeHead(302, { Location: `/app/${NAME}/i/${m[1]}/` }).end();
-      const x = await coreOf(atf).instanceOf(m[1]);
+      // the page itself (not its files or API calls): a stale server restarts first
+      const x = await coreOf(atf).instanceOf(m[1], { page: req.method === 'GET' && (m[2] === '/' || m[2].startsWith('/?') || m[2] === '/index.html') });
       if (!x) return void res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('This IDE is not open any more: open its folder again in the IDE workspace.\n');
       x.proxy.request(req, res, m[2]);
     },

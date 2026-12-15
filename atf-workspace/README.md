@@ -32,6 +32,13 @@ Reload the cockpit: the **☕ IDE** tab is there. If not, *Settings › Yours �
 says why. The name of the link (`java-ide`) is the workspace's id: it must be `java-ide`
 (the client and server use it in their URLs).
 
+**Updating** (`git pull` here): the IDE pages are read from disk, new at once. Each IDE's
+server is a process atf-web started; one started before the update runs the old code, so
+it is restarted the next time its page loads (reload the IDE tab). This workspace's own
+`server.mjs` is loaded once by atf-web: when it changed, `atf-web restart --web-only`
+(agents keep running). An IDE page that meets a route its server does not have says so
+("the IDE’s server runs older code than this page") instead of "Not Found".
+
 Settings (*Settings › Yours › Workspace: IDE*): the Java language server on or off, after
 how many idle minutes an IDE stops (default 30), how many IDEs run at most (default 4).
 

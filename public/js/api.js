@@ -18,7 +18,13 @@ async function call(method, url, body) {
   });
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  if (!res.ok) {
+    // a route the server does not have (no JSON error of its own): the server runs older code
+    // than this page, e.g. after an update while it kept running
+    if (res.status === 404 && !ct.includes('json') && String(url).replace(/^\/+/, '').startsWith('api/'))
+      throw Object.assign(new Error('the IDE’s server runs older code than this page (updated while it ran): reload the page; inside atf-web that restarts it'), { status: 404, stale: true });
+    throw Object.assign(new Error((data && data.error) || res.statusText), { status: res.status });
+  }
   return data;
 }
 

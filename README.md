@@ -136,6 +136,12 @@ nested ones):
   message (⌘⏎), Amend, Commit / Commit and Push, Rollback; Fetch, Pull (merge, rebase or
   fast-forward only), Push (sets the upstream the first time); the project tree colours
   changed (blue), new (green) and unversioned (red) files;
+- **Rollback** (⌥⌘Z, like IntelliJ's *Git › Rollback*): a changed file back to the last
+  commit, from the project tree's context menu (one file, the selected files, or a folder:
+  *Rollback n Changed Files…*), the editor's context menu (with *Git: Show Diff*) or the
+  Commit tool window (a file's menu, or the checked files). It asks first and lists the files;
+  an added file is deleted, unsaved edits in an open editor are dropped too, open editors
+  show the file as it is then. Unversioned files are never touched;
 - **Compare** any two of branches, tags, commits (or `HEAD~3`) and the working tree, either
   directly (`A ↔ B`) or *since branching* (`A...B`: only B's own changes). The **Compare**
   tool window lists the files with `+/−` counts, grouped by folder; a click opens the
@@ -190,7 +196,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
 | Git: Commit window / Push | ⌘K / ⇧⌘K | | Diff: next / prev change | F7 / ⇧F7 |
 | Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
-| Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
+| | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
+| Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
 ## How it works

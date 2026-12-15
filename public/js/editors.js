@@ -238,6 +238,24 @@ export class Editors extends Emitter {
   async saveAll() { for (const t of this.tabs) if (this.isDirty(t)) await this.save(t); }
 
   // a file changed on disk (watcher)
+  /**
+   * An open file back to what is on disk, its unsaved edits dropped (after a rollback): gone
+   * from disk (an added file rolled back), its tab closes.
+   */
+  async revertToDisk(rel) {
+    const tab = this.findTab(this.uriFor(rel));
+    if (!tab || tab.readOnly) return;
+    let f;
+    try { f = await api.read(rel); } catch { return this.close(tab, { force: true }); }
+    const model = tab.model;
+    if (model.getValue() !== f.text) model.pushEditOperations([], [{ range: model.getFullModelRange(), text: f.text ?? '' }], () => null);
+    model.__diskText = f.text;
+    model.__savedVersion = model.getAlternativeVersionId();
+    api.index('revert', { path: rel }).catch(() => {});
+    this.renderTabs();
+    this.ide.tree?.render();
+  }
+
   async externalChange(rel, kind) {
     const uri = this.uriFor(rel);
     const model = monaco.editor.getModel(uri);

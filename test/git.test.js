@@ -69,6 +69,11 @@ test('branches since the merge base, checkout, rollback', async () => {
   await git.rollback(repo, { paths: ['README.md'] });
   assert.equal(fs.readFileSync(path.join(repo, 'README.md'), 'utf8'), 'hello\n');
   await assert.rejects(git.rollback(repo, { paths: ['../x'] }));
+  // an added (staged) file: rolled back means gone, like IntelliJ
+  fs.writeFileSync(path.join(repo, 'src/New.java'), 'class New {}\n');
+  execFileSync('git', ['add', 'src/New.java'], { cwd: repo });
+  await git.rollback(repo, { paths: ['src/New.java'] });
+  assert.equal(fs.existsSync(path.join(repo, 'src/New.java')), false);
 });
 
 test('worktrees: add, list, remove', async () => {

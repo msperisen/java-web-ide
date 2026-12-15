@@ -245,7 +245,17 @@ export class ProjectTree {
         { label: 'Compare with Clipboard', run: () => this.ide.git.compareWithClipboard(n.path) },
         '-'] : [];
     if (files.length > 2) compare.unshift({ label: `${files.length} files selected: compare works on two`, run: () => {} }, '-');
+    // git: roll back what changed (IntelliJ: Git › Rollback…), show the change
+    const git = this.ide.git;
+    const sel = this.selection();
+    const rollbackable = n.dir ? git.changedUnder(n.path) : sel.filter((p) => git.canRollback(p));
+    const gitItems = [];
+    if (!n.dir && git.statusByRel.get(n.path) && git.statusByRel.get(n.path) !== 'untracked') gitItems.push({ label: 'Git: Show Diff', run: () => git.diffOfRel(n.path) });
+    if (rollbackable.length) gitItems.push({ label: n.dir ? `Git: Rollback ${rollbackable.length} Changed File${rollbackable.length > 1 ? 's' : ''}…` : rollbackable.length > 1 ? `Git: Rollback ${rollbackable.length} Files…` : 'Git: Rollback…', key: `${M}⌥Z`, run: () => git.rollbackRel(rollbackable) });
+    if (!n.dir && git.repoOfRel(n.path)) gitItems.push({ label: 'Git: Show History', run: () => git.historyOfFile(n.path) });
+    if (gitItems.length) gitItems.push('-');
     contextMenu(e.clientX, e.clientY, [
+      ...gitItems,
       ...compare,
       pkg !== null && { label: 'New Java Class…', run: () => this.newClass(dir, pkg, 'java') },
       pkg !== null && { label: 'New Groovy Class…', run: () => this.newClass(dir, pkg, 'groovy') },

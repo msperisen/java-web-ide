@@ -329,10 +329,71 @@ export class Git {
     toast(`Committed ${r.commit}`, 'info');
     if (andPush) await this.push();
   }
-  async rollback(paths) {
-    if (!paths.length) return toast('Select tracked files to roll back', 'warn');
-    if (!(await this.ide.dialogs.confirm(`Roll back ${paths.length} file${paths.length > 1 ? 's' : ''} to the last commit? Their changes are lost.\n\n${paths.slice(0, 8).join('\n')}${paths.length > 8 ? '\n…' : ''}`, 'Rollback'))) return;
-    await this.run('Rollback', () => this.post('rollback', { paths }));
+  /** The Commit panel: files of the repository shown (`paths` relative to it). */
+  rollback(paths) {
+    return this.rollbackFiles(paths.map((p) => ({ repo: this.repo, path: p, kind: this.status?.files.find((f) => f.path === p)?.kind })));
+  }
+  /**
+   * Files of the IDE's folder (`rels`, from the project tree or the editor): those with git
+   * changes go back to the last commit; those with only unsaved edits in an editor lose them.
+   * Files git does not track are not touched.
+   */
+  rollbackRel(rels) {
+    const items = [];
+    for (const rel of rels) {
+      const r = this.repoOfRel(rel);
+      const kind = this.statusByRel.get(rel);
+      const tab = this.ide.editors.tabs.find((t) => t.rel === rel);
+      const dirty = !!tab && this.ide.editors.isDirty(tab);
+      if (r && kind && kind !== 'untracked') items.push({ repo: r.repo, path: r.path, kind, rel });
+      else if (dirty) items.push({ rel, kind: 'unsaved' });
+    }
+    if (!items.length) return toast('Nothing to roll back: no changes under version control', 'warn');
+    return this.rollbackFiles(items);
+  }
+  /** Changed files of the IDE's folder under `dir` that git can roll back. */
+  changedUnder(dir) {
+    const out = [];
+    for (const [rel, kind] of this.statusByRel) if (kind !== 'untracked' && (!dir || rel.startsWith(dir + '/'))) out.push(rel);
+    for (const t of this.ide.editors.tabs) if (t.rel != null && this.ide.editors.isDirty(t) && (!dir || t.rel.startsWith(dir + '/')) && !out.includes(t.rel)) out.push(t.rel);
+    return out;
+  }
+  /** A changed file of the IDE's folder: its change against the last commit. */
+  diffOfRel(rel) {
+    const r = this.repoOfRel(rel);
+    if (!r) return toast('Not in a git repository');
+    const kind = this.statusByRel.get(rel) || 'modified';
+    this.compareFiles({ repo: r.repo, a: 'HEAD', b: WT, files: [{ path: r.path, kind }], title: `${basename(rel)}: HEAD ↔ working tree` }, 0);
+  }
+  /** Whether a file of the IDE's folder has something to roll back. */
+  canRollback(rel) {
+    const k = this.statusByRel.get(rel);
+    if (k && k !== 'untracked') return true;
+    const tab = this.ide.editors.tabs.find((t) => t.rel === rel);
+    return !!tab && this.ide.editors.isDirty(tab);
+  }
+  async rollbackFiles(items) {
+    items = items.filter((x) => x.kind !== 'untracked');
+    if (!items.length) return toast('Select files under version control to roll back', 'warn');
+    const added = items.filter((x) => x.kind === 'added');
+    const name = (x) => x.rel ?? x.path;
+    const msg = `Roll back ${items.length} file${items.length > 1 ? 's' : ''} to the last commit? Their changes are lost, unsaved edits in the editor too.`
+      + (added.length ? `\n${added.length} added file${added.length > 1 ? 's are' : ' is'} deleted (not in the last commit).` : '')
+      + `\n\n${items.slice(0, 8).map((x) => `${name(x)}${x.kind === 'unsaved' ? '  (unsaved edits)' : x.kind === 'added' ? '  (added)' : ''}`).join('\n')}${items.length > 8 ? '\n…' : ''}`;
+    if (!(await this.ide.dialogs.confirm(msg, 'Rollback'))) return;
+    const byRepo = new Map();
+    for (const x of items) if (x.repo) byRepo.set(x.repo, [...(byRepo.get(x.repo) || []), x.path]);
+    let ok = true;
+    for (const [repo, paths] of byRepo) {
+      try { await api.post('api/git/rollback', { repo, paths }); } catch (e) { ok = false; toast(`Rollback: ${e.message}`, 'error', 9000); }
+    }
+    // the editors: back to the file on disk (closed when it is gone)
+    for (const x of items) {
+      const rel = x.rel ?? this.ideRel(x.repo, x.path);
+      if (rel != null) await this.ide.editors.revertToDisk(rel);
+    }
+    await this.load();
+    if (ok) this.ide.toast(`Rolled back ${items.length} file${items.length > 1 ? 's' : ''}`);
   }
 
   // ---------------------------------------------------------------- compare

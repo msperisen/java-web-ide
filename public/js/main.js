@@ -312,6 +312,15 @@ function createActions(ide) {
     { id: 'gitFileHistory', label: 'Git: Show History for Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.historyOfFile(t.rel); } },
     { id: 'gitFileDiff', label: 'Git: Compare Current File with Branch…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWith(t.rel); } },
     { id: 'gitWorktrees', label: 'Git: Worktrees…', run: () => ide.git.worktreesDialog() },
+    { id: 'gitRollback', label: 'Git: Rollback…', key: `${A}${C}Z`, global: { mod: true, alt: true, code: 'KeyZ' }, run: () => {
+      // the files selected in the project tree when it has the focus, else the file in the editor
+      const inTree = document.activeElement && $('#tree').contains(document.activeElement);
+      const rels = inTree ? ide.tree.selection() : ide.editors.active?.rel != null ? [ide.editors.active.rel] : [];
+      const files = rels.flatMap((r) => (ide.git.canRollback(r) ? [r] : ide.git.changedUnder(r)));
+      if (!files.length) return toast('Nothing to roll back here');
+      ide.git.rollbackRel([...new Set(files)]);
+    } },
+    { id: 'gitShowDiff', label: 'Git: Show Diff of Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.diffOfRel(t.rel); } },
     { id: 'compareClipboard', label: 'Compare with Clipboard', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareWithClipboard(t.rel); } },
     { id: 'compareWith', label: 'Compare Current File With…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWithPicked(t.rel); } },
     ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
@@ -362,6 +371,8 @@ function createActions(ide) {
   }
   // in the editor's context menu, as in IntelliJ
   e.addAction({ id: 'ide.compareClipboard', label: 'Compare with Clipboard', contextMenuGroupId: '9_compare', run: () => list.find((x) => x.id === 'compareClipboard').run() });
+  e.addAction({ id: 'ide.gitShowDiff', label: 'Git: Show Diff', contextMenuGroupId: '9_compare', contextMenuOrder: 1, precondition: undefined, run: () => list.find((x) => x.id === 'gitShowDiff').run() });
+  e.addAction({ id: 'ide.gitRollback', label: 'Git: Rollback…', contextMenuGroupId: '9_compare', contextMenuOrder: 2, run: () => list.find((x) => x.id === 'gitRollback').run() });
   return { list: () => list, byId: (id) => list.find((x) => x.id === id) };
 }
 

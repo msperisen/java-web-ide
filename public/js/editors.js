@@ -1,6 +1,6 @@
 // Editor area: one Monaco editor instance, one model per open file, tabs,
 // saving, navigation history (back/forward), recent files and read-only
-// library sources (jdt:// URIs from jdtls).
+// library sources (jdt:// URIs from jdtls; cafebabe's are files in its cache).
 
 import { api, Emitter } from './api.js';
 import { h, basename, dirname, fileIconClass, toast, contextMenu, localGet, localSet } from './util.js';
@@ -121,6 +121,13 @@ export class Editors extends Emitter {
         return m;
       }
       const rel = this.relOf(uri);
+      if (rel === null && uri.scheme === 'file' && this.ide.lsp.status.server === 'cafebabe') {
+        // cafebabe's library and JDK sources (and decompiled classes): files in its cache
+        const f = await api.get(`/api/lsp/file?path=${encodeURIComponent(uri.path)}`);
+        const m = monaco.editor.getModel(uri) || monaco.editor.createModel(f.text, languageFor(uri.path), uri);
+        m.__readOnly = true;
+        return m;
+      }
       if (rel === null) throw new Error('File is outside the workspace: ' + uri.path);
       const f = await api.read(rel);
       if (f.binary) throw new Error('Binary file: ' + rel);

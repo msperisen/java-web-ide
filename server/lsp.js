@@ -1,5 +1,7 @@
-// Bridge between browser clients (WebSocket) and one Eclipse JDT Language
-// Server process (stdio, LSP framing).
+// Bridge between browser clients (WebSocket) and one language server process (stdio, LSP
+// framing): the Eclipse JDT Language Server (jdtls, Java), or cafebabe (Java, Groovy and Spock,
+// pom.xml, Spring's application files; github.com/pnirvana/nvim-cafebabe). Which one: the
+// settings (server/settings.js; auto: cafebabe when it is set up, else jdtls).
 //
 // * The server process is started lazily and owned by this bridge, so it
 //   survives page reloads (jdtls start-up / import is slow).
@@ -16,34 +18,134 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
+import { DEFAULTS, installDir } from './settings.js';
 
-export function findJdtls() {
-  if (process.env.JDTLS_CMD) return { cmd: process.env.JDTLS_CMD, args: [], via: 'JDTLS_CMD' };
-  const home = process.env.JDTLS_HOME;
-  if (home && fs.existsSync(home)) {
-    const plugins = path.join(home, 'plugins');
-    const launcher = fs.existsSync(plugins) && fs.readdirSync(plugins).find((f) => /^org\.eclipse\.equinox\.launcher_.*\.jar$/.test(f));
-    if (launcher) {
-      const cfg = process.platform === 'darwin' ? (process.arch === 'arm64' ? 'config_mac_arm' : 'config_mac') : process.platform === 'win32' ? 'config_win' : (process.arch === 'arm64' ? 'config_linux_arm' : 'config_linux');
-      const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
-      return {
-        cmd: java,
-        args: [
-          '-Declipse.application=org.eclipse.jdt.ls.core.id1', '-Dosgi.bundles.defaultStartLevel=4',
-          '-Declipse.product=org.eclipse.jdt.ls.core.product', '-Dlog.level=ALL', '-Xmx2G',
-          '--add-modules=ALL-SYSTEM', '--add-opens', 'java.base/java.util=ALL-UNNAMED', '--add-opens', 'java.base/java.lang=ALL-UNNAMED',
-          '-jar', path.join(plugins, launcher), '-configuration', path.join(home, cfg),
-        ],
-        via: 'JDTLS_HOME',
-      };
-    }
+/** jdtls: the setting (a jdtls folder, or a command), else JDTLS_CMD, JDTLS_HOME, the PATH. */
+export function findJdtls(setting = '') {
+  if (setting) {
+    const p = setting.replace(/^~(?=$|\/)/, os.homedir());
+    let st = null;
+    try { st = fs.statSync(p); } catch { /* none */ }
+    if (st?.isFile()) return { cmd: p, args: [], via: 'settings' };
+    if (!st?.isDirectory()) return null;
+    const found = jdtlsHome(p);
+    return found && { ...found, via: 'settings' };
   }
+  if (process.env.JDTLS_CMD) return { cmd: process.env.JDTLS_CMD, args: [], via: 'JDTLS_CMD' };
+  const fromHome = process.env.JDTLS_HOME && jdtlsHome(process.env.JDTLS_HOME);
+  if (fromHome) return fromHome;
   const which = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['jdtls']);
   if (which.status === 0) {
     const p = which.stdout.toString().split('\n')[0].trim();
     if (p) return { cmd: p, args: [], via: 'PATH' };
   }
   return null;
+}
+/** A jdtls folder (its plugins/ and config_*): its java command line. */
+function jdtlsHome(home) {
+  if (!home || !fs.existsSync(home)) return null;
+  const plugins = path.join(home, 'plugins');
+  const launcher = fs.existsSync(plugins) && fs.readdirSync(plugins).find((f) => /^org\.eclipse\.equinox\.launcher_.*\.jar$/.test(f));
+  if (!launcher) return null;
+  const cfg = process.platform === 'darwin' ? (process.arch === 'arm64' ? 'config_mac_arm' : 'config_mac') : process.platform === 'win32' ? 'config_win' : (process.arch === 'arm64' ? 'config_linux_arm' : 'config_linux');
+  const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
+  return {
+    cmd: java,
+    args: [
+      '-Declipse.application=org.eclipse.jdt.ls.core.id1', '-Dosgi.bundles.defaultStartLevel=4',
+      '-Declipse.product=org.eclipse.jdt.ls.core.product', '-Dlog.level=ALL', '-Xmx2G',
+      '--add-modules=ALL-SYSTEM', '--add-opens', 'java.base/java.util=ALL-UNNAMED', '--add-opens', 'java.base/java.lang=ALL-UNNAMED',
+      '-jar', path.join(plugins, launcher), '-configuration', path.join(home, cfg),
+    ],
+    via: 'JDTLS_HOME',
+  };
+}
+
+// ------------------------------------------------------------------ cafebabe
+/** The Java that runs cafebabe: the setting, CAFEBABE_JAVA_HOME, JAVA_HOME, else `java` on the PATH (as its script). */
+const javaCache = new Map();
+export function javaFor(home = '') {
+  const homes = [home, process.env.CAFEBABE_JAVA_HOME, process.env.JAVA_HOME].filter(Boolean).map((h) => h.replace(/^~(?=$|\/)/, os.homedir()));
+  const bin = homes.map((h) => path.join(h, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')).find((b) => fs.existsSync(b)) || 'java';
+  if (!javaCache.has(bin)) {
+    const r = spawnSync(bin, ['-XshowSettings:properties', '-version'], { encoding: 'utf8', timeout: 15000 });
+    const out = `${r.stderr || ''}${r.stdout || ''}`;
+    const spec = /java\.specification\.version = (\S+)/.exec(out)?.[1] || null;
+    const javaHome = /java\.home = (.+)/.exec(out)?.[1]?.trim() || null;
+    const major = spec ? Number(spec.startsWith('1.') ? spec.split('.')[1] : spec) : 0;
+    javaCache.set(bin, { bin, home: javaHome, version: spec, ok: major >= 21 });
+  }
+  return javaCache.get(bin);
+}
+/** cafebabe's checkout (bin/cafebabe-lsp, dist/server.jar): the setting, CAFEBABE_HOME, else where Settings › Install puts it. */
+export function findCafebabe(cfg = DEFAULTS.lsp.cafebabe) {
+  const dir = (cfg.dir || process.env.CAFEBABE_HOME || installDir()).replace(/^~(?=$|\/)/, os.homedir());
+  const via = cfg.dir ? 'settings' : process.env.CAFEBABE_HOME ? 'CAFEBABE_HOME' : 'installed';
+  const script = path.join(dir, 'bin', process.platform === 'win32' ? 'cafebabe-lsp.cmd' : 'cafebabe-lsp');
+  const base = { dir, via, installed: via === 'installed' };
+  if (!fs.existsSync(script)) return { ...base, ok: false, problem: fs.existsSync(dir) ? `no bin/cafebabe-lsp in ${dir}` : `not found (${dir})` };
+  if (!fs.existsSync(path.join(dir, 'dist', 'server.jar'))) return { ...base, ok: false, built: false, problem: `not built yet: ${dir}/dist is missing (Settings › Build)` };
+  const java = javaFor(cfg.javaHome);
+  if (!java.ok) return { ...base, ok: false, built: true, java, problem: `needs Java 21 or newer to run, found ${java.version || 'none'} (${java.bin})` };
+  let version = null;
+  try { version = spawnSync('git', ['-C', dir, 'log', '-1', '--format=%h %cs'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || null; } catch { /* not a checkout */ }
+  return { ...base, ok: true, built: true, java, version, cmd: script };
+}
+/** Its settings (initializationOptions): only what differs from cafebabe's own defaults. */
+export function cafebabeOptions(cfg = DEFAULTS.lsp.cafebabe) {
+  const o = {};
+  const profiles = (cfg.profiles || '').split(/[,\s]+/).filter(Boolean);
+  if (profiles.length) o.profiles = profiles;
+  if (cfg.spring === false) o.spring = 'off';
+  if (cfg.inspect === false) o.inspect = false;
+  if (cfg.groovyUnresolved && cfg.groovyUnresolved !== 'info') o.groovyUnresolved = cfg.groovyUnresolved;
+  const java = javaFor(cfg.javaHome);
+  if (cfg.javaHome && java.home) o.jdk = java.home;
+  return o;
+}
+
+/** Which server runs, from the settings: { kind, launcher, why } or { kind: null, why }. */
+export const SERVER_INFO = {
+  jdtls: { title: 'Eclipse JDT Language Server', short: 'jdtls', languages: ['java'] },
+  cafebabe: { title: 'cafebabe', short: 'cafebabe', languages: ['java', 'groovy', 'pom', 'spring'] },
+};
+export function pickServer(lspSettings = DEFAULTS.lsp) {
+  const want = lspSettings.server || 'auto';
+  if (want === 'off') return { kind: null, why: 'Turned off in Settings' };
+  const cafe = want === 'jdtls' ? null : findCafebabe(lspSettings.cafebabe);
+  if (cafe?.ok) return { kind: 'cafebabe', launcher: { cmd: cafe.cmd, args: [], via: cafe.via }, cafebabe: cafe, why: want === 'auto' ? 'auto: cafebabe is set up' : 'chosen in Settings' };
+  if (want === 'cafebabe') return { kind: null, cafebabe: cafe, why: `cafebabe: ${cafe.problem}` };
+  const jd = findJdtls(lspSettings.jdtls?.path);
+  if (jd) return { kind: 'jdtls', launcher: jd, cafebabe: cafe, why: want === 'auto' ? `auto: ${cafe?.problem ? 'cafebabe ' + cafe.problem : 'jdtls'}` : 'chosen in Settings' };
+  return { kind: null, cafebabe: cafe, why: lspSettings.jdtls?.path ? `jdtls not found at ${lspSettings.jdtls.path}` : 'jdtls not found (install with: brew install jdtls, or set JDTLS_HOME), and cafebabe is not set up (Settings)' };
+}
+
+/** Clone or update cafebabe and build it (Settings › Install / Build). */
+let installing = null;
+export function installCafebabe({ dir = installDir(), javaHome = '', onLine = () => {} } = {}) {
+  if (installing) return installing;
+  const run = (cmd, args, opts) => new Promise((resolve, reject) => {
+    onLine(`$ ${cmd} ${args.join(' ')}`);
+    const p = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    const each = (d) => String(d).split('\n').filter((l) => l.trim()).forEach((l) => onLine(l));
+    p.stdout.on('data', each);
+    p.stderr.on('data', each);
+    p.on('error', reject);
+    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(cmd)} ended with ${code}`))));
+  });
+  installing = (async () => {
+    const java = javaFor(javaHome);
+    if (!java.ok) throw new Error(`building cafebabe needs Java 21 or newer, found ${java.version || 'none'} (${java.bin})`);
+    if (!fs.existsSync(path.join(dir, '.git'))) {
+      if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} exists and is not a git checkout`);
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      await run('git', ['clone', '--depth', '1', 'https://github.com/pnirvana/nvim-cafebabe.git', dir], {});
+    } else await run('git', ['-C', dir, 'pull', '--ff-only'], {});
+    const env = { ...process.env, ...(java.home ? { JAVA_HOME: java.home } : {}) };
+    await run(path.join(dir, 'jvm', process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw'), ['-q', '-Dmaven.test.skip=true', 'package'], { cwd: path.join(dir, 'jvm'), env });
+    onLine('built');
+  })().finally(() => { installing = null; });
+  return installing;
 }
 
 /**
@@ -158,8 +260,8 @@ const JAVA_SETTINGS = {
   },
 };
 
-export class JdtlsBridge extends EventEmitter {
-  constructor({ root, log = console }) {
+export class LspBridge extends EventEmitter {
+  constructor({ root, log = console, settings = DEFAULTS }) {
     super();
     this.root = root;
     this.log = log;
@@ -173,15 +275,26 @@ export class JdtlsBridge extends EventEmitter {
     this.openDocs = new Map();   // uri -> { count, version, clients:Set }
     this.diagnostics = new Map(); // uri -> diagnostics[]
     this.progress = new Map();
-    this.launcher = findJdtls();
-    this.lombok = this.launcher ? findLombok() : null;
-    if (!this.launcher) { this.state = 'unavailable'; this.message = 'jdtls not found (install with: brew install jdtls, or set JDTLS_HOME)'; }
+    this.settings = settings.lsp || DEFAULTS.lsp;
+    const pick = pickServer(this.settings);
+    this.kind = pick.kind; // 'jdtls' | 'cafebabe' | null
+    this.why = pick.why;
+    this.cafebabe = pick.cafebabe || null;
+    this.launcher = pick.launcher || null;
+    this.lombok = this.kind === 'jdtls' ? findLombok() : null;
+    if (!this.launcher) { this.state = 'unavailable'; this.message = pick.why; }
   }
 
   get available() { return !!this.launcher; }
+  get tag() { return `[${this.kind || 'lsp'}]`; }
 
   status() {
-    return { state: this.state, message: this.message, launcher: this.launcher ? this.launcher.via : null, lombok: this.lombok ? this.lombok.version : null, lombokMissing: !!this.lombokMissing, progress: [...this.progress.values()] };
+    const info = SERVER_INFO[this.kind] || null;
+    return {
+      state: this.state, message: this.message, server: this.kind, title: info?.title || null, languages: info?.languages || [], why: this.why,
+      version: this.kind === 'cafebabe' ? this.cafebabe?.version || null : null, java: this.kind === 'cafebabe' ? this.cafebabe?.java?.version || null : null,
+      launcher: this.launcher ? this.launcher.via : null, lombok: this.lombok ? this.lombok.version : null, lombokMissing: !!this.lombokMissing, progress: [...this.progress.values()],
+    };
   }
 
   setStatus(state, message = '') {
@@ -192,7 +305,7 @@ export class JdtlsBridge extends EventEmitter {
 
   workspaceDataDir() {
     const hash = crypto.createHash('sha1').update(this.root).digest('hex').slice(0, 12);
-    const dir = path.join(os.homedir(), '.cache', 'java-web-ide', 'jdtls', `${path.basename(this.root)}-${hash}`);
+    const dir = path.join(process.env.JAVA_IDE_CACHE || path.join(os.homedir(), '.cache', 'java-web-ide'), this.kind || 'jdtls', `${path.basename(this.root)}-${hash}`);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -200,7 +313,15 @@ export class JdtlsBridge extends EventEmitter {
   async start() {
     if (!this.launcher || this.proc) return;
     const dataDir = this.workspaceDataDir();
-    let args = [...this.launcher.args, '-data', dataDir];
+    const cafe = this.kind === 'cafebabe';
+    let args = cafe ? [...this.launcher.args] : [...this.launcher.args, '-data', dataDir];
+    const env = { ...process.env };
+    if (cafe) {
+      // its own Java and JVM options (its script reads them); Lombok it brings itself
+      const c = this.settings.cafebabe || {};
+      if (c.javaHome) env.CAFEBABE_JAVA_HOME = c.javaHome.replace(/^~(?=$|\/)/, os.homedir());
+      if (c.jvmOpts) env.CAFEBABE_JVM_OPTS = c.jvmOpts;
+    }
     // Lombok as a Java agent: before -jar (a java command line), or through the jdtls script
     if (this.lombok) {
       const agent = `-javaagent:${this.lombok.jar}`;
@@ -208,12 +329,12 @@ export class JdtlsBridge extends EventEmitter {
       else if (this.launcher.via === 'PATH') args = [`--jvm-arg=${agent}`, ...args];
       else this.lombok = null; // JDTLS_CMD: its own command line
     }
-    this.lombokMissing = !this.lombok && usesLombok(this.root);
+    this.lombokMissing = !cafe && !this.lombok && usesLombok(this.root);
     if (this.lombokMissing) this.log.warn?.('[jdtls] the project uses Lombok, but no Lombok jar was found: build it once (mvn / gradle), or set LOMBOK_JAR');
-    this.log.info?.(`[jdtls] starting: ${this.launcher.cmd} ${args.join(' ')}`);
-    this.setStatus('starting', 'Launching Java language server…');
+    this.log.info?.(`${this.tag} starting: ${this.launcher.cmd} ${args.join(' ')}`);
+    this.setStatus('starting', `Launching ${SERVER_INFO[this.kind].short}…`);
     const logFile = fs.createWriteStream(path.join(dataDir, 'bridge.log'), { flags: 'a' });
-    const proc = spawn(this.launcher.cmd, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+    const proc = spawn(this.launcher.cmd, args, { cwd: this.root, stdio: ['pipe', 'pipe', 'pipe'], env });
     this.proc = proc;
     let buf = Buffer.alloc(0);
     proc.stdout.on('data', (chunk) => {
@@ -236,11 +357,11 @@ export class JdtlsBridge extends EventEmitter {
     proc.stderr.on('data', (d) => logFile.write(d));
     proc.on('error', (e) => { this.setStatus('error', e.message); this.proc = null; });
     proc.on('exit', (code, sig) => {
-      this.log.warn?.(`[jdtls] exited code=${code} signal=${sig}`);
+      this.log.warn?.(`${this.tag} exited code=${code} signal=${sig}`);
       this.proc = null;
       this.capabilities = null;
       this.openDocs.clear();
-      for (const [, p] of this.pending) if (p.reject) p.reject(new Error('jdtls exited'));
+      for (const [, p] of this.pending) if (p.reject) p.reject(new Error(`${this.kind} exited`));
       this.pending.clear();
       if (this.state !== 'stopped') this.setStatus('error', `Language server exited (${code ?? sig})`);
       this.broadcast({ type: 'lspReset' });
@@ -255,7 +376,7 @@ export class JdtlsBridge extends EventEmitter {
         rootPath: this.root,
         workspaceFolders: [{ uri: rootUri, name: path.basename(this.root) }],
         capabilities: CLIENT_CAPABILITIES,
-        initializationOptions: {
+        initializationOptions: cafe ? cafebabeOptions(this.settings.cafebabe) : {
           bundles: [],
           workspaceFolders: [rootUri],
           settings: JAVA_SETTINGS,
@@ -274,9 +395,10 @@ export class JdtlsBridge extends EventEmitter {
       }, 180000);
       this.capabilities = result.capabilities;
       this.notifyServer('initialized', {});
-      this.notifyServer('workspace/didChangeConfiguration', { settings: JAVA_SETTINGS });
-      // "ready" means the protocol is up; project import continues (language/status)
-      if (this.state === 'starting') this.setStatus('starting', 'Importing projects…');
+      if (!cafe) this.notifyServer('workspace/didChangeConfiguration', { settings: JAVA_SETTINGS });
+      // "ready" means the protocol is up; the project's import continues (jdtls: language/status,
+      // cafebabe: cafebabe/project when it is done)
+      if (this.state === 'starting') this.setStatus('starting', cafe ? 'Importing the Maven project…' : 'Importing projects…');
       this.broadcast({ type: 'lspCapabilities', capabilities: this.capabilities });
     } catch (e) {
       this.setStatus('error', 'initialize failed: ' + e.message);
@@ -327,6 +449,7 @@ export class JdtlsBridge extends EventEmitter {
       const reply = (result) => this.writeServer({ jsonrpc: '2.0', id: msg.id, result });
       switch (msg.method) {
         case 'workspace/configuration':
+          if (this.kind !== 'jdtls') return reply((msg.params.items || []).map(() => null));
           return reply((msg.params.items || []).map((it) => {
             if (!it.section) return JAVA_SETTINGS;
             return it.section.split('.').reduce((o, k) => (o ? o[k] : undefined), JAVA_SETTINGS) ?? null;
@@ -334,6 +457,13 @@ export class JdtlsBridge extends EventEmitter {
         case 'client/registerCapability':
         case 'client/unregisterCapability':
         case 'window/workDoneProgress/create':
+          return reply(null);
+        case 'workspace/semanticTokens/refresh':
+        case 'workspace/inlayHint/refresh':
+        case 'workspace/codeLens/refresh':
+        case 'workspace/diagnostic/refresh':
+          // after an import: the pages ask again
+          this.broadcast({ type: 'lspRefresh', what: msg.method.split('/')[1] });
           return reply(null);
         case 'workspace/applyEdit': {
           // forward to the most recent client; it applies the edit to its models
@@ -357,6 +487,21 @@ export class JdtlsBridge extends EventEmitter {
         if (type === 'Started' || type === 'ServiceReady') this.setStatus('ready', message || 'Ready');
         else if (type === 'Error') this.setStatus('error', message);
         else if (this.state !== 'ready') this.setStatus('starting', message || type);
+        return;
+      }
+      case 'cafebabe/project': {
+        // the Maven import is done (after the start, and after each new import)
+        const p = msg.params || {};
+        this.project = p;
+        const n = p.modules?.length || 0;
+        if (p.error) this.setStatus('ready', `Maven import failed: ${String(p.error).split('\n')[0]}`);
+        else this.setStatus('ready', p.maven === false ? 'Ready (no Maven project: loose files)' : `Ready · ${n} module${n === 1 ? '' : 's'} · JDK ${p.jdk?.version || '?'}`);
+        break;
+      }
+      case 'cafebabe/status': {
+        const text = msg.params?.text || '';
+        if (this.state === 'starting') this.setStatus('starting', text || this.message);
+        else this.broadcast({ type: 'lspActivity', text });
         return;
       }
       case 'textDocument/publishDiagnostics':
@@ -464,10 +609,18 @@ export class JdtlsBridge extends EventEmitter {
   // file system changes detected by the workspace watcher
   filesChanged(changes) {
     if (!this.proc || !this.capabilities) return;
-    const relevant = changes.filter((c) => /\.(java|xml|gradle|kts|properties)$/.test(c.path) && !c.excluded);
+    const relevant = changes.filter((c) => /\.(java|groovy|xml|gradle|kts|properties|ya?ml)$/.test(c.path) && !c.excluded);
     if (!relevant.length) return;
     this.notifyServer('workspace/didChangeWatchedFiles', {
       changes: relevant.map((c) => ({ uri: pathToFileURL(path.join(this.root, c.path)).href, type: c.kind === 'deleted' ? 3 : c.kind === 'created' ? 1 : 2 })),
     });
   }
 }
+
+/** The folders whose files the pages may read besides the project: cafebabe's library and JDK sources. */
+LspBridge.prototype.readableRoots = function () {
+  if (this.kind !== 'cafebabe') return [];
+  return [path.join(os.homedir(), '.cache', 'cafebabe')]; // cafebabe's default `cache` (it does not read XDG_CACHE_HOME)
+};
+/** Before: one class for jdtls. */
+export const JdtlsBridge = LspBridge;

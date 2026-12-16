@@ -644,3 +644,31 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .mr-discuss-more { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .mr-discuss-more button { padding: 4px 10px; border: 1px solid var(--border-soft); border-radius: 5px; }
 .ai-ctx-chip.mr { border-color: var(--accent); }
+
+/* ---------------------------------------------------------------- Settings */
+.dialog.settings { width: min(720px, 94vw); max-height: 86vh; }
+.dialog.settings .dlg-head .x { font-size: 18px; color: var(--fg-muted); padding: 0 6px; }
+.st-body { overflow: auto; padding: 4px 16px 12px; }
+.st-section { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--border-soft); padding-bottom: 3px; }
+.st-link { text-transform: none; letter-spacing: 0; font-size: 11.5px; margin-left: auto; }
+.st-running { padding: 4px 0 6px; }
+.st-dot { color: var(--fg-dim); }
+.st-dot.ready { color: var(--git-added); }
+.st-dot.starting { color: var(--warn); }
+.st-dot.error { color: var(--error, #e5484d); }
+.st-servers { display: flex; flex-direction: column; gap: 3px; }
+.dialog.settings .st-server { display: flex; gap: 8px; align-items: baseline; margin: 0; color: var(--fg); font-size: 13px; cursor: pointer; }
+.dialog.settings .st-server input { width: auto; }
+.dialog.settings .st-server b { min-width: 80px; font-weight: 600; }
+.st-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; align-items: baseline; margin: 7px 0; }
+.dialog.settings .st-row > label { margin: 0; text-align: right; }
+.st-ctl input:not([type]), .st-ctl select { width: 100%; }
+.st-hint { color: var(--fg-dim); font-size: 11.5px; margin-top: 2px; }
+.dialog.settings .st-check { display: block; margin: 0 0 3px; color: var(--fg); font-size: 13px; }
+.dialog.settings .st-check input { width: auto; }
+.st-found { font-size: 12.5px; word-break: break-all; }
+.st-found.ok { color: var(--git-added); }
+.st-found.bad { color: var(--warn); }
+.st-btns { margin-top: 6px; }
+.st-btns button.secondary { padding: 3px 10px; border-radius: 5px; border: 1px solid var(--border-soft); }
+.st-log { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 6px 8px; font: 11.5px var(--mono, monospace); background: var(--bg); border: 1px solid var(--border-soft); border-radius: 5px; white-space: pre-wrap; }

@@ -21,7 +21,8 @@ import { WebSocketServer } from 'ws';
 import { Workspace, httpError } from './workspace.js';
 import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
-import { JdtlsBridge } from './lsp.js';
+import { LspBridge, installCafebabe, findCafebabe, findJdtls, javaFor, pickServer } from './lsp.js';
+import { loadSettings, saveSettings, normalize, settingsFile, installDir } from './settings.js';
 import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
@@ -87,7 +88,7 @@ async function buildIndex() {
 
 function startLsp() {
   if (lsp) { lsp.stop(); for (const s of sockets) lsp.detach(s.client); }
-  lsp = new JdtlsBridge({ root: ws.root, log });
+  lsp = new LspBridge({ root: ws.root, log, settings: loadSettings() });
   for (const s of sockets) lsp.attach(s.client);
   if (opt.lsp && lsp.available && hasJavaProject(ws.root)) lsp.start();
   else if (!opt.lsp) lsp.setStatus('unavailable', 'Disabled with --no-lsp');
@@ -383,6 +384,13 @@ app.post('/api/ai/extract', route((req) => {
 
 app.post('/api/lsp/restart', route(() => { startLsp(); return { ok: true }; }));
 app.post('/api/lsp/clean', route(async () => {
+  // cafebabe: import the Maven project again (its cache is shared by every project)
+  if (lsp?.kind === 'cafebabe') {
+    if (!lsp.capabilities) { startLsp(); return { ok: true }; }
+    lsp.setStatus('starting', 'Importing the Maven project again…');
+    lsp.request('cafebabe/reload', {}, 15 * 60000).catch((e) => lsp.setStatus('error', `reload: ${e.message}`));
+    return { ok: true, reloaded: true };
+  }
   // wipe the jdtls workspace data (fixes most "stuck import" problems)
   const dir = lsp ? lsp.workspaceDataDir() : null;
   if (lsp) lsp.stop();
@@ -390,6 +398,62 @@ app.post('/api/lsp/clean', route(async () => {
   if (dir) await fsp.rm(dir, { recursive: true, force: true });
   startLsp();
   return { ok: true, removed: dir };
+}));
+
+// a file the language server points to outside the project (cafebabe: library and JDK sources)
+app.get('/api/lsp/file', route(async (req) => {
+  const p = path.resolve(String(req.query.path || ''));
+  const real = await fsp.realpath(p).catch(() => p);
+  const roots = lsp ? lsp.readableRoots() : [];
+  if (!roots.some((r) => real === r || real.startsWith(r + path.sep))) throw httpError(403, 'Not a file of the language server: ' + p);
+  return { path: p, text: await fsp.readFile(real, 'utf8') };
+}));
+
+// ------------------------------------------------------------------ settings
+function settingsView() {
+  const s = loadSettings();
+  const pick = pickServer(s.lsp);
+  const cafe = findCafebabe(s.lsp.cafebabe);
+  const jd = findJdtls(s.lsp.jdtls.path);
+  return {
+    settings: s,
+    file: settingsFile(),
+    running: lsp ? lsp.status() : null,
+    choice: { server: pick.kind, why: pick.why },
+    found: {
+      jdtls: jd ? { ok: true, via: jd.via, cmd: jd.cmd } : { ok: false, problem: s.lsp.jdtls.path ? `not found at ${s.lsp.jdtls.path}` : 'not found: brew install jdtls, or set JDTLS_HOME' },
+      cafebabe: { ...cafe, java: cafe.java || javaFor(s.lsp.cafebabe.javaHome), installDir: installDir(), installing: !!cafeInstall?.running },
+    },
+    install: cafeInstall ? { running: cafeInstall.running, ok: cafeInstall.ok, error: cafeInstall.error, log: cafeInstall.log.slice(-200) } : null,
+  };
+}
+app.get('/api/settings', route(() => settingsView()));
+app.put('/api/settings', route((req) => {
+  const before = JSON.stringify(loadSettings().lsp);
+  const saved = saveSettings(normalize(req.body.settings));
+  // the language server's settings changed: start it again with them
+  if (JSON.stringify(saved.lsp) !== before) startLsp();
+  return settingsView();
+}));
+// cafebabe: clone (or update) and build it where the settings say, or the IDE's own folder
+let cafeInstall = null;
+app.post('/api/settings/cafebabe/install', route(() => {
+  if (cafeInstall?.running) return settingsView();
+  const s = loadSettings().lsp.cafebabe;
+  const dir = (s.dir || installDir()).replace(/^~(?=$|\/)/, os.homedir());
+  cafeInstall = { running: true, ok: null, error: null, log: [] };
+  const job = cafeInstall;
+  const onLine = (line) => { job.log.push(line); if (job.log.length > 2000) job.log.splice(0, 500); broadcast({ type: 'cafebabeInstall', line }); };
+  installCafebabe({ dir, javaHome: s.javaHome, onLine })
+    .then(() => { job.ok = true; })
+    .catch((e) => { job.ok = false; job.error = e.message; onLine(`failed: ${e.message}`); })
+    .finally(() => {
+      job.running = false;
+      broadcast({ type: 'cafebabeInstall', done: true, ok: job.ok, error: job.error });
+      // built: the language server may be it now
+      if (job.ok) startLsp();
+    });
+  return settingsView();
 }));
 
 // ------------------------------------------------------------------ websocket
@@ -428,7 +492,7 @@ server.listen(opt.port, opt.host, () => {
   const port = server.address().port;
   if (process.send) process.send({ type: 'listening', port });
   const url = `http://${opt.host === '0.0.0.0' ? 'localhost' : opt.host}:${port}/`;
-  console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  jdtls         ${lsp && lsp.available ? (opt.lsp ? 'enabled (' + lsp.launcher.via + ')' : 'disabled') : 'not found – built-in index only'}\n  search        ${searchEngine()}\n`);
+  console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  language      ${!opt.lsp ? 'disabled (--no-lsp)' : lsp && lsp.available ? `${lsp.kind} (${lsp.why})` : `none – built-in index only (${lsp?.why || ''})`}\n  search        ${searchEngine()}\n`);
 });
 
 const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };

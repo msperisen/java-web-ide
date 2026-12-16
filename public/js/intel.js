@@ -24,13 +24,15 @@ export class Intel extends Emitter {
     this.lsp.on('ready', () => this.semanticChanged.fire());
     this.lsp.on('capabilities', () => this.semanticChanged.fire());
     this.lsp.on('reset', () => this.semanticChanged.fire());
+    this.lsp.on('refresh', (what) => { if (what === 'semanticTokens') this.semanticChanged.fire(); });
   }
 
   get editors() { return this.ide.editors; }
 
   useLsp(model) {
-    // only once jdtls has finished importing; before that its requests block
-    return model.getLanguageId() === 'java' && this.lsp.ready && (this.lsp.isSynced(model) || model.uri.scheme === 'jdt');
+    // only once the server has finished importing (before that its requests block), and for
+    // the files it takes (jdtls: Java; cafebabe: Java, Groovy, pom.xml, Spring's application files)
+    return this.lsp.ready && (this.lsp.isSynced(model) || model.uri.scheme === 'jdt');
   }
   rel(model) { return this.editors.relOf(model.uri); }
   td(model) { return { uri: this.editors.lspUri(model) }; }
@@ -323,6 +325,23 @@ export function registerProviders(intel) {
   const ide = intel.ide;
   const lsp = intel.lsp;
   const completionCache = new WeakMap();
+  /** An LSP completion item as Monaco's. */
+  const lspSuggestion = (it, range) => {
+    const te = it.textEdit;
+    return {
+      label: it.labelDetails ? { label: it.label, detail: it.labelDetails.detail, description: it.labelDetails.description } : it.label,
+      kind: completionKind(it.kind),
+      detail: it.detail,
+      documentation: it.documentation ? (typeof it.documentation === 'string' ? it.documentation : { value: it.documentation.value }) : undefined,
+      insertText: te ? te.newText : (it.insertText || it.label),
+      insertTextRules: it.insertTextFormat === 2 ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+      range: te ? (te.range ? toRange(te.range) : { insert: toRange(te.insert), replace: toRange(te.replace) }) : range,
+      sortText: it.sortText, filterText: it.filterText, preselect: it.preselect,
+      commitCharacters: it.commitCharacters,
+      additionalTextEdits: it.additionalTextEdits ? it.additionalTextEdits.map((e) => ({ range: toRange(e.range), text: e.newText })) : undefined,
+      tags: it.tags || (it.deprecated ? [1] : undefined),
+    };
+  };
 
   for (const lang of LANGS) {
     // ---------------- completion
@@ -346,20 +365,7 @@ export function registerProviders(intel) {
             const items = Array.isArray(r) ? r : (r && r.items) || [];
             incomplete = !!(r && r.isIncomplete);
             for (const it of items) {
-              const te = it.textEdit;
-              const s = {
-                label: it.labelDetails ? { label: it.label, detail: it.labelDetails.detail, description: it.labelDetails.description } : it.label,
-                kind: completionKind(it.kind),
-                detail: it.detail,
-                documentation: it.documentation ? (typeof it.documentation === 'string' ? it.documentation : { value: it.documentation.value }) : undefined,
-                insertText: te ? te.newText : (it.insertText || it.label),
-                insertTextRules: it.insertTextFormat === 2 ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
-                range: te ? (te.range ? toRange(te.range) : { insert: toRange(te.insert), replace: toRange(te.replace) }) : range,
-                sortText: it.sortText, filterText: it.filterText, preselect: it.preselect,
-                commitCharacters: it.commitCharacters,
-                additionalTextEdits: it.additionalTextEdits ? it.additionalTextEdits.map((e) => ({ range: toRange(e.range), text: e.newText })) : undefined,
-                tags: it.tags || (it.deprecated ? [1] : undefined),
-              };
+              const s = lspSuggestion(it, range);
               completionCache.set(s, it);
               suggestions.push(s);
             }
@@ -525,8 +531,8 @@ export function registerProviders(intel) {
     });
   }
 
-  // ---------------- Java-only, LSP-backed features
-  monaco.languages.registerSignatureHelpProvider('java', {
+  // ---------------- LSP-only features (jdtls: Java; cafebabe: Groovy too)
+  for (const lang of LANGS) monaco.languages.registerSignatureHelpProvider(lang, {
     signatureHelpTriggerCharacters: ['(', ','],
     signatureHelpRetriggerCharacters: [','],
     async provideSignatureHelp(model, position, token, context) {
@@ -545,14 +551,14 @@ export function registerProviders(intel) {
     },
   });
 
-  monaco.languages.registerDocumentFormattingEditProvider('java', {
+  for (const lang of LANGS) monaco.languages.registerDocumentFormattingEditProvider(lang, {
     async provideDocumentFormattingEdits(model, options) {
       if (!intel.useLsp(model)) return [];
       const r = await lsp.request('textDocument/formatting', { textDocument: intel.td(model), options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } });
       return (r || []).map((e) => ({ range: toRange(e.range), text: e.newText }));
     },
   });
-  monaco.languages.registerDocumentRangeFormattingEditProvider('java', {
+  for (const lang of LANGS) monaco.languages.registerDocumentRangeFormattingEditProvider(lang, {
     async provideDocumentRangeFormattingEdits(model, range, options) {
       if (!intel.useLsp(model)) return [];
       const r = await lsp.request('textDocument/rangeFormatting', { textDocument: intel.td(model), range: toLspRange(range), options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } });
@@ -560,9 +566,9 @@ export function registerProviders(intel) {
     },
   });
 
-  monaco.languages.registerRenameProvider('java', {
+  for (const lang of LANGS) monaco.languages.registerRenameProvider(lang, {
     async provideRenameEdits(model, position, newName) {
-      if (!intel.useLsp(model)) return { edits: [], rejectReason: 'Rename needs the Java language server (not ready yet)' };
+      if (!intel.useLsp(model)) return { edits: [], rejectReason: 'Rename needs the language server (not ready yet)' };
       const r = await lsp.request('textDocument/rename', { textDocument: intel.td(model), position: toLspPos(position), newName }, { timeout: 60000 });
       if (!r) return { edits: [] };
       // apply ourselves so files that are not open get opened as tabs
@@ -572,7 +578,7 @@ export function registerProviders(intel) {
     async resolveRenameLocation(model, position) {
       const w = model.getWordAtPosition(position);
       if (!w) return { range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column), text: '', rejectReason: 'Nothing to rename' };
-      if (!intel.useLsp(model)) return { range: new monaco.Range(position.lineNumber, w.startColumn, position.lineNumber, w.endColumn), text: w.word, rejectReason: 'Rename needs the Java language server' };
+      if (!intel.useLsp(model)) return { range: new monaco.Range(position.lineNumber, w.startColumn, position.lineNumber, w.endColumn), text: w.word, rejectReason: 'Rename needs the language server' };
       try {
         const r = await lsp.request('textDocument/prepareRename', { textDocument: intel.td(model), position: toLspPos(position) });
         if (r && r.range) return { range: toRange(r.range), text: r.placeholder || w.word };
@@ -599,7 +605,7 @@ export function registerProviders(intel) {
     return { edits };
   };
   const actionCache = new WeakMap();
-  monaco.languages.registerCodeActionProvider('java', {
+  for (const lang of LANGS) monaco.languages.registerCodeActionProvider(lang, {
     providedCodeActionKinds: ['quickfix', 'refactor', 'source'],
     async provideCodeActions(model, range, context) {
       if (!intel.useLsp(model)) return { actions: [], dispose() {} };
@@ -638,7 +644,8 @@ export function registerProviders(intel) {
 
   const inlayChanged = new monaco.Emitter();
   lsp.on('ready', () => inlayChanged.fire());
-  monaco.languages.registerInlayHintsProvider('java', {
+  lsp.on('refresh', (what) => { if (what === 'inlayHint') inlayChanged.fire(); });
+  for (const lang of LANGS) monaco.languages.registerInlayHintsProvider(lang, {
     onDidChangeInlayHints: inlayChanged.event,
     async provideInlayHints(model, range) {
       if (!intel.useLsp(model) || !lsp.capabilities.inlayHintProvider) return { hints: [], dispose() {} };
@@ -656,13 +663,42 @@ export function registerProviders(intel) {
     },
   });
 
+  // ---------------- pom.xml, application*.yml / .properties: the server only (cafebabe takes them)
+  for (const lang of ['xml', 'yaml', 'ini']) {
+    monaco.languages.registerCompletionItemProvider(lang, {
+      triggerCharacters: ['.', ':', '<', '/', '$', '{'],
+      async provideCompletionItems(model, position, context, token) {
+        if (!intel.useLsp(model)) return { suggestions: [] };
+        const word = model.getWordUntilPosition(position);
+        const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+        try {
+          const r = await lsp.request('textDocument/completion', { textDocument: intel.td(model), position: toLspPos(position), context: { triggerKind: context.triggerKind === 1 ? 2 : 1, triggerCharacter: context.triggerCharacter } }, { token });
+          const items = Array.isArray(r) ? r : (r && r.items) || [];
+          return { suggestions: items.map((it) => lspSuggestion(it, range)), incomplete: !!r?.isIncomplete };
+        } catch { return { suggestions: [] }; }
+      },
+    });
+    monaco.languages.registerHoverProvider(lang, { provideHover: (model, position) => (intel.useLsp(model) ? intel.hover(model, position).catch(() => null) : null) });
+    monaco.languages.registerDefinitionProvider(lang, {
+      async provideDefinition(model, position) {
+        if (!intel.useLsp(model)) return [];
+        try {
+          const r = await lsp.request('textDocument/definition', { textDocument: intel.td(model), position: toLspPos(position) });
+          const locs = (Array.isArray(r) ? r : r ? [r] : []).map((l) => intel.locFromLsp(l));
+          await ide.editors.ensureModels(locs.map((l) => l.uri));
+          return locs;
+        } catch { return []; }
+      },
+    });
+  }
+
   // ---------------- diagnostics -> markers
   const applyDiagnostics = (uriStr) => {
     const uri = ide.editors.fromLspUri(uriStr);
     const model = monaco.editor.getModel(uri);
     if (!model) return;
     const diags = lsp.diagnostics.get(uri.toString()) || [];
-    monaco.editor.setModelMarkers(model, 'jdtls', diags.map((d) => ({
+    monaco.editor.setModelMarkers(model, 'lsp', diags.map((d) => ({
       startLineNumber: d.range.start.line + 1, startColumn: d.range.start.character + 1,
       endLineNumber: d.range.end.line + 1, endColumn: d.range.end.character + 1,
       message: d.message, source: d.source, code: d.code ? String(d.code) : undefined,

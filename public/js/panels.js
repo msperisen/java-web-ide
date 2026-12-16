@@ -123,7 +123,7 @@ export class BottomPanel {
       const head = h('div', { class: 'rv-head' },
         h('span', { html: `Usages of <b>${esc(name)}</b>${r.target && r.target.kind && r.target.kind !== 'symbol' ? ` <span class="muted">(${esc(r.target.kind)})</span>` : ''} — ${items.length} in ${groups.length} files${possible ? ` (${possible} possible, name-based)` : ''}` }),
         h('span', { class: 'spacer' }),
-        h('span', { class: 'muted' }, r.engine === 'jdtls' ? 'via jdtls' : 'via built-in index'));
+        h('span', { class: 'muted' }, r.engine === 'jdtls' ? `via ${this.ide.lsp.status.server || 'the language server'}` : 'via built-in index'));
       this.setView('usages', head, items.length ? resultTree(this.ide, groups) : h('div', { class: 'empty' }, 'No usages found.'));
     } catch (e) {
       this.setView('usages', h('div', { class: 'rv-head' }, 'Find usages'), h('div', { class: 'empty' }, e.message));
@@ -145,7 +145,7 @@ export class BottomPanel {
         h('span', { class: 'spacer' }),
         h('button', { class: dir === 'incoming' ? 'on' : '', title: 'Caller hierarchy', onclick: () => { dir = 'incoming'; renderHead(); build(); } }, '↖ Callers'),
         h('button', { class: dir === 'outgoing' ? 'on' : '', title: 'Callee hierarchy', onclick: () => { dir = 'outgoing'; renderHead(); build(); } }, '↘ Callees'),
-        h('span', { class: 'muted' }, root.raw ? 'via jdtls' : 'via built-in index'));
+        h('span', { class: 'muted' }, root.raw ? `via ${this.ide.lsp.status.server || 'the language server'}` : 'via built-in index'));
     };
     const nodeEl = (item, depth, ranges, seen) => {
       const wrap = h('div');

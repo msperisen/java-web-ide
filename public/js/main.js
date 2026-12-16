@@ -15,6 +15,7 @@ import { applyHostTheme } from './theme.js';
 import { AI } from './ai.js';
 import { RightBar } from './rightbar.js';
 import { MergeRequests } from './mr.js';
+import { Settings } from './settings.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -41,6 +42,7 @@ async function boot() {
   ide.socket = new Socket();
   ide.lsp = new LspClient(ide.socket);
   ide.dialogs = new Dialogs(ide);
+  ide.settings = new Settings(ide);
   ide.editors = new Editors(ide);
   // inside atf-web: atf-web's theme (and again when it changes), not the IDE's own
   if (ide.host?.theme) {
@@ -110,6 +112,7 @@ async function boot() {
   $('#btn-find').onclick = () => ide.dialogs.findInFiles();
   $('#btn-search').onclick = () => ide.dialogs.searchEverywhere();
   $('#btn-help').onclick = () => ide.dialogs.shortcuts();
+  $('#btn-settings').onclick = () => ide.settings.open();
   if (ide.themeFromHost) { $('#btn-theme').hidden = true; }
   $('#btn-theme').onclick = () => {
     ide.theme = ide.theme === 'dark' ? 'light' : 'dark';
@@ -153,7 +156,8 @@ async function boot() {
   ide.socket.on('close', () => setMsg('Disconnected from server – reconnecting…'));
   ide.socket.on('open', () => setMsg(''));
   ide.lsp.on('status', renderLspStatus);
-  ide.lsp.on('ready', () => { ide.structure.load(); toast('Java language server ready'); });
+  ide.lsp.on('ready', () => { ide.structure.load(); toast(`${ide.lsp.status.title || 'Language server'} ready`); });
+  ide.socket.on('lspActivity', debounce(({ text }) => setMsg(text || ''), 100));
   ide.lsp.on('diagnostics', debounce(() => ide.bottom.renderProblems(), 300));
   ide.lsp.on('progress', debounce((p) => { if (p.value && p.value.kind !== 'end') setMsg(`${p.value.title || ''} ${p.value.message || ''}`.trim()); else setMsg(''); }, 100));
   ide.lsp.on('message', (m) => { if (m.type <= 2) toast(m.message, m.type === 1 ? 'error' : 'warn', 6000); });
@@ -163,9 +167,12 @@ async function boot() {
   function renderLspStatus(st) {
     const el = $('#sb-lsp');
     el.className = 'sb-item ' + (st.state || '');
-    const label = { ready: 'Java: ready', starting: 'Java: starting', error: 'Java: error', unavailable: 'Java: no LSP', stopped: 'Java: stopped' }[st.state] || 'Java';
+    const who = st.server || 'Java';
+    const label = `${who}: ${{ ready: 'ready', starting: 'starting', error: 'error', unavailable: 'no LSP', stopped: 'stopped' }[st.state] || '…'}`;
     el.querySelector('.txt').textContent = label + (st.state === 'starting' && st.message ? ` – ${st.message}` : '');
-    el.title = `Eclipse JDT Language Server\n${st.state}: ${st.message || ''}\n${st.launcher ? 'launcher: ' + st.launcher : ''}`
+    el.title = `${st.title || 'Language server'}${st.version ? ' · ' + st.version : ''}\n${st.state}: ${st.message || ''}`
+      + (st.languages?.length ? `\nfiles: ${st.languages.join(', ')}` : '') + (st.why ? `\n${st.why}` : '') + (st.java ? `\nruns on Java ${st.java}` : '')
+      + (st.launcher ? `\nlauncher: ${st.launcher}` : '')
       + (st.lombok ? `\nLombok ${st.lombok}` : st.lombokMissing ? '\nThe project uses Lombok, but no Lombok jar was found: build it once (mvn / gradle) or set LOMBOK_JAR' : '');
     el.classList.toggle('warn-lombok', !!st.lombokMissing);
   }
@@ -176,7 +183,11 @@ async function boot() {
       { label: `Status: ${st.state || '?'} ${st.message ? '– ' + st.message.slice(0, 60) : ''}`, run: () => toast(st.message || st.state || 'unknown') },
       '-',
       { label: st.state === 'ready' || st.state === 'starting' ? 'Restart Language Server' : 'Start Language Server', run: () => api.post('/api/lsp/restart') },
-      { label: 'Clean Workspace & Restart', run: async () => { if (await ide.dialogs.confirm('Delete the jdtls workspace cache (project import metadata) and restart?\nSources are not touched.', 'Clean & Restart')) api.post('/api/lsp/clean'); } },
+      st.server === 'cafebabe'
+        ? { label: 'Import the Maven Project Again', run: () => api.post('/api/lsp/clean') }
+        : { label: 'Clean Workspace & Restart', run: async () => { if (await ide.dialogs.confirm('Delete the jdtls workspace cache (project import metadata) and restart?\nSources are not touched.', 'Clean & Restart')) api.post('/api/lsp/clean'); } },
+      '-',
+      { label: 'Language Server Settings…', run: () => ide.settings.open() },
     ]);
   };
 

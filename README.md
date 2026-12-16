@@ -28,7 +28,7 @@ on the server, and [ripgrep](https://github.com/BurntSushi/ripgrep) (if installe
 4. [Keyboard shortcuts](#keyboard-shortcuts)
 5. [How it works](#how-it-works)
 6. [The built-in index (Groovy + fallback)](#the-built-in-index-groovy--fallback)
-7. [The jdtls bridge](#the-jdtls-bridge)
+7. [The jdtls bridge](#the-jdtls-bridge) (and [jdtls or cafebabe](#language-server-jdtls-or-cafebabe))
 8. [HTTP / WebSocket API](#http--websocket-api)
 9. [Project layout](#project-layout)
 10. [Security](#security)
@@ -45,7 +45,8 @@ on the server, and [ripgrep](https://github.com/BurntSushi/ripgrep) (if installe
 | Node.js ≥ 20 | the server | `brew install node` |
 | npm packages | UI + server | `npm install` (express, ws, monaco-editor) |
 | **jdtls** (optional, recommended) | full Java intelligence: type-aware completion, diagnostics, quick fixes, rename, formatting, library sources | `brew install jdtls`, or download a [milestone build](https://download.eclipse.org/jdtls/milestones/) and set `JDTLS_HOME` |
-| Java 21+ | to run jdtls | comes with the Homebrew formula |
+| **cafebabe** (optional, instead of jdtls) | the same for Java **and Groovy / Spock**, plus `pom.xml` and Spring's `application*.yml` / `.properties`; Lombok built in | ⚙ *Settings › cafebabe › Install* (clones [nvim-cafebabe](https://github.com/pnirvana/nvim-cafebabe) and builds it), see [Language server](#language-server-jdtls-or-cafebabe) |
+| Java 21+ | to run jdtls or cafebabe | comes with the Homebrew formula |
 | ripgrep (optional) | fast Find in Files | `brew install ripgrep` (otherwise a JS search is used) |
 
 Without jdtls everything still works through the built-in index; you just lose
@@ -357,6 +358,39 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 
+## Language server: jdtls or cafebabe
+
+⚙ in the toolbar opens **Settings**. Its *Language server* part picks the server that gives the
+editor its intelligence:
+
+| Choice | |
+|---|---|
+| **Automatic** (default) | cafebabe when it is set up (found and built, and a Java 21+ to run it), else jdtls |
+| **cafebabe** | Java, Groovy and Spock, `pom.xml`, Spring's `application*.yml` / `.properties` |
+| **jdtls** | Java; Groovy gets the built-in index |
+| **Off** | only the built-in index |
+
+[cafebabe](https://github.com/pnirvana/nvim-cafebabe) is a language server for Java, Groovy,
+Spock and Maven with Spring and Lombok support. *Settings › cafebabe › Install* clones it into
+`~/.local/share/java-web-ide/cafebabe` and builds it with its Maven wrapper (`git pull` and a new
+build: *Update and build*); its output shows in the dialog. Or point *Folder* to a checkout of
+your own (`$CAFEBABE_HOME` works too). Its options in the dialog: the Java that runs it (21+;
+your projects may use older Java), JVM options, Maven profiles, Spring diagnostics,
+inspections, and how Groovy's dynamic names are marked.
+
+With cafebabe, Groovy files get what Java files get: completion, hover, go to declaration
+(also into the Java code they use), diagnostics, rename, quick fixes, formatting, inlay hints.
+Library and JDK sources open read-only from its cache (`~/.cache/cafebabe`). The status bar says
+which server runs (*cafebabe: ready · 3 modules · JDK 21*); its menu has *Import the Maven
+Project Again* (cafebabe) or *Clean Workspace & Restart* (jdtls), and *Language Server
+Settings…*.
+
+The settings are kept in `~/.config/java-web-ide/settings.json` (`$JAVA_IDE_SETTINGS` for another
+file), so every IDE of yours uses them, also the ones atf-web starts; saving restarts the
+language server of this IDE (the others when they start their server again). Environment
+variables stay the defaults for what the settings leave empty (`JDTLS_HOME`, `CAFEBABE_HOME`,
+`CAFEBABE_JAVA_HOME`, `LOMBOK_JAR`, …).
+
 ## How it works
 
 ```
@@ -461,6 +495,9 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | Method & path | Body / query | Returns |
 |---|---|---|
 | `GET /api/project` · `POST /api/project` | `{root}` to switch folder | root, name, LSP + index status |
+| `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
+| `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
+| `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
 | `GET /api/files` | | all non-excluded files |
 | `GET/PUT /api/file` | `?path=` / `{path,text}` | file contents / save |
@@ -498,7 +535,8 @@ java-web-ide/
 │   ├── index.js          CLI, HTTP routes, WebSocket, wiring
 │   ├── workspace.js      path safety, tree listing, file ops, watcher
 │   ├── search.js         ripgrep / JS search
-│   ├── lsp.js            jdtls process + multiplexing bridge
+│   ├── lsp.js            the language server (jdtls or cafebabe): its process + multiplexing bridge
+│   ├── settings.js       the IDE's settings (~/.config/java-web-ide/settings.json)
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh

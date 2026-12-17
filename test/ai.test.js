@@ -26,12 +26,25 @@ say({ type: 'user', session_id: session, message: { content: [{ type: 'tool_resu
 say({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.001, num_turns: 1 });
 `);
   fs.chmodSync(fake, 0o755);
+  // Copilot (the built-in harness, its binary replaced): a prompt with "fail" ends at once with
+  // nothing on stdout, as when it cannot start; else it answers and says which session it was
+  const copilot = path.join(tmp, 'fake-copilot');
+  fs.writeFileSync(copilot, `#!/usr/bin/env node
+const a = process.argv.slice(2);
+const p = a[a.indexOf('-p') + 1];
+if (p.includes('fail')) { process.stderr.write('Error: cannot start\\n'); process.exit(1); }
+const s = a.includes('--resume') ? 'resume ' + a[a.indexOf('--resume') + 1] : 'new ' + a[a.indexOf('--session-id') + 1];
+process.stdout.write('ok: ' + s + '\\n');
+if (p.includes('crash')) process.exit(2);
+`);
+  fs.chmodSync(copilot, 0o755);
   const cfg = path.join(tmp, 'ai.json');
   fs.writeFileSync(cfg, JSON.stringify({ harnesses: {
     fake: { title: 'Fake', bin: fake, parse: 'claude', args: ['-p', '{prompt}', '--model', '{model}', '--resume', '{session}', '--mode', '{mode}'] },
     slow: { title: 'Slow', bin: fake, parse: 'claude', args: ['--slow'] },
     codex: { extraArgs: ['--profile', 'x'] },
-    copilot: { disabled: true },
+    copilot: { bin: copilot },
+    gone: { title: 'Gone', bin: fake, args: ['-p', '{prompt}'], disabled: true },
   } }));
   process.env.JAVA_IDE_AI_CONFIG = cfg;
   AI = await import('../server/ai.js');
@@ -97,7 +110,7 @@ test('Codex --json, opencode --format json and pi --mode json', () => {
 test('your own harnesses and changes to the built-in ones (ai.json)', () => {
   const hs = AI.harnesses();
   assert.ok(hs.fake && hs.slow && hs.pi && hs.claude && hs.opencode);
-  assert.equal(hs.copilot, undefined, 'disabled');
+  assert.equal(hs.gone, undefined, 'disabled');
   // an empty placeholder drops itself and the flag before it
   assert.deepEqual(hs.fake.args({ prompt: 'q', model: '', session: '', mode: 'ask' }), ['-p', 'q', '--mode', 'ask']);
   assert.deepEqual(hs.fake.args({ prompt: 'q', model: 'm', session: 's', mode: 'agent' }), ['-p', 'q', '--model', 'm', '--resume', 's', '--mode', 'agent']);
@@ -196,4 +209,51 @@ test('a chat with a plan’s coordinator: a note in, its reply and questions bac
   assert.equal((await AI.coordinatorSaid(proj, plan, said.last)).items.length, 0);
   const none = await AI.plans(tmp);
   assert.equal(none.project, null);
+});
+
+test('Copilot: a new session whose first run fails before any output is dropped, not resumed', async () => {
+  const proj = path.join(tmp, 'proj-copilot');
+  fs.mkdirSync(proj, { recursive: true });
+  const sessions = (evs) => evs.filter((e) => e.type === 'session').map((e) => e.id);
+  // fails at once: its id first (as it is chosen up front), then null before done
+  const failed = await runToEnd({ harness: 'copilot', mode: 'ask', prompt: 'fail please', cwd: proj });
+  const ids = sessions(failed);
+  assert.equal(ids.length, 2);
+  assert.match(ids[0], /^[0-9a-f-]{36}$/);
+  assert.equal(ids[1], null);
+  assert.ok(failed.findIndex((e) => e.type === 'session' && e.id === null) < failed.findIndex((e) => e.type === 'done'));
+  assert.match(failed.find((e) => e.type === 'error').message, /ended with code 1:\nError: cannot start/);
+  // a page applies the events in order: the chat has no session, so the next message starts one
+  const chat = {};
+  for (const ev of failed) if (ev.type === 'session') chat.session = ev.id;
+  assert.equal(chat.session, null);
+  const next = await runToEnd({ harness: 'copilot', mode: 'ask', session: chat.session, prompt: 'hello', cwd: proj });
+  const text = next.filter((e) => e.type === 'text').map((e) => e.delta).join('');
+  assert.match(text, /^ok: new [0-9a-f-]{36}\n$/, 'a new session (--session-id), not --resume');
+  assert.deepEqual(sessions(next).length, 1);
+  // it answered, then failed: it has the session, so it stays
+  const crashed = await runToEnd({ harness: 'copilot', mode: 'ask', prompt: 'crash', cwd: proj });
+  assert.ok(sessions(crashed).every(Boolean));
+  // a resumed session that fails is not dropped (Copilot saved it before)
+  const resumed = await runToEnd({ harness: 'copilot', mode: 'ask', session: sessions(next)[0], prompt: 'fail again', cwd: proj });
+  assert.deepEqual(sessions(resumed), [sessions(next)[0]]);
+});
+
+test('Copilot’s models from `copilot help config`', () => {
+  const help = `Configuration Settings:
+
+  \`allowed_urls\`: list of URLs or domains that are allowed.
+
+  \`model\`: AI model to use for Copilot CLI; can be changed with /model command or --model flag option.
+    - "claude-sonnet-4.5"
+    - "claude-haiku-4.5"
+    - "gpt-5"
+    - "gpt-5.1-codex"
+
+  \`parallel_tool_execution\`: whether to run tools in parallel.
+    - "true"
+`;
+  assert.deepEqual(AI.copilotModels(help), ['claude-sonnet-4.5', 'claude-haiku-4.5', 'gpt-5', 'gpt-5.1-codex']);
+  assert.deepEqual(AI.copilotModels('model: the model\n  - "a"\n  - "b"\nstream: on\n  - "x"'), ['a', 'b']);
+  assert.deepEqual(AI.copilotModels('no settings here'), []);
 });

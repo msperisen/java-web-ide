@@ -154,6 +154,23 @@ const run = (bin, args, opts = {}) => new Promise((resolve) => {
   execFile(bin, args, { timeout: 15000, maxBuffer: 8 << 20, ...opts }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
 });
 const modelCache = new Map();
+/**
+ * Copilot's models, from `copilot help config`: the `- "name"` lines under its `model` setting
+ * (they end at the next setting, or a blank line after them).
+ */
+export function copilotModels(text) {
+  const lines = String(text || '').split('\n');
+  const at = lines.findIndex((l) => /^\s*[`'"]?model[`'"]?\s*:/.test(l));
+  if (at < 0) return [];
+  const out = [];
+  for (const l of lines.slice(at + 1)) {
+    const m = /^\s*[-*]\s*[`'"]([^`'"]+)[`'"]/.exec(l);
+    if (m) { out.push(m[1]); continue; }
+    if (!l.trim()) { if (out.length) break; continue; }
+    if (out.length || /^\s*[`'"]?[\w.-]+[`'"]?\s*:/.test(l)) break; // the next setting
+  }
+  return [...new Set(out)];
+}
 async function listedModels(h) {
   const c = modelCache.get(h.id);
   if (c && Date.now() - c.at < 10 * 60_000) return c.list;
@@ -165,6 +182,7 @@ async function listedModels(h) {
     const lines = (await run(bin, ['--list-models'])).stdout.split('\n').map((s) => s.trim().split(/\s+/)).filter((c) => c.length >= 2 && c[0] && !/^provider$/i.test(c[0]));
     list = lines.filter((c) => /^[\w.-]+$/.test(c[0]) && /^[\w./:-]+$/.test(c[1])).map((c) => `${c[0]}/${c[1]}`);
   }
+  if (bin && h.id === 'copilot') list = copilotModels((await run(bin, ['help', 'config'], { env: harnessEnv(h.env) })).stdout);
   if (h.id === 'codex') {
     try { const m = /^\s*model\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(os.homedir(), '.codex', 'config.toml'), 'utf8')); if (m) list = [m[1]]; } catch { /* */ }
   }
@@ -345,11 +363,12 @@ export function start({ harness, model, thinking, mode, session, prompt, cwd }, 
   let buf = '';
   let err = '';
   let errors = 0;
+  let output = 0; // what the harness said (text, tools)
   const line = (l) => {
     if (!l.trim() && h.parse !== 'text') return;
     let evs;
     try { evs = parse(l, st); } catch { evs = h.parse === 'text' ? [] : [{ type: 'log', text: l }]; }
-    for (const ev of evs) { if (ev.type === 'error') errors++; send(ev); }
+    for (const ev of evs) { if (ev.type === 'error') errors++; else if (ev.type === 'text' || ev.type === 'tool') output++; send(ev); }
   };
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (s) => {
@@ -366,6 +385,10 @@ export function start({ harness, model, thinking, mode, session, prompt, cwd }, 
     if (e) send({ type: 'error', message: e.message });
     else if (r.stopped) send({ type: 'error', message: 'stopped' });
     else if (code && !errors) send({ type: 'error', message: `${h.title} ended with code ${code}${err.trim() ? `:\n${err.trim().split('\n').slice(-12).join('\n')}` : ''}` });
+    // a new session (its id chosen here, e.g. Copilot's --session-id) whose first run failed
+    // before it said anything: the harness may never have saved it, so the next message must
+    // not --resume it but start a new one
+    if (fresh && !output && (e || r.stopped || code)) send({ type: 'session', id: null });
     send({ type: 'done', code, usage: st.usage || null });
     setTimeout(() => runs.delete(id), KEEP_MS).unref?.();
   };

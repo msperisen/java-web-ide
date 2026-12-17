@@ -516,10 +516,30 @@ export class AI {
     ];
     if (s.target === 'harness') {
       const levels = hh?.levels || [];
-      const dl = h('datalist', { id: 'ai-models' }, ...(hh?.models || []).map((m) => h('option', { value: m.model }, [m.label, m.use].filter(Boolean).join(' — '))));
+      // Model as Thinking: default, the harness's models, Other… (any id, typed)
+      const models = hh?.models || [];
+      const cur = s.models[s.harness] || '';
+      const other = this.modelOther === s.harness || (!!cur && !models.some((m) => m.model === cur));
+      let picked = false;
+      const OTHER = '\u0000other';
+      const modelSel = h('select', { title: cur || 'the harness’s default model', onchange: (e) => {
+        const v = e.target.value;
+        if (v === OTHER) { this.modelOther = s.harness; this.drawSettings(); this.settingsEl.querySelector('.ai-model-other')?.focus(); return; }
+        this.modelOther = null;
+        s.models[s.harness] = v;
+        changed();
+      } },
+      h('option', { value: '', selected: !other && !cur }, 'default'),
+      ...models.map((m) => {
+        const sel = !other && !picked && m.model === cur;
+        if (sel) picked = true;
+        return h('option', { value: m.model, selected: sel, title: m.use || '' }, m.label ? `${m.label} (${m.model})` : m.model);
+      }),
+      h('option', { value: OTHER, selected: other }, 'Other…'));
+      const modelInput = other ? h('input', { class: 'ai-model-other', value: cur, placeholder: 'a model id', spellcheck: 'false', onchange: (e) => { s.models[s.harness] = e.target.value.trim(); changed(); } }) : null;
       fields.push(
         row('Harness', h('select', { onchange: (e) => { s.harness = e.target.value; changed(); } }, ...this.harnesses.map((x) => h('option', { value: x.id, selected: x.id === s.harness }, `${x.title}${x.available ? '' : ' (not installed)'}`)))),
-        row('Model', h('input', { list: 'ai-models', value: s.models[s.harness] || '', placeholder: `${hh?.title || 'the harness'}’s default`, spellcheck: 'false', onchange: (e) => { s.models[s.harness] = e.target.value.trim(); changed(); } }), dl),
+        row('Model', modelSel, modelInput),
         levels.length
           ? row('Thinking', h('select', { onchange: (e) => { s.thinking[s.harness] = e.target.value; changed(); } }, h('option', { value: '' }, 'default'), ...levels.map((l) => h('option', { value: l, selected: s.thinking[s.harness] === l }, l))))
           : row('Thinking', h('span', { class: 'muted' }, s.harness === 'opencode' ? 'a model’s variant: provider/model#high' : 'not a setting of this harness')),

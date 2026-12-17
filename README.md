@@ -210,9 +210,11 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   it wakes the coordinator) and what it answers – `atf plan reply`, its notes, its questions –
   comes back into the chat. Inside atf-web the settings say whether the coordinator runs, and
   *show ↗* opens its terminal.
-- **Model and thinking level** per harness: any model id, with suggestions from ATF's model
-  menus (`[sessions.<harness>.models]` in `~/.config/atf/config.toml`), Codex's configured
-  model, and `opencode models` / `pi --list-models`. Empty: the harness's own default.
+- **Model and thinking level** per harness, each a list: *default* (the harness's own), the
+  models it offers, from ATF's model menus (`[sessions.<harness>.models]` in
+  `~/.config/atf/config.toml`), Codex's configured model, `opencode models` / `pi --list-models`
+  and Copilot's `copilot help config` (the models listed under its `model` setting), and
+  *Other…* to type any model id.
 - **Mode**: *Ask* only reads (Claude Code `--permission-mode plan`, Codex `read-only` sandbox,
   opencode's `plan` agent, pi with read tools only, Copilot without write and shell); *Agent*
   may edit files and run commands (`acceptEdits`, `workspace-write`, `build`, all tools). Files
@@ -253,7 +255,10 @@ Your own harnesses, or changes to the built-in ones, in `~/.config/java-web-ide/
 `opencode`, `pi` (their JSON output) or `text` (the output as it comes). The harness runs as the
 IDE's server user, in the chosen folder, with its own login, settings and permission rules,
 without ATF's agent variables (it is no plan's agent). pi and Copilot are wired as their
-documentation describes but were not tried here.
+documentation describes but were not tried here. Copilot's session id is chosen by the IDE
+(`--session-id`, then `--resume`): when a chat's first message fails before Copilot answers
+anything, the chat forgets that id, so the next message starts a new session instead of
+resuming one Copilot never saved.
 
 **Merge requests** – *Merge Requests*, the second button on the stripe at the right edge (beside *AI Chat*; one of
 the two is shown at a time): the merge requests of the repository's GitLab (gitlab.com or a

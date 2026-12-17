@@ -20,6 +20,7 @@ import { Build } from './build.js';
 import { Debugger } from './debug.js';
 import { Runs } from './run.js';
 import { MavenPanel } from './maven-panel.js';
+import { GradlePanel } from './gradle-panel.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -70,7 +71,15 @@ async function boot() {
   ide.right = new RightBar();
   ide.ai = new AI(ide);
   ide.mr = new MergeRequests(ide);
+  // the Maven and Gradle windows, for the builds the folder has (Maven's also when it has neither)
+  ide.updateBuildPanels = () => {
+    const m = ide.maven?.projects, g = ide.gradle?.builds;
+    if (!m || !g) return;
+    ide.right.setAvailable('gradle', g.length > 0);
+    ide.right.setAvailable('maven', m.length > 0 || !g.length);
+  };
   ide.maven = new MavenPanel(ide);
+  ide.gradle = new GradlePanel(ide);
   ide.right.restore();
   ide.actions = createActions(ide);
 
@@ -342,16 +351,18 @@ function createActions(ide) {
     { id: 'gitPush', label: 'Git: Push', key: `${S}${C}K`, global: { mod: true, shift: true, code: 'KeyK' }, run: () => ide.git.push() },
     { id: 'gitPull', label: 'Git: Update Project (Pull)…', run: () => ide.git.pull() },
     // Maven (build.js)
-    { id: 'mavenCompile', label: 'Maven: Compile (Check Main and Test Code)', key: `${C}F9`, global: { mod: true, code: 'F9' }, run: () => ide.build.compile() },
-    { id: 'mavenTestAll', label: 'Maven: Run All Tests', run: () => ide.build.runAll() },
+    { id: 'mavenCompile', label: 'Build: Compile (Check Main and Test Code)', key: `${C}F9`, global: { mod: true, code: 'F9' }, run: () => ide.build.compile() },
+    { id: 'mavenTestAll', label: 'Build: Run All Tests', run: () => ide.build.runAll() },
     { id: 'runTestAtCursor', label: 'Maven: Run Test at Cursor', key: `${Ct}${S}R`, editor: [KM.WinCtrl | KM.Shift | KC.KeyR], run: () => ide.build.runAtCursor() },
     { id: 'runFileTests', label: 'Maven: Run Tests in This File', run: () => ide.build.runFileTests() },
-    { id: 'mavenRerun', label: 'Maven: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },
-    { id: 'mavenRerunFailed', label: 'Maven: Run Failed Tests Again', run: () => ide.build.rerunFailed() },
-    { id: 'mavenStop', label: 'Maven: Stop', run: () => ide.build.stop() },
-    { id: 'mavenView', label: 'Build Tool Window (Maven Runs and Test Results)', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
+    { id: 'mavenRerun', label: 'Build: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },
+    { id: 'mavenRerunFailed', label: 'Build: Run Failed Tests Again', run: () => ide.build.rerunFailed() },
+    { id: 'mavenStop', label: 'Build: Stop', run: () => ide.build.stop() },
+    { id: 'mavenView', label: 'Build Tool Window (Maven and Gradle Runs, Test Results)', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
     { id: 'mavenPanel', label: 'Maven: Projects, Lifecycle, Profiles', run: () => ide.right.toggle('maven') },
     { id: 'mavenGoal', label: 'Maven: Run Maven Goal…', run: () => ide.maven.goalDialog() },
+    { id: 'gradlePanel', label: 'Gradle: Projects and Tasks', run: () => ide.right.toggle('gradle') },
+    { id: 'gradleTask', label: 'Gradle: Run Gradle Task…', run: () => ide.gradle.taskDialog() },
     { id: 'mavenReload', label: 'Maven: Reload All Maven Projects', run: () => ide.maven.reload() },
     { id: 'mavenOffline', label: 'Maven: Toggle Offline Mode', run: () => ide.maven.setOpt('offline', !ide.build.opts.offline) },
     { id: 'mavenSkipTests', label: 'Maven: Toggle Skip Tests', run: () => ide.maven.setOpt('skipTests', !ide.build.opts.skipTests) },

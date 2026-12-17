@@ -23,6 +23,13 @@ export class RightBar {
     this.windows.set(id, { button, panel, onShow, onHide });
     return button;
   }
+  /** Shows or hides a window's button (a project without Gradle has no Gradle window). */
+  setAvailable(id, on) {
+    const w = this.windows.get(id);
+    if (!w) return;
+    w.button.hidden = !on;
+    if (!on && this.current === id) this.toggle(id, false);
+  }
   isOpen(id) { return this.current === id; }
   toggle(id, show = this.current !== id, opts = {}) {
     if (show) {

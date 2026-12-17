@@ -1,0 +1,135 @@
+// server/gradle.js and Gradle's side of server/maven.js: a build's projects (settings.gradle, a
+// project configured by the root), which tool runs what, the commands for compile, tests and
+// tasks, `gradle tasks` read, javac's errors as Gradle shows them (in any language), the main
+// classes' projects. No Gradle needed: nothing here runs it.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gradleBuilds, gradleRootOf, gradleProjectOf, includes, pluginsOf, parseTasks, projectPath, taskOf, findGradle, INIT_SCRIPT } from '../server/gradle.js';
+import { plan, toolFor, moduleOf, parseProblems } from '../server/maven.js';
+import { mainClasses } from '../server/run.js';
+
+let root;
+const w = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+
+before(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ide-gradle-')));
+  // a Gradle build (core and app configured by the root, libs:util with its own build file) and a Maven project
+  w('shop/settings.gradle', "rootProject.name = 'shop'\ninclude 'core', 'app'\ninclude(':libs:util') // the utils\n/* include 'old' */\n");
+  w('shop/build.gradle', "subprojects {\n  apply plugin: 'groovy'\n  repositories { mavenCentral() }\n}\nproject(':app') {\n  apply plugin: 'application'\n}\n");
+  w('shop/libs/util/build.gradle.kts', 'plugins {\n  `java-library`\n}\n');
+  w('shop/core/src/main/java/shop/Item.java', 'package shop;\npublic class Item {}\n');
+  w('shop/core/src/test/groovy/shop/ItemSpec.groovy', 'package shop\nclass ItemSpec extends spock.lang.Specification {\n  def "a feature"() { expect: true }\n}\n');
+  w('shop/app/src/main/java/shop/app/Main.java', 'package shop.app;\npublic class Main { public static void main(String[] a) {} }\n');
+  w('shop/gradlew', '#!/bin/sh\n');
+  fs.chmodSync(path.join(root, 'shop/gradlew'), 0o755);
+  w('mvn/pom.xml', '<project><artifactId>m</artifactId></project>');
+  w('mvn/src/test/java/a/ATest.java', 'package a;\nclass ATest { @org.junit.jupiter.api.Test void t() {} }\n');
+});
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('settings.gradle: the projects it includes, what the build files apply', () => {
+  assert.deepEqual(includes("include 'a', ':b:c'\ninclude(\"d\")\n// include 'x'\n"), ['a', 'b:c', 'd']);
+  assert.deepEqual(pluginsOf("plugins {\n  id 'groovy'\n  id(\"org.springframework.boot\") version '3'\n}\napply plugin: 'war'"), ['groovy', 'org.springframework.boot', 'war']);
+  const [b] = gradleBuilds(root);
+  assert.equal(b.dir, 'shop');
+  assert.equal(b.name, 'shop');
+  assert.equal(b.wrapper, true);
+  assert.deepEqual(b.projects.map((p) => [p.path, p.dir, p.buildFile]), [[':', 'shop', 'shop/build.gradle'], [':core', 'shop/core', null], [':app', 'shop/app', null], [':libs:util', 'shop/libs/util', 'shop/libs/util/build.gradle.kts']]);
+  assert.deepEqual(b.projects.map((p) => p.plugins.join(',')), ['', 'groovy', 'groovy,application', 'java-library,groovy']);
+  assert.deepEqual(gradleBuilds(path.join(root, 'mvn')), []);
+});
+
+test('which project, which tool', () => {
+  const shop = path.join(root, 'shop');
+  assert.equal(gradleRootOf(root, path.join(shop, 'core/src/main/java/shop/Item.java')), shop);
+  assert.equal(gradleProjectOf(root, path.join(shop, 'core/src/main/java/shop/Item.java')), path.join(shop, 'core'));
+  assert.equal(gradleProjectOf(root, path.join(shop, 'libs/util')), path.join(shop, 'libs/util'));
+  assert.equal(moduleOf(root, path.join(shop, 'app/src/main/java/shop/app/Main.java')), path.join(shop, 'app'));
+  assert.equal(moduleOf(root, path.join(root, 'mvn/src/test/java/a/ATest.java')), path.join(root, 'mvn'));
+  assert.equal(projectPath(shop, path.join(shop, 'libs/util')), ':libs:util');
+  assert.equal(taskOf(':', 'test'), ':test');
+  assert.equal(taskOf(':core', 'test'), ':core:test');
+  assert.equal(toolFor(root, 'shop/core'), 'gradle');
+  assert.equal(toolFor(root, 'mvn/src'), 'maven');
+  assert.equal(toolFor(root, 'mvn', 'gradle'), 'maven'); // no Gradle build there
+  assert.equal(toolFor(root, '.'), null); // the folder above both: neither (as Maven before: no pom.xml here)
+  assert.equal(findGradle(shop).via, 'the build’s wrapper (gradlew)');
+});
+
+test('Gradle commands: compile, tests, a project, one test, tasks in a project', () => {
+  const g = (job) => { const p = plan(root, { ...job, tool: 'gradle' }); return { reactor: path.relative(root, p.reactor), args: p.args.slice(p.args.indexOf(INIT_SCRIPT) + 1), label: p.label, modules: p.modules.map((m) => path.relative(root, m)) }; };
+  assert.deepEqual(g({ kind: 'compile', path: 'shop' }).args, ['classes', 'testClasses']);
+  assert.deepEqual(g({ kind: 'test', path: 'shop' }), { reactor: 'shop', args: ['test'], label: 'All tests', modules: [] });
+  assert.deepEqual(g({ kind: 'test', path: 'shop/core' }), { reactor: 'shop', args: [':core:test'], label: 'Tests in shop/core', modules: ['shop/core'] });
+  const one = g({ kind: 'test', path: 'shop/core/src/test/groovy/shop/ItemSpec.groovy', method: 'a feature [x: 1, #0]' });
+  assert.deepEqual(one.args, [':core:test', '--tests', 'shop.ItemSpec.a feature']);
+  assert.equal(one.label, 'ItemSpec.a feature');
+  assert.deepEqual(g({ kind: 'test', tests: [{ className: 'shop.ItemSpec', module: 'shop/core' }, { className: 'shop.app.AppTest', method: 'm', module: 'shop/app' }] }).args, [':core:test', '--tests', 'shop.ItemSpec', ':app:test', '--tests', 'shop.app.AppTest.m']);
+  assert.deepEqual(g({ kind: 'goals', goals: 'clean build :app:run', module: 'shop/core', options: { offline: true, skipTests: true } }), { reactor: 'shop', args: ['--offline', ':core:clean', ':core:build', ':app:run', '-x', 'test'], label: 'gradle clean build :app:run · :core', modules: [] });
+  assert.deepEqual(g({ kind: 'goals', goals: 'build', module: 'shop' }).args, ['build']); // the root: every project's
+  const debug = plan(root, { kind: 'test', path: 'shop/core', tool: 'gradle', debugPort: 5005 });
+  assert.ok(debug.args.includes('-PideDebugPort=5005'));
+  assert.throws(() => plan(root, { kind: 'goals', goals: ' ', module: 'shop', tool: 'gradle' }), /no tasks/);
+});
+
+test('gradle tasks --all, read', () => {
+  const out = `
+------------------------------------------------------------
+Tasks runnable from project ':app'
+------------------------------------------------------------
+
+Application tasks
+-----------------
+run - Runs this project as a JVM application
+
+Build tasks
+-----------
+assemble - Assembles the outputs of this project.
+build - Assembles and tests this project.
+
+Other tasks
+-----------
+app:compileJava - Compiles main Java source.
+prepareKotlinBuildScriptModel
+
+Rules
+-----
+Pattern: clean<TaskName>: Cleans the output files of a task.
+`;
+  assert.deepEqual(parseTasks(out).map((t) => `${t.group}/${t.name}/${t.path}/${t.description}`), [
+    'Application/run/run/Runs this project as a JVM application',
+    'Build/assemble/assemble/Assembles the outputs of this project.',
+    'Build/build/build/Assembles and tests this project.',
+    'Other/compileJava/app:compileJava/Compiles main Java source.',
+    'Other/prepareKotlinBuildScriptModel/prepareKotlinBuildScriptModel/',
+  ]);
+});
+
+test('javac errors as Gradle shows them, in the JDK’s language; Groovy’s', () => {
+  const ps = parseProblems([
+    '> Task :core:compileJava FAILED',
+    '/w/Item.java:12: Fehler: Symbol nicht gefunden',
+    '    public String getName() { return nam; }',
+    '                                     ^',
+    '  Symbol: Variable nam',
+    '  Ort: Klasse Item',
+    '/w/B.java:3: warning: [deprecation] old() in A has been deprecated',
+    '    a.old();',
+    '     ^',
+    '2 errors',
+    '/w/D.groovy: 12: Unexpected input: \'(\' @ line 12, column 42.',
+  ]);
+  assert.deepEqual(ps.map((p) => `${p.file}:${p.line}:${p.col}:${p.severity} ${p.message.replace(/\n/g, ' | ')}`), [
+    '/w/Item.java:12:38:1 Symbol nicht gefunden | Symbol: Variable nam | Ort: Klasse Item',
+    '/w/B.java:3:6:2 [deprecation] old() in A has been deprecated',
+    '/w/D.groovy:12:42:1 Unexpected input: \'(\'',
+  ]);
+});
+
+test('main classes in Gradle projects belong to their project', () => {
+  const m = mainClasses(root).find((x) => x.className === 'shop.app.Main');
+  assert.equal(m.module, 'shop/app');
+});

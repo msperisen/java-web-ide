@@ -48,8 +48,9 @@ export class Settings {
     const c = d.cafebabe;
     const cafe = v.found.cafebabe;
     const jd = v.found.jdtls;
-    const b = (this.draft.build ||= { maven: '', javaHome: '', args: '' });
+    const b = (this.draft.build ||= { maven: '', javaHome: '', args: '', gradle: '', gradleArgs: '' });
     const mvn = v.found.maven;
+    const gr = v.found.gradle;
     const field = (label, input, hint) => h('div', { class: 'st-row' }, h('label', {}, label), h('div', { class: 'st-ctl' }, input, hint ? h('div', { class: 'st-hint' }, hint) : null));
     const text = (obj, key, placeholder) => {
       const i = h('input', { value: obj[key] || '', placeholder, spellcheck: 'false' });
@@ -104,8 +105,12 @@ export class Settings {
         h('div', { class: 'st-row' }, h('label', {}, 'Found'), h('div', { class: 'st-ctl' }, mvn?.ok ? ok(true, `${mvn.version} · ${mvn.via}`) : ok(false, mvn?.problem || 'not looked for'))),
         field('Maven', text(b, 'maven', 'empty: the project’s mvnw, mvn on the PATH, a Maven in ~/.m2/wrapper'), 'a Maven folder or its mvn program'),
         field('Java for Maven', text(b, 'javaHome', 'JAVA_HOME'), 'the JDK your project builds with (its Java version, not necessarily the newest)'),
-        field('Arguments', text(b, 'args', 'e.g. -o -Pdev -s ~/.m2/work.xml'), 'added to every Maven run (compile and tests)')),
-      h('div', { class: 'dlg-foot' }, h('span', { title: v.file }, 'Saved for every IDE of yours. Changing the language server restarts it; Maven uses its settings from its next run.'), h('span', { class: 'spacer' }),
+        field('Arguments', text(b, 'args', 'e.g. -o -Pdev -s ~/.m2/work.xml'), 'added to every Maven run (compile and tests)'),
+        h('div', { class: 'st-section' }, 'Build (Gradle)'),
+        h('div', { class: 'st-row' }, h('label', {}, 'Found'), h('div', { class: 'st-ctl' }, gr?.ok ? ok(true, `${gr.version} · ${gr.via}`) : ok(false, gr?.problem || 'not looked for'))),
+        field('Gradle', text(b, 'gradle', 'empty: the build’s gradlew, gradle on the PATH, a Gradle in ~/.gradle/wrapper'), 'a Gradle folder or its gradle program'),
+        field('Arguments', text(b, 'gradleArgs', 'e.g. --offline -Penv=dev'), 'added to every Gradle run (compile, tests, tasks); Java: as for Maven')),
+      h('div', { class: 'dlg-foot' }, h('span', { title: v.file }, 'Saved for every IDE of yours. Changing the language server restarts it; Maven and Gradle use theirs from their next run.'), h('span', { class: 'spacer' }),
         h('button', { class: 'secondary', onclick: () => this.ide.dialogs.close() }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => this.save() }, 'Save')));
     this.drawRunning();

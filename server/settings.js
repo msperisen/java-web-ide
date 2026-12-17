@@ -1,6 +1,6 @@
 // The IDE's settings: one file for the user, read by every IDE (also the ones atf-web starts),
 // so they live on the server, not in the browser: the language server and its options, and how
-// Maven runs (builds and tests).
+// Maven and Gradle runs (builds and tests).
 //
 //   ~/.config/java-web-ide/settings.json   ($XDG_CONFIG_HOME, or JAVA_IDE_SETTINGS for the file)
 //
@@ -33,6 +33,8 @@ export const DEFAULTS = {
     maven: '', // a Maven folder or program; empty: the project's mvnw, mvn on the PATH, ~/.m2/wrapper's
     javaHome: '', // the JDK Maven runs with; empty: JAVA_HOME
     args: '', // more arguments for every run (-o, -Pdev, -s settings.xml, …)
+    gradle: '', // a Gradle folder or program; empty: the build's gradlew, gradle on the PATH, ~/.gradle/wrapper's
+    gradleArgs: '', // more arguments for every Gradle run (--offline, -Pprofile=dev, …)
   },
 };
 

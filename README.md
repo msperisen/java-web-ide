@@ -364,10 +364,31 @@ The profiles and toggles go with every Maven run of the IDE (also Compile and te
 Tests does not stop a test run from running its tests), kept per folder; the bottom line shows
 them (`Every run: -o -P ci`). A folder without a pom at the top shows the projects below it.
 
-**Maven: build and tests** – the *Build* tool window (⌘4, at the bottom) runs Maven and shows
-what came out (also of the Maven panel's goals: their tests, when they run any, as below). It uses the project's `mvnw`, else `mvn` on the PATH, else the newest Maven the
-wrapper downloaded to `~/.m2/wrapper`; Settings (⚙, *Build*) can name another one, the JDK it
-runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
+**Gradle** – *Gradle*, beside *Maven* on the stripe (each shows only in a folder with that kind of
+build), shows the folder's Gradle builds as IntelliJ does: each build with its **Tasks** and its
+**Projects** (from `settings.gradle`; a project the root build file configures needs no build file
+of its own), each project with its own tasks in Gradle's groups (*build*, *verification*,
+*application*, …: what `gradle tasks --all` lists, read when a project's Tasks are opened, kept
+until a build file changes). Double-click a task, or select several with ⌘/Ctrl-click and ▶ or
+Enter: `build` in `:core` runs `:core:build`, at the root every project's. *Run Gradle Task…*:
+any tasks and options (`dependencies --configuration runtimeClasspath`, `bootRun`, `--info`), in a
+project. **⟳** reads the builds again and has the language server import them again;
+**Offline** (`--offline`) and **Skip Tests** (`-x test`) are the Maven panel's toggles (one set for
+both tools); **■** stops the build. Double-click a project opens its build file.
+
+**Maven and Gradle: build and tests** – the *Build* tool window (⌘4, at the bottom) runs Maven or
+Gradle, whichever builds the file or folder (the nearest `pom.xml` or `build.gradle` /
+`settings.gradle`), and shows what came out (also of the panels' goals and tasks: their tests,
+when they run any, as below). It uses the project's `mvnw` / `gradlew`, else `mvn` / `gradle` on
+the PATH, else the newest one the wrapper downloaded (`~/.m2/wrapper`, `~/.gradle/wrapper`);
+Settings (⚙, *Build*) can name another one, the JDK they run with and arguments for every run
+(`-o`, `-Pdev`, `-s settings.xml`; for Gradle `--offline`, `-Penv=dev`). Gradle runs with the
+IDE's init script (`server/ide-init.gradle`, `-I`): it changes nothing in the build, it announces
+the test classes as they run, shows what tests print, always runs the tests asked for (not *up to
+date*), makes the test JVM wait for the debugger with *Debug*, and adds the task `ideClasspath`
+that *Run* uses. The descriptions below say Maven; with Gradle the commands are `gradle classes
+testClasses`, `gradle :core:test --tests 'shop.DiscountsSpec.a feature'` (with `--continue`), and
+the results come from `build/test-results`.
 
 - **Compile** (⌘F9, `mvn test-compile`): main and test code. Each compile error (javac in any
   language, Groovy) goes to *Problems* (tagged `maven`) and into the editor as a marker, linked to
@@ -400,8 +421,8 @@ output that is still coming; Enter / ⇧Enter or ↓ / ↑ go to the next / prev
 case, *.\** takes a regular expression, Esc closes. Selected text (one line) is what it looks
 for. In the editor ⌘F stays the editor's own find.
 
-Results come from Surefire's (and Failsafe's) XML reports, read while Maven runs: those written
-by this run only. Gradle is not supported yet.
+Results come from Surefire's (and Failsafe's) XML reports, or Gradle's (`build/test-results/<task>`,
+the same format), read while the build runs: those written by this run only.
 
 **Run applications** – the *Run* tool window (at the bottom) runs the project's applications: a
 Spring Boot application or any class with a `main` (Java or Groovy). ▶ *Run* and *Debug* above
@@ -411,7 +432,8 @@ found under `src/main` are offered), its module, program arguments, JVM options,
 (`NAME=value OTHER="two words"`) and Spring profiles (`-Dspring.profiles.active`); they are kept
 per project in this browser. A run has two steps: Maven compiles the module with the modules it
 uses and writes its classpath (`compile dependency:build-classpath -pl <module> -am`, with the
-Maven panel's offline and profiles and the Build settings), then `java -cp …` runs it in the
+Maven panel's offline and profiles and the Build settings; with Gradle `:<project>:ideClasspath`,
+which builds the project and gives its runtime classpath), then `java -cp …` runs it in the
 module's folder (with the Build settings' JDK). Several applications can run at once, each with
 its output (stack traces and file names link to the code); ■ stops one, ↻ restarts it, the same
 configuration started again stops its earlier run first.
@@ -419,7 +441,8 @@ configuration started again stops its earlier run first.
 **Debug** – *Debug* (on a run configuration, above a `main`, above a test or a test class, in a
 test's menu in the Build window) starts the program with the JVM waiting for the debugger; the
 IDE's debugger attaches, places the breakpoints and lets it go. For tests Maven runs as usual and
-the test JVM waits (`-Dmaven.surefire.debug`); the debugger attaches once Maven has compiled.
+the test JVM waits (`-Dmaven.surefire.debug`; with Gradle `-PideDebugPort`, read by the IDE's init
+script); the debugger attaches once the build has compiled.
 - **Breakpoints**: click in the narrow strip right of the line numbers (or ⌘F8). They move with the
   lines while you edit, are kept for the project (also in this browser, so they survive a restart
   of the IDE), and every debug session gets them, also ones set while it runs. Grey: not placed
@@ -465,8 +488,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
 | | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
-| Maven: Compile | ⌘F9 | | Maven: Run Test at Cursor | ⌃⇧R |
-| Maven: Run Again | ⇧⌘F9 | | Build tool window | ⌘4 |
+| Build: Compile | ⌘F9 | | Run Test at Cursor | ⌃⇧R |
+| Build: Run Again | ⇧⌘F9 | | Build tool window | ⌘4 |
 | Debug: toggle breakpoint | ⌘F8 | | Debug tool window | ⌘5 |
 | Debug: resume / step over | F9 / F8 | | Debug: step into / step out | F7 / ⇧F8 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
@@ -614,10 +637,11 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/mr/local?number=` | | your checkout next to the MR: on its branch, commits ahead / behind, uncommitted files |
 | `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
 | `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
-| `GET /api/build` | | the last Maven run: what ran, its output (the end), compile errors, test results |
+| `GET /api/build` | | the last Maven or Gradle run: what ran (`tool`), its output (the end), compile errors, test results |
 | `GET /api/maven/projects` · `POST /api/maven/reload` | | the poms' projects, modules and profiles (reload: and the language server imports them again) |
-| `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test \| goals, scope?: all, path?, method?, tests?: [{className, method?, module?}], goals?, module?, alsoMake?, options?: {offline, skipTests, profiles}, replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
-| `POST /api/build/command` | as `/api/build/run` | `{line, cwd, cmd}`: what it would run (nothing runs) |
+| `GET /api/gradle/projects` · `GET /api/gradle/tasks?build=&project=` · `POST /api/gradle/reload` | `fresh=1`: list them again | the Gradle builds and their projects · a project's tasks (`gradle tasks --all`) · read again (and the language server imports them again) |
+| `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test \| goals, tool?: maven \| gradle, scope?: all, path?, method?, tests?: [{className, method?, module?}], goals?, module?, alsoMake?, options?: {offline, skipTests, profiles}, replace?}` | the run (by the nearest build file, or `tool`: a panel's); its output, the class running, compile errors, results and its end come as `build` messages · stopped |
+| `POST /api/build/command` | as `/api/build/run` | `{line, cwd, cmd, tool}`: what it would run (nothing runs) |
 | `GET /api/build/where?classes=` | comma-separated class names | `{class: {path, line}}`: where they are in the project |
 | `GET /api/run` · `GET /api/run/mains` · `GET /api/run/output?id=` | | the runs and the debugger's state · the classes that can run · a run's output |
 | `POST /api/run/start` · `/stop` · `/remove` | `{config: {name, mainClass, module, args, vmArgs, env, profiles}, debug?, options?}` · `{id}` · `{id}` | the runs; output, status and end come as `run` messages |
@@ -666,17 +690,19 @@ java-web-ide/
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
-│   ├── maven.js          Maven: which one, the poms, what a run runs, its output and Surefire's reports
+│   ├── maven.js          builds and tests: which tool, the poms, what a run runs, its output and the test reports
+│   ├── gradle.js         Gradle: which one, the builds' projects, its commands, `gradle tasks`
+│   ├── ide-init.gradle   the init script every Gradle run of the IDE gets
 │   ├── run.js            applications: what can run, run configurations, their processes and output
 │   ├── debug.js          debug sessions (the adapter's process) and the breakpoints
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown, intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index, git, ai, forge, lsp, maven, run-debug, review-merge (*.test.js)
+└── test/                index, git, ai, forge, lsp, maven, gradle, run-debug, review-merge (*.test.js)
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
@@ -716,8 +742,8 @@ Feature requests to build: [FEATURES.md](FEATURES.md) (and the repository's issu
   library types; the language server covers that.
 * Rename, quick fixes, formatting and diagnostics require a language server (jdtls or cafebabe).
 * Git has no blame/annotate, no staging of single hunks, no merge-conflict resolver (conflicted
-  files are shown; resolve them in the editor), no stash UI. No run/debug of the application (Maven builds and runs tests, see above), no debugger, no
-  "Replace in Files". Gradle builds are not run yet.
+  files are shown; resolve them in the editor), no stash UI. No
+  "Replace in Files".
 * Very large monorepos: the index is in memory and rebuilt at start-up; persisting it and
   making the tree virtualised would be the next optimisations.
 * `application.yml`/`.properties` get Spring support (completion, hover, diagnostics) only

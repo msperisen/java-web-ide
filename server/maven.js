@@ -1,5 +1,8 @@
-// Maven builds and tests for the IDE: compile (a syntax and type check of main and test code),
-// and test runs (everything, a folder, a class, one test, or a list such as the failed ones).
+// Maven and Gradle builds and tests for the IDE: compile (a syntax and type check of main and
+// test code), test runs (everything, a folder, a class, one test, or a list such as the failed
+// ones), and goals or tasks from the Maven and Gradle panels. Which of the two runs a job: the
+// build file nearest to what it runs (pom.xml, build.gradle / settings.gradle), or the panel's
+// own (server/gradle.js has Gradle's side: its command, projects and tasks).
 //
 // Which Maven: the Build setting, else the project's ./mvnw, else `mvn` on the PATH, else the
 // newest Maven the wrapper downloaded into ~/.m2/wrapper/dists. One job at a time per IDE; its
@@ -16,6 +19,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { findGradle, gradleRootOf, gradlePlan, isGradleDir, gradleProjectOf, isGradleProject, projectPath } from './gradle.js';
 
 const MAX_LINES = 20000;
 const SRC_EXT = /\.(java|groovy|kt)$/;
@@ -74,12 +78,31 @@ export function reactorOf(root, dir = root) {
   for (let d = path.resolve(dir); d.startsWith(root) && d !== path.dirname(d); d = path.dirname(d)) if (fs.existsSync(path.join(d, 'pom.xml'))) best = d;
   return best;
 }
-/** The module of a file or folder: the nearest folder with a pom.xml at or above it. */
+/** The module of a file or folder: the nearest folder with a pom.xml at or above it, else its Gradle project. */
 export function moduleOf(root, p) {
   let d = path.resolve(p);
   try { if (!fs.statSync(d).isDirectory()) d = path.dirname(d); } catch { d = path.dirname(d); }
   for (; d.startsWith(root); d = path.dirname(d)) { if (fs.existsSync(path.join(d, 'pom.xml'))) return d; if (d === root) break; }
-  return null;
+  return gradleProjectOf(root, p);
+}
+/**
+ * Which tool builds `p` (a file or folder): 'maven' or 'gradle', by the nearest build file at or
+ * above it; `wanted` (a panel's) wins when the project has that build. null: neither.
+ */
+export function toolFor(root, p = root, wanted = null) {
+  const abs = path.resolve(root, p || '.');
+  if (wanted === 'gradle' && gradleRootOf(root, abs)) return 'gradle';
+  if (wanted === 'maven' && reactorOf(root, abs)) return 'maven';
+  let d = abs;
+  try { if (!fs.statSync(d).isDirectory()) d = path.dirname(d); } catch { d = path.dirname(d); }
+  for (; d === root || d.startsWith(root + path.sep); d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'pom.xml'))) return 'maven';
+    if (isGradleDir(d)) return 'gradle';
+    if (d === root) break;
+  }
+  // a folder above the builds (the IDE opened on a folder of projects): what is in it
+  if (reactorOf(root, abs)) return 'maven';
+  return gradleRootOf(root, abs) ? 'gradle' : null;
 }
 
 /**
@@ -228,6 +251,7 @@ export function testFilter(tests) {
  * {kind: 'test', path, method}, {kind: 'test', tests: [{className, method?, module?|file?}]}.
  */
 export function plan(root, job, extraArgs = '') {
+  if (job.tool === 'gradle') return planGradle(root, job, extraArgs);
   const base = ['-B', '-ntp', ...splitArgs(extraArgs), ...optionArgs(job.options, job.kind)];
   if (job.kind === 'goals') {
     const goals = splitArgs(job.goals);
@@ -271,6 +295,37 @@ export function plan(root, job, extraArgs = '') {
   const pl = modules.length ? ['-pl', modules.map((m) => path.relative(reactor, m)).join(','), '-am'] : [];
   return { reactor, args: [...base, 'test', ...pl, `-Dtest=${testFilter(tests)}`, ...testArgs], modules, label, planned: tests.map((t) => ({ className: t.className, method: t.method ? featureOf(t.method) : null, module: t.module })) };
 }
+/** A job for Gradle: what plan() does for Maven (the tests found the same way). */
+function planGradle(root, job, extraArgs) {
+  const opts = { extraArgs: splitArgs(extraArgs) };
+  const where = path.resolve(root, (job.kind === 'goals' ? job.module : job.path) || job.tests?.[0]?.module || (job.tests?.[0]?.file ? path.dirname(job.tests[0].file) : '.'));
+  if (!inside(root, where)) throw httpError(400, 'outside the project');
+  const buildRoot = gradleRootOf(root, where) || gradleRootOf(root, root);
+  if (!buildRoot) throw httpError(400, 'no build.gradle in this project: this runs with Gradle');
+  if (job.kind === 'goals') return gradlePlan(buildRoot, { ...job, moduleDir: where }, opts);
+  if (job.kind === 'compile') return gradlePlan(buildRoot, job, opts);
+  let tests;
+  let label;
+  if (job.tests) {
+    tests = job.tests.map((t) => ({ className: String(t.className), method: t.method ? featureOf(String(t.method)) : null, module: inside(root, t.module ? path.resolve(root, t.module) : t.file ? moduleOf(root, path.resolve(root, t.file)) : null) || buildRoot }));
+    label = tests.length === 1 ? `${simple(tests[0].className)}${tests[0].method ? '.' + tests[0].method : ''}` : `${tests.length} tests`;
+  } else {
+    if (job.scope === 'all' || where === buildRoot || where === root) return gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, label: 'All tests' });
+    // a project's folder: its test task, as its build has it
+    if (isGradleProject(root, where)) {
+      const pp = projectPath(buildRoot, where);
+      const p = gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, label: `Tests in ${path.relative(root, where)}` });
+      p.args[p.args.length - 1] = `${pp}:test`;
+      p.modules = [where];
+      return p;
+    }
+    const found = testsIn(root, where);
+    if (!found.length) throw httpError(400, `no tests in ${path.relative(root, where) || 'the project'} (JUnit @Test or Spock specifications under src/test)`);
+    tests = found.map((t) => ({ ...t, module: t.module || buildRoot, method: job.method ? featureOf(job.method) : null }));
+    label = job.method ? `${simple(tests[0].className)}.${featureOf(job.method)}` : fs.statSync(where).isDirectory() ? `Tests in ${path.relative(root, where)}` : simple(tests[0].className);
+  }
+  return gradlePlan(buildRoot, job, { ...opts, tests, label });
+}
 const simple = (c) => String(c).split('.').pop();
 const inside = (root, p) => (p && (p === root || p.startsWith(root + path.sep)) ? p : null);
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
@@ -281,6 +336,8 @@ function httpError(status, message) { return Object.assign(new Error(message), {
  * its indented lines after it), Groovy's `/f.groovy: 18: text @ line 18, column 10.`. Each
  * once (Maven repeats them in its summary). [{file (absolute), line, col, severity: 1 | 2, message}]
  */
+const JAVAC_PLAIN = /^(\/[^:]+\.java):(\d+): ([^\s:/][^:/]{0,24}): (.*)$/;
+const WARNING_WORD = /warn|avert|avvert|advert|aviso|ostrzeż|varov|警告|경고|предупр/i;
 export function parseProblems(lines) {
   const out = [];
   const seen = new Set();
@@ -290,6 +347,16 @@ export function parseProblems(lines) {
     const l = lines[i];
     let m = /^\[(ERROR|WARNING)\] (\/[^:\[]+\.(?:java|kt)):\[(\d+),(\d+)\] (.*)$/.exec(l);
     if (m) { cur && add(cur); cur = { file: m[2], line: +m[3], col: +m[4], severity: m[1] === 'ERROR' ? 1 : 2, message: m[5].trim() }; continue; }
+    // javac as Gradle shows it: `/f.java:12: error: text` (the word in the JDK's language:
+    // Fehler, erreur, …), the source line, a caret under the column
+    m = JAVAC_PLAIN.exec(l);
+    if (m) {
+      cur && add(cur);
+      cur = { file: m[1], line: +m[2], col: 1, severity: WARNING_WORD.test(m[3]) ? 2 : 1, message: m[4].trim() };
+      const caret = /^(\s*)\^\s*$/.exec(lines[i + 2] || '');
+      if (caret) { cur.col = caret[1].length + 1; i += 2; }
+      continue;
+    }
     m = /^(?:\[(?:ERROR|WARNING)\] )?(\/[^:]+\.(?:groovy|gvy|gy)): (\d+): (.*?)(?:\s*@ line (\d+), column (\d+)\.)?\s*$/.exec(l);
     if (m) {
       cur && add(cur);
@@ -341,7 +408,7 @@ export function parseReport(xml) {
 export function shellQuote(a) { return /^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, `'\\''`)}'`; }
 /** A command as a line to paste into a terminal in `cwd`: [JAVA_HOME=…] program args (the project's wrapper as ./mvnw). */
 export function shellLine(cmd, cwd, javaHome = '') {
-  const words = cmd.map((a) => (a === path.join(cwd, 'mvnw') ? './mvnw' : a));
+  const words = cmd.map((a) => (a === path.join(cwd, 'mvnw') ? './mvnw' : a === path.join(cwd, 'gradlew') ? './gradlew' : a));
   return `${javaHome ? `JAVA_HOME=${shellQuote(javaHome)} ` : ''}${words.map(shellQuote).join(' ')}`;
 }
 
@@ -363,7 +430,7 @@ export class Maven {
   }
   meta() {
     const j = this.job;
-    return { id: j.id, kind: j.kind, debug: !!j.request?.debugPort, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
+    return { id: j.id, kind: j.kind, tool: j.tool, debug: !!j.request?.debugPort, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
   }
   /**
    * What a request runs, without running it: {cmd, cwd, line (for a terminal in cwd), javaHome,
@@ -371,14 +438,26 @@ export class Maven {
    */
   command(request) {
     const s = this.settings() || {};
+    const where = request.kind === 'goals' ? request.module : request.path || request.tests?.[0]?.module || request.tests?.[0]?.file;
+    const tool = toolFor(this.root, where || '.', request.tool);
+    if (!tool) throw httpError(400, 'no pom.xml or build.gradle in this project: builds and tests run with Maven or Gradle');
+    request = { ...request, tool };
+    const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
+    if (tool === 'gradle') {
+      const p = plan(this.root, request, s.gradleArgs);
+      const g = findGradle(p.reactor, s.gradle);
+      if (g.problem) throw httpError(400, g.problem);
+      // --continue: the other projects' tests also run when one project's fail
+      const cmd = [...g.cmd, ...(request.kind === 'test' ? ['--continue'] : []), ...p.args];
+      return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn: g };
+    }
     const p = plan(this.root, request, s.args);
     const mvn = findMaven(p.reactor, s.maven);
     if (mvn.problem) throw httpError(400, mvn.problem);
-    const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
     // Debug: the test JVM waits for the debugger on this port (server/debug.js attaches)
     const debug = request.debugPort ? [`-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${request.debugPort}`] : [];
     const cmd = [...mvn.cmd, ...p.args, ...debug];
-    return { cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn };
+    return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn };
   }
   /** Starts a job; one at a time (`replace`: the running one is stopped first). */
   async run(request, { replace = false } = {}) {
@@ -391,7 +470,7 @@ export class Maven {
     const env = { ...process.env };
     if (c.javaHome) { env.JAVA_HOME = c.javaHome; env.PATH = `${path.join(env.JAVA_HOME, 'bin')}${path.delimiter}${env.PATH}`; }
     const j = this.job = {
-      id: Date.now().toString(36), kind: request.kind, label: p.label, request, cmd: c.cmd, cwd: c.cwd, line: c.line, via: c.mvn.via,
+      id: Date.now().toString(36), kind: request.kind, tool: c.tool, label: p.label, request, cmd: c.cmd, cwd: c.cwd, line: c.line, via: c.mvn.via,
       started: Date.now(), status: 'running', lines: [], problems: [], results: new Map(), planned: p.planned, logs: new Map(), modules: p.modules, running: null, reportsSeen: new Map(),
     };
     this.send({ kind: 'start', job: this.meta(), planned: j.planned });
@@ -426,12 +505,12 @@ export class Maven {
     if (j.lines.length >= MAX_LINES) { if (j.lines.length === MAX_LINES) { j.lines.push('[ide] … the output goes on; the IDE keeps the first lines only'); pending.push(j.lines.at(-1)); } return; }
     j.lines.push(l);
     pending.push(l);
-    const run = /^\[INFO\] Running (\S+)\s*$/.exec(l);
+    const run = /^\[(?:INFO|IDE)\] Running (\S+)\s*$/.exec(l);
     if (run) { j.running = { className: run[1], from: j.lines.length }; this.send({ kind: 'running', id: j.id, className: run[1] }); return; }
-    const end = /^\[(?:INFO|ERROR|WARNING)\] Tests run: .* in (\S+)\s*$/.exec(l);
+    const end = /^\[(?:INFO|ERROR|WARNING)\] Tests run: .* in (\S+)\s*$/.exec(l) || /^\[IDE\] Finished (\S+)\s*$/.exec(l);
     if (end && j.running?.className === end[1]) { j.logs.set(end[1], j.lines.slice(j.running.from - 1, j.lines.length).join('\n')); j.running = null; }
     // compile errors as they come (javac lists them before the summary)
-    if (/\.(java|kt):\[\d+,\d+\]|\.(groovy|gvy|gy): \d+: |@ line \d+, column \d+\./.test(l) || (j.problems.length && /^\[(ERROR|WARNING)\]\s{2,}/.test(l))) {
+    if (/\.(java|kt):\[\d+,\d+\]|\.java:\d+: [^\s:/][^:/]{0,24}: |\.(groovy|gvy|gy): \d+: |@ line \d+, column \d+\./.test(l) || (j.problems.length && /^\[(ERROR|WARNING)\]\s{2,}/.test(l))) {
       clearTimeout(j.probTimer);
       j.probTimer = setTimeout(() => this.problems(j), 150);
     }
@@ -443,23 +522,32 @@ export class Maven {
   }
   /** The reports written since the job started: new results to the pages. */
   scanReports(j) {
-    const dirs = new Set();
+    const dirs = new Map(); // a folder of reports -> its module
+    // Maven: <module>/target/surefire-reports; Gradle: <project>/build/test-results/<test task>
+    const add = (m) => {
+      if (j.tool === 'gradle') {
+        const base = path.join(m, 'build', 'test-results');
+        let ents; try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) if (e.isDirectory()) dirs.set(path.join(base, e.name), m);
+      } else for (const d of ['surefire-reports', 'failsafe-reports']) dirs.set(path.join(m, 'target', d), m);
+    };
     const mods = j.modules.length ? j.modules : [j.cwd];
-    for (const m of mods) for (const d of ['surefire-reports', 'failsafe-reports']) dirs.add(path.join(m, 'target', d));
+    mods.forEach(add);
     // a run of the whole project: every module's reports
     if (!j.modules.length) {
+      const out = j.tool === 'gradle' ? 'build' : 'target';
       const walk = (d, depth) => {
         let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
         for (const e of ents) {
           if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'src') continue;
           const f = path.join(d, e.name);
-          if (e.name === 'target') { dirs.add(path.join(f, 'surefire-reports')); dirs.add(path.join(f, 'failsafe-reports')); } else if (depth < 6) walk(f, depth + 1);
+          if (e.name === out) add(d); else if (depth < 6) walk(f, depth + 1);
         }
       };
       walk(j.cwd, 0);
     }
     const changed = [];
-    for (const d of dirs) {
+    for (const [d, module] of dirs) {
       let files; try { files = fs.readdirSync(d); } catch { continue; }
       for (const f of files) {
         if (!/^TEST-.*\.xml$/.test(f)) continue;
@@ -469,7 +557,6 @@ export class Maven {
         let r; try { r = parseReport(fs.readFileSync(file, 'utf8')); } catch { continue; }
         if (!r) continue; // still being written
         j.reportsSeen.set(file, st.mtimeMs);
-        const module = path.dirname(path.dirname(d));
         const res = { ...r, module: path.relative(this.root, module) || '.', log: j.logs.get(r.className) || null };
         j.results.set(`${res.module}:${r.className}`, res);
         changed.push(res);
@@ -481,7 +568,7 @@ export class Maven {
     if (j.status !== 'running') return;
     this.scanReports(j);
     clearTimeout(j.probTimer);
-    if (j.lines.some((l) => /\.(java|kt):\[\d+,\d+\]|\.(groovy|gvy|gy): \d+: /.test(l))) this.problems(j);
+    if (j.lines.some((l) => /\.(java|kt):\[\d+,\d+\]|\.java:\d+: [^\s:/][^:/]{0,24}: |\.(groovy|gvy|gy): \d+: /.test(l))) this.problems(j);
     // logs of classes that came after their report
     for (const r of j.results.values()) if (!r.log && j.logs.has(r.className)) r.log = j.logs.get(r.className);
     const all = [...j.results.values()].flatMap((r) => r.tests);

@@ -4,14 +4,17 @@
 //
 // A run has two steps: Maven compiles the module (with the modules it needs: -pl <it> -am) and
 // writes its classpath (dependency:build-classpath, the runtime scope), then `java -cp
-// <module>/target/classes:<classpath> <mainClass>` runs it in the module's folder. With Debug the
-// JVM waits for the debugger (server/debug.js), which attaches, sets the breakpoints and lets it go.
+// <module>/target/classes:<classpath> <mainClass>` runs it in the module's folder. With Gradle,
+// the IDE's init script's task `ideClasspath` builds the project and prints its runtime classpath
+// (its classes and resources first). With Debug the JVM waits for the debugger
+// (server/debug.js), which attaches, sets the breakpoints and lets it go.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findMaven, reactorOf, moduleOf, splitArgs, optionArgs, shellLine } from './maven.js';
+import { findMaven, reactorOf, moduleOf, splitArgs, optionArgs, shellLine, toolFor } from './maven.js';
+import { findGradle, gradleRootOf, projectPath, taskOf, INIT_SCRIPT } from './gradle.js';
 import { freePort, jdwpArg, javaBin } from './debug.js';
 
 const MAX_LINES = 20000;
@@ -82,17 +85,32 @@ export class Runner {
     if (!r) throw Object.assign(new Error('no such run'), { status: 404 });
     return { id, lines: r.lines.slice(-5000), firstLine: Math.max(0, r.lines.length - 5000) };
   }
-  /** Where the module is and which Maven builds it. */
+  /** Where the module is and which Maven (or Gradle) builds it. */
   where(config) {
     const s = this.settings() || {};
     const mod = path.resolve(this.root, config.module || '.');
     if (mod !== this.root && !mod.startsWith(this.root + path.sep)) throw Object.assign(new Error('the module is outside the project'), { status: 400 });
+    const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
+    const tool = toolFor(this.root, mod);
+    if (tool === 'gradle') {
+      const reactor = gradleRootOf(this.root, mod);
+      const g = findGradle(reactor, s.gradle);
+      if (g.problem) throw Object.assign(new Error(g.problem), { status: 400 });
+      return { s, mod, reactor, tool, mvn: g, javaHome };
+    }
     const reactor = reactorOf(this.root, mod);
-    if (!reactor) throw Object.assign(new Error('no pom.xml: applications are built with Maven'), { status: 400 });
+    if (!reactor) throw Object.assign(new Error('no pom.xml or build.gradle: applications are built with Maven or Gradle'), { status: 400 });
     const mvn = findMaven(reactor, s.maven);
     if (mvn.problem) throw Object.assign(new Error(mvn.problem), { status: 400 });
-    const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
-    return { s, mod, reactor, mvn, javaHome };
+    return { s, mod, reactor, tool: 'maven', mvn, javaHome };
+  }
+  /** Gradle: builds the project and reads its runtime classpath (`IDE-CLASSPATH=…`); null when the build failed. */
+  async gradleClasspath(r, w, env, options) {
+    const args = ['--console=plain', '-I', INIT_SCRIPT, ...splitArgs(w.s.gradleArgs), ...(options.offline ? ['--offline'] : []), taskOf(projectPath(w.reactor, w.mod), 'ideClasspath')];
+    this.out(r, `[ide] ${shellLine([...w.mvn.cmd, ...args], w.reactor, w.javaHome)}`);
+    let cp = null;
+    const code = await this.exec(r, [...w.mvn.cmd, ...args], { cwd: w.reactor, env, take: (l) => { const m = /^IDE-CLASSPATH=(.*)$/.exec(l); if (m) { cp = m[1]; return true; } return false; } });
+    return code === 0 && cp !== null ? cp.split(path.delimiter).filter(Boolean) : null;
   }
   async start(config, { debug = false, options = {} } = {}) {
     config = normalizeConfig(config);
@@ -105,19 +123,28 @@ export class Runner {
     this.trim();
     this.send({ kind: 'start', run: this.meta(r) });
     // 1. compile, and the classpath
-    const modRel = path.relative(w.reactor, w.mod);
-    const mvnArgs = ['-B', '-ntp', ...splitArgs(w.s.args), ...optionArgs(options, 'run'), 'compile', 'dependency:build-classpath', `-Dmdep.outputFile=${CP_FILE}`, '-Dmdep.includeScope=runtime', ...(modRel ? ['-pl', modRel, '-am'] : [])];
     const env = { ...process.env };
     if (w.javaHome) { env.JAVA_HOME = w.javaHome; env.PATH = `${path.join(w.javaHome, 'bin')}${path.delimiter}${env.PATH}`; }
-    const cpFile = path.join(w.mod, CP_FILE);
-    try { fs.rmSync(cpFile, { force: true }); } catch { /* */ }
-    this.out(r, `[ide] ${shellLine([...w.mvn.cmd, ...mvnArgs], w.reactor, w.javaHome)}`);
-    const code = await this.exec(r, [...w.mvn.cmd, ...mvnArgs], { cwd: w.reactor, env, quiet: /^\[INFO\] (Download|---|\s*$)/ });
-    if (r.status !== 'running') return this.meta(r);
-    if (r.stopping) return this.finish(r, code, 'stopped');
-    if (code !== 0 || !fs.existsSync(cpFile)) return this.finish(r, code || 1, 'the build failed: the application did not start');
+    let classpath;
+    if (w.tool === 'gradle') {
+      classpath = await this.gradleClasspath(r, w, env, options);
+      if (r.status !== 'running') return this.meta(r);
+      if (r.stopping) return this.finish(r, 143, 'stopped');
+      if (!classpath) return this.finish(r, 1, 'the build failed: the application did not start');
+    } else {
+      const modRel = path.relative(w.reactor, w.mod);
+      const mvnArgs = ['-B', '-ntp', ...splitArgs(w.s.args), ...optionArgs(options, 'run'), 'compile', 'dependency:build-classpath', `-Dmdep.outputFile=${CP_FILE}`, '-Dmdep.includeScope=runtime', ...(modRel ? ['-pl', modRel, '-am'] : [])];
+      const cpFile = path.join(w.mod, CP_FILE);
+      try { fs.rmSync(cpFile, { force: true }); } catch { /* */ }
+      this.out(r, `[ide] ${shellLine([...w.mvn.cmd, ...mvnArgs], w.reactor, w.javaHome)}`);
+      const code = await this.exec(r, [...w.mvn.cmd, ...mvnArgs], { cwd: w.reactor, env, quiet: /^\[INFO\] (Download|---|\s*$)/ });
+      if (r.status !== 'running') return this.meta(r);
+      if (r.stopping) return this.finish(r, code, 'stopped');
+      if (code !== 0 || !fs.existsSync(cpFile)) return this.finish(r, code || 1, 'the build failed: the application did not start');
+      classpath = [path.join(w.mod, 'target', 'classes'), ...fs.readFileSync(cpFile, 'utf8').trim().split(path.delimiter).filter(Boolean)];
+    }
     // 2. run it
-    const cp = [path.join(w.mod, 'target', 'classes'), ...fs.readFileSync(cpFile, 'utf8').trim().split(path.delimiter).filter(Boolean)].join(path.delimiter);
+    const cp = classpath.join(path.delimiter);
     const port = debug ? await freePort() : null;
     const vm = [...(port ? [jdwpArg(port)] : []), ...splitArgs(config.vmArgs), ...(config.profiles ? [`-Dspring.profiles.active=${config.profiles}`] : [])];
     const cmd = [javaBin(w.javaHome), ...vm, '-cp', cp, config.mainClass, ...splitArgs(config.args)];
@@ -130,7 +157,7 @@ export class Runner {
     return this.finish(r, exit, r.stopping ? 'stopped' : `exited with code ${exit}`);
   }
   /** Runs a process of the run; resolves with its exit code. */
-  exec(r, cmd, { cwd, env, quiet = null }) {
+  exec(r, cmd, { cwd, env, quiet = null, take = null }) {
     return new Promise((resolve) => {
       let proc;
       try { proc = spawn(cmd[0], cmd.slice(1), { cwd, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { this.out(r, `[ide] ${e.message}`); return resolve(-1); }
@@ -139,12 +166,12 @@ export class Runner {
       const onData = (d) => {
         const parts = (partial + d.toString('utf8')).split(/\r?\n/);
         partial = parts.pop();
-        for (const l of parts) if (!quiet || !quiet.test(l)) this.out(r, l);
+        for (const l of parts) if ((!quiet || !quiet.test(l)) && !take?.(l)) this.out(r, l);
       };
       proc.stdout.on('data', onData);
       proc.stderr.on('data', onData);
       proc.on('error', (e) => this.out(r, `[ide] ${e.message}`));
-      proc.on('close', (code, signal) => { if (partial) this.out(r, partial); r.proc = null; this.flush(r); resolve(code ?? (signal ? 143 : -1)); });
+      proc.on('close', (code, signal) => { if (partial && !take?.(partial)) this.out(r, partial); r.proc = null; this.flush(r); resolve(code ?? (signal ? 143 : -1)); });
     });
   }
   out(r, l) {

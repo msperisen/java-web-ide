@@ -28,6 +28,7 @@ import * as AI from './ai.js';
 import * as F from './forge.js';
 import { execFile } from 'node:child_process';
 import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
+import { gradleBuilds, gradleRootOf, findGradle, gradleVersion, listTasks } from './gradle.js';
 import { Runner, mainClasses } from './run.js';
 import { Debugger, freePort } from './debug.js';
 
@@ -137,6 +138,7 @@ function wireWorkspace() {
       else { try { index.update(ev.path, await fsp.readFile(path.join(ws.root, ev.path), 'utf8')); } catch { /* */ } }
     }
     batch.push(ev);
+    if (/(^|\/)(build|settings)\.gradle(\.kts)?$|(^|\/)gradle\.properties$/.test(ev.path)) gradleTasks.clear();
     clearTimeout(timer);
     timer = setTimeout(() => {
       const evs = batch.splice(0);
@@ -452,10 +454,11 @@ app.get('/api/build', route(() => maven.state()));
 /** A run's request from a page: compile, a test run, goals; with the Maven panel's options. */
 function buildJob(b) {
   const kind = ['compile', 'goals'].includes(b.kind) ? b.kind : 'test';
+  const tool = ['maven', 'gradle'].includes(b.tool) ? b.tool : null; // a panel's; else the nearest build file's
   const options = b.options && typeof b.options === 'object' ? { offline: !!b.options.offline, skipTests: !!b.options.skipTests, profiles: Array.isArray(b.options.profiles) ? b.options.profiles.slice(0, 100) : [] } : {};
   const job = kind === 'goals'
-    ? { kind, goals: String(b.goals || ''), module: b.module || null, alsoMake: !!b.alsoMake, options }
-    : { kind, scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null, options };
+    ? { kind, tool, goals: String(b.goals || ''), module: b.module || null, alsoMake: !!b.alsoMake, options }
+    : { kind, tool, scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null, options };
   return job;
 }
 app.post('/api/build/run', route(async (req) => {
@@ -467,7 +470,7 @@ app.post('/api/build/run', route(async (req) => {
   return meta;
 }));
 // what a run would run, as a line for a terminal (Copy Maven Command)
-app.post('/api/build/command', route((req) => { const c = maven.command(buildJob(req.body || {})); return { line: c.line, cwd: c.cwd, cmd: c.cmd }; }));
+app.post('/api/build/command', route((req) => { const c = maven.command(buildJob(req.body || {})); return { line: c.line, cwd: c.cwd, cmd: c.cmd, tool: c.tool }; }));
 // the Maven panel: the poms' projects, modules and profiles; Reload also has the language server
 // import the project again (cafebabe), or read its build files again (jdtls)
 app.get('/api/maven/projects', route(() => ({ projects: mavenProjects(ws.root) })));
@@ -486,6 +489,45 @@ app.post('/api/maven/reload', route(() => {
     server = 'jdtls reads the poms again';
   }
   return { projects, server };
+}));
+// the Gradle panel: the builds and their projects (settings.gradle), and a project's tasks as
+// Gradle lists them (`gradle tasks --all`: it configures the build, so it is read once and kept
+// until a build file changes or Reload)
+const gradleTasks = new Map(); // `${buildDir}|${projectPath}` -> Promise of [{group, name, path, description}]
+app.get('/api/gradle/projects', route(() => ({ builds: gradleBuilds(ws.root) })));
+app.get('/api/gradle/tasks', route(async (req) => {
+  const dir = path.resolve(ws.root, String(req.query.build || '.'));
+  const buildRoot = gradleRootOf(ws.root, dir);
+  if (!buildRoot || buildRoot !== dir) throw httpError(400, 'not a Gradle build of this project');
+  const pp = String(req.query.project || ':');
+  if (!/^:[\w:.-]*$/.test(pp)) throw httpError(400, 'which project? (:, :core, …)');
+  const key = `${buildRoot}|${pp}`;
+  if (req.query.fresh) gradleTasks.delete(key);
+  if (!gradleTasks.has(key)) {
+    const s = loadSettings().build || {};
+    const g = findGradle(buildRoot, s.gradle);
+    if (g.problem) throw httpError(400, g.problem);
+    const env = { ...process.env };
+    if (s.javaHome) { env.JAVA_HOME = s.javaHome.replace(/^~(?=\/|$)/, os.homedir()); env.PATH = `${path.join(env.JAVA_HOME, 'bin')}${path.delimiter}${env.PATH}`; }
+    const p = listTasks({ cmd: g.cmd, cwd: buildRoot, pp, env });
+    gradleTasks.set(key, p);
+    p.catch(() => gradleTasks.delete(key));
+  }
+  return { tasks: await gradleTasks.get(key) };
+}));
+app.post('/api/gradle/reload', route(() => {
+  gradleTasks.clear();
+  const builds = gradleBuilds(ws.root);
+  let server = null;
+  if (lsp?.kind === 'cafebabe' && lsp.capabilities) {
+    lsp.setStatus('starting', 'Importing the Gradle build again…');
+    lsp.request('cafebabe/reload', {}, 15 * 60000).catch((e) => lsp.setStatus('error', `reload: ${e.message}`));
+    server = 'cafebabe imports the project again';
+  } else if (lsp?.kind === 'jdtls' && lsp.capabilities) {
+    for (const b of builds) for (const p of b.projects) if (p.buildFile) lsp.notifyServer('java/projectConfigurationUpdate', { uri: pathToFileURL(path.join(ws.root, p.buildFile)).href });
+    server = 'jdtls reads the build files again';
+  }
+  return { builds, server };
 }));
 // where classes are (test results and stack traces link to their code): {fqcn: {path, line}}
 app.get('/api/build/where', route((req) => {
@@ -541,6 +583,20 @@ function mavenFound(b) {
   const version = mavenVersions.get(key);
   return { ok: !!version, via: m.via, path: m.path, version, problem: version ? null : `${m.path} does not run (${b.javaHome ? 'with ' + b.javaHome : 'check JAVA_HOME'})` };
 }
+// `gradle --version` starts a JVM: asked once per program, in the background
+const gradleVersions = new Map(); // program -> its version line, or null while it is asked
+function gradleFound(b) {
+  const g = findGradle(gradleRootOf(ws.root), b.gradle);
+  if (g.problem) return { ok: false, problem: g.problem };
+  const key = `${g.cmd.join(' ')}|${b.javaHome}`;
+  if (!gradleVersions.has(key)) {
+    gradleVersions.set(key, null);
+    gradleVersion(g.cmd, b.javaHome ? b.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '').then((v) => gradleVersions.set(key, v || false));
+  }
+  const version = gradleVersions.get(key);
+  if (version === null) return { ok: true, via: g.via, path: g.path, version: 'Gradle (its version is being read)' };
+  return { ok: !!version, via: g.via, path: g.path, version, problem: version ? null : `${g.path} does not run (${b.javaHome ? 'with ' + b.javaHome : 'check JAVA_HOME'})` };
+}
 function settingsView() {
   const s = loadSettings();
   const pick = pickServer(s.lsp);
@@ -555,6 +611,7 @@ function settingsView() {
       jdtls: jd ? { ok: true, via: jd.via, cmd: jd.cmd } : { ok: false, problem: s.lsp.jdtls.path ? `not found at ${s.lsp.jdtls.path}` : 'not found: brew install jdtls, or set JDTLS_HOME' },
       cafebabe: { ...cafe, java: cafe.java || javaFor(s.lsp.cafebabe.javaHome), installDir: installDir(), installing: !!cafeInstall?.running },
       maven: reactorOf(ws.root) ? mavenFound(s.build) : { ok: false, problem: 'no pom.xml in this project' },
+      gradle: gradleRootOf(ws.root) ? gradleFound(s.build) : { ok: false, problem: 'no build.gradle in this project' },
     },
     install: cafeInstall ? { running: cafeInstall.running, ok: cafeInstall.ok, error: cafeInstall.error, log: cafeInstall.log.slice(-200) } : null,
   };

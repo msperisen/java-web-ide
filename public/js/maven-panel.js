@@ -53,6 +53,7 @@ export class MavenPanel {
   }
   async load() {
     try { this.projects = (await api.get('/api/maven/projects')).projects; this.problem = null; } catch (e) { this.problem = e.message; this.projects = this.projects || []; }
+    this.ide.updateBuildPanels?.();
     this.draw();
   }
   async reload() {

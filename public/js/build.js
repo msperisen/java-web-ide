@@ -117,7 +117,7 @@ export class Build {
         }
         if (ev.job.status === 'stopped') toast(`${what}: stopped`);
         else if (s.errors) toast(`${what}: ${s.errors} compile error${s.errors === 1 ? '' : 's'} (Problems)`, 'error', 6000);
-        else if (ev.job.status === 'error') toast(`${what}: Maven failed (see its output)`, 'error', 6000);
+        else if (ev.job.status === 'error') toast(`${what}: ${toolName(ev.job)} failed (see its output)`, 'error', 6000);
         else if (ev.job.kind === 'compile') toast('Compile: no errors');
         else toast(`${what}: ${s.failed ? `${s.failed} failed, ` : ''}${s.passed} passed${s.skipped ? `, ${s.skipped} skipped` : ''}`, s.failed ? 'error' : 'info', 5000);
         break;
@@ -166,7 +166,7 @@ export class Build {
   }
   compile() { return this.run({ kind: 'compile' }); }
   /** Goals (`clean install`), in a module (its folder; null: the project), -am. */
-  runGoals(goals, module = null, alsoMake = false) { return this.run({ kind: 'goals', goals, module, alsoMake }); }
+  runGoals(goals, module = null, alsoMake = false, tool = 'maven') { return this.run({ kind: 'goals', tool, goals, module, alsoMake }); }
   runAll() { return this.run({ kind: 'test', scope: 'all' }); }
   /** A folder's or a file's tests; with `method`, one test of the file. */
   runPath(rel, method = null, debug = false) { return this.run({ kind: 'test', path: rel, method, debug }); }
@@ -282,7 +282,7 @@ export class Build {
     const j = this.job;
     if (!j) {
       v.replaceChildren(h('div', { class: 'mvn-empty' },
-        h('div', {}, 'Maven: compile the project or run its tests. Test files have ▶ Run above the class and each test; the project tree’s menu runs a folder’s tests.'),
+        h('div', {}, 'Maven or Gradle: compile the project or run its tests. Test files have ▶ Run above the class and each test; the project tree’s menu runs a folder’s tests.'),
         h('div', { class: 'mvn-empty-btns' }, h('button', { class: 'btn-primary', onclick: () => this.compile() }, 'Compile'), h('button', { onclick: () => this.runAll() }, 'Run All Tests'))));
       return;
     }
@@ -300,15 +300,15 @@ export class Build {
       h('span', { class: 'muted' }, j.kind === 'goals' && !tests
         ? (j.status === 'running' ? ' running…' : j.status === 'passed' ? ' BUILD SUCCESS' : j.status === 'stopped' ? ' stopped' : ` BUILD FAILURE${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'}` : ''}`) + (j.ended ? ` · ${secs((j.ended - j.started) / 1000)}` : '')
         : j.kind === 'compile'
-        ? (j.status === 'running' ? ' compiling…' : s.errors ? ` ${s.errors} error${s.errors === 1 ? '' : 's'}` : j.status === 'error' ? ' Maven failed' : j.status === 'stopped' ? ' stopped' : ' no errors')
+        ? (j.status === 'running' ? ' compiling…' : s.errors ? ` ${s.errors} error${s.errors === 1 ? '' : 's'}` : j.status === 'error' ? ` ${toolName(j)} failed` : j.status === 'stopped' ? ' stopped' : ' no errors')
         : ` ${all.length} test${all.length === 1 ? '' : 's'}${failed ? ` · ${failed} failed` : ''}${passed ? ` · ${passed} passed` : ''}${skipped ? ` · ${skipped} skipped` : ''}${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'}` : ''}${j.ended ? ` · ${secs((j.ended - j.started) / 1000)}` : ' · running…'}`),
       h('span', { class: 'spacer' }),
-      this.running ? h('button', { class: 'mvn-btn', title: 'Stop Maven', onclick: () => this.stop() }, '■ Stop') : null,
+      this.running ? h('button', { class: 'mvn-btn', title: `Stop ${toolName(j)}`, onclick: () => this.stop() }, '■ Stop') : null,
       h('button', { class: 'mvn-btn', title: 'Run this again', disabled: this.running, onclick: () => this.rerun() }, '▶ Rerun'),
       tests ? h('button', { class: 'mvn-btn', title: 'Run the failed tests again', disabled: this.running || !failed, onclick: () => this.rerunFailed() }, '▶ Rerun Failed') : null,
       tests ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
-      h('button', { class: 'mvn-btn', title: 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
-      h('button', { class: 'mvn-btn', title: 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests')];
+      h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle classes testClasses: compile errors in Problems' : 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
+      h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle test: every test of the build' : 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests')];
     // the frame stays, only its parts are drawn again: a selection in the details, the tree's
     // focus and scroll survive the output and results that come in
     const k = (this.skel ||= this.skeleton());
@@ -318,7 +318,7 @@ export class Build {
     this.detailEl = k.detail;
     const tree = document.createDocumentFragment();
     // the tree: the run, its classes, their tests (Spock iterations under their feature)
-    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? 'Maven output' : `${j.label} — Maven output`, hint: j.cmd ? j.cmd.slice(1).filter((a) => !/^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) && a !== '-B' && a !== '-ntp').join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), oncontextmenu: (e) => this.jobMenu(e) }));
+    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? `${toolName(j)} output` : `${j.label} — ${toolName(j)} output`, hint: j.cmd ? shortArgs(j.cmd.slice(1)).join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), oncontextmenu: (e) => this.jobMenu(e) }));
     for (const c of classes) {
       const tests = groupTests(c.tests).filter((t) => !this.onlyFailed || bad(t.status) || t.children?.some((x) => bad(x.status)));
       if (this.onlyFailed && !bad(c.status)) continue;
@@ -379,8 +379,8 @@ export class Build {
     const j = this.job;
     if (!j?.line) return;
     contextMenu(e.clientX, e.clientY, [
-      { label: 'Copy Maven Command', run: () => this.copy(j.line) },
-      { label: 'Copy Maven Command with cd', run: () => this.copy(`cd ${shq(j.cwd)} && ${j.line}`) },
+      { label: `Copy ${toolName(j)} Command`, run: () => this.copy(j.line) },
+      { label: `Copy ${toolName(j)} Command with cd`, run: () => this.copy(`cd ${shq(j.cwd)} && ${j.line}`) },
       '-',
       !this.running && { label: '▶ Run Again', run: () => this.rerun() },
     ]);
@@ -399,8 +399,8 @@ export class Build {
       '-',
       !this.running && { label: `▶ Run ${what} Again`, run: () => this.runTests(tests) },
       !this.running && { label: `🐞 Debug ${what}`, run: () => this.runTests(tests, true) },
-      { label: 'Copy Maven Command', run: () => copy(false) },
-      { label: 'Copy Maven Command with cd', run: () => copy(true) },
+      { label: `Copy ${toolName(c)} Command`, run: () => copy(false) },
+      { label: `Copy ${toolName(c)} Command with cd`, run: () => copy(true) },
     ]);
   }
   /** F4 in the tree: the selected class or test in the editor (a failed test where it failed). */
@@ -546,6 +546,19 @@ export class Build {
 }
 
 const bad = (s) => s === 'failed' || s === 'error';
+/** Which tool ran (or runs) a job: Maven or Gradle. */
+const toolName = (j) => (j?.tool === 'gradle' ? 'Gradle' : 'Maven');
+/** A command's arguments without the IDE's own (the init script, batch mode, test flags): what the user asked for. */
+function shortArgs(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-I' && /ide-init\.gradle$/.test(args[i + 1] || '')) { i++; continue; }
+    if (a === '-B' || a === '-ntp' || a === '--console=plain' || a === '--continue' || /^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) || /^-PideDebugPort=/.test(a)) continue;
+    out.push(a);
+  }
+  return out;
+}
 /** One word for a POSIX shell (as server/maven.js quotes the command). */
 const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, `'\\''`)}'`);
 /** A Spock name with #placeholders ("describes #item.name") as a pattern for its unrolled names. */

@@ -13,6 +13,7 @@ import { h, toast, localGet, localSet, debounce, basename, dirname } from './uti
 import { renderMarkdown } from './markdown.js';
 import { applyEvent, renderBlocks } from './ai.js';
 import { ThreadBoxes, matchLine } from './mrboxes.js';
+import { mergeReview } from './review-merge.js';
 
 const ICON = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="4.5" r="1.8"/><circle cx="5.5" cy="15.5" r="1.8"/><circle cx="14.5" cy="15.5" r="1.8"/><path d="M5.5 6.3v7.4M14.5 13.7V9.5c0-2-1.5-3.5-3.5-3.5H8.5"/><path d="M10 4l-1.8 2 1.8 2"/></svg>';
 const SEV = {
@@ -43,6 +44,10 @@ export class MergeRequests {
     this.head = h('div', { class: 'tw-header mr-head' });
     this.body = h('div', { class: 'mr-body' });
     this.panel.append(this.head, this.body);
+    // your checkout changed (files, commits, branch): what a review of the MR as pushed leaves out
+    const localChanged = debounce(() => { if (this.cur?.local && this.view === 'mr') this.loadLocal(); }, 800);
+    ide.socket.on('fs', localChanged);
+    ide.socket.on('git', localChanged);
     ide.right.add('mr', { svg: ICON, label: 'Merge Requests', title: 'Merge Requests: list, create, review (with AI)', panel: this.panel, onShow: () => this.show() });
     ide.socket.on('ai', ({ run, ev }) => this.runs.get(run)?.(ev));
     // the open MR's comments in the files too (in the editor, and counted in the project tree)
@@ -501,6 +506,7 @@ export class MergeRequests {
     try {
       const r = await this.post('ai', { number: this.cur?.number, task, ...body, ...extra, ...(this.cur?.repo ? { repo: this.cur.repo } : {}) });
       job.run = r.run;
+      job.response = r;
       const early = this.ide.ai.early.get(r.run) || [];
       this.ide.ai.early.delete(r.run);
       const onEv = async (ev) => {
@@ -548,14 +554,36 @@ export class MergeRequests {
       toast(n ? `The AI looked at ${n} thread${n === 1 ? '' : 's'}: its notes are under them` : 'The AI had nothing to say about the threads');
     });
   }
+  /**
+   * A new AI review: of the MR as pushed, or (scope 'local') of the working tree on the MR's
+   * branch. The last review goes out of sight while it runs (it comes back if the run ends
+   * without a result); the AI gets its findings and says which are fixed and which are still
+   * there, and those keep their marks (dismissed, posted).
+   */
   runReview() {
     const c = this.cur;
     if (c.reviewJob?.running) return;
-    c.reviewJob = {};
-    this.runAi('review', { focus: c.focus || '' }, c.reviewJob, (v) => {
-      c.review = { summary: v.summary || '', verdict: v.verdict || null, findings: v.findings || [], at: Date.now(), head: c.mr.sha?.head || null, by: c.reviewJob.harness };
+    const scope = c.reviewScope === 'local' && c.local?.onMr ? 'local' : 'pushed';
+    const prev = c.review || c.prevReview || null;
+    c.prevReview = prev;
+    c.review = null;
+    const previous = (prev?.findings || []).map((x, i) => ({ id: `p${i + 1}`, severity: x.severity, title: x.title, file: x.file, line: x.line, body: x.body, dismissed: !!x.dismissed, posted: !!x.posted }));
+    c.reviewJob = { scope };
+    this.runAi('review', { focus: c.focus || '', scope, previous }, c.reviewJob, (v) => {
+      c.review = mergeReview(prev, v, { at: Date.now(), head: c.mr.sha?.head || null, by: c.reviewJob.harness, reviewed: c.reviewJob.response?.reviewed || { scope } });
+      c.prevReview = null;
       localSet(this.reviewKey(), c.review);
     });
+    this.loadLocal();
+  }
+  /** Your checkout next to the MR (for the review: what a review of the MR as pushed leaves out). */
+  async loadLocal() {
+    const c = this.cur;
+    if (!c || c.localLoading) return;
+    c.localLoading = true;
+    try { c.local = await this.get('local', { number: c.number }); } catch (e) { c.local = { error: e.message }; }
+    c.localLoading = false;
+    if (this.cur === c && c.tab === 'review') this.drawMr();
   }
 
   // ------------------------------------------------------------------ AI review
@@ -564,17 +592,41 @@ export class MergeRequests {
     const el = h('div', { class: 'mr-tab' });
     const focus = h('input', { class: 'mr-focus', placeholder: 'Look especially at… (optional)', value: c.focus || '', oninput: (e) => { c.focus = e.target.value; } });
     focus.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') this.runReview(); });
+    const running = !!c.reviewJob?.running;
+    // the last review, out of sight while a new one ran: back when that ended without a result
+    if (!running && !c.review && c.prevReview) { c.review = c.prevReview; c.prevReview = null; c.reviewJob && (c.reviewJob.restored = true); }
+    if (!c.local && !c.localLoading) this.loadLocal();
+    const L = c.local && !c.local.error ? c.local : null;
+    const localWork = L?.onMr ? [L.ahead ? `${L.ahead} commit${L.ahead === 1 ? '' : 's'} not pushed` : '', L.changed ? `${L.changed} uncommitted file${L.changed === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') : '';
+    const scope = c.reviewScope === 'local' && L?.onMr ? 'local' : 'pushed';
+    const chip = (v, label, title, disabled = false) => h('button', { class: `mr-chip${scope === v ? ' on' : ''}`, title, disabled, onclick: () => { c.reviewScope = v; this.drawMr(); } }, label);
+    el.append(h('div', { class: 'mr-review-scope' },
+      h('span', { class: 'muted' }, 'Review'),
+      chip('pushed', 'The MR as pushed', `The MR's code on ${c.mr.provider === 'github' ? 'GitHub' : 'GitLab'} (what reviewers and the merge see)`),
+      chip('local', 'With my local changes', L?.onMr ? `Your working tree on ${L.branch}: the MR plus ${localWork || 'nothing more (no local changes)'}` : L ? `Check out ${L.source} first: your checkout is on ${L.branch}` : 'Looking at your checkout…', !L?.onMr)));
     el.append(h('div', { class: 'mr-review-run' },
       focus,
-      h('button', { class: 'btn-primary', disabled: !!c.reviewJob?.running, onclick: () => this.runReview() }, c.review ? 'Review again' : 'Run AI review')),
+      h('button', { class: 'btn-primary', disabled: running, onclick: () => this.runReview() }, c.review || c.prevReview ? 'Review again' : 'Run AI review')),
       h('div', { class: 'muted mr-small' }, `${this.harness().label} (the AI Chat’s ⚙), in Ask mode: it reads the code and posts nothing. You choose what becomes a comment.`));
+    if (scope === 'pushed' && localWork) el.append(h('div', { class: 'mr-warn' }, `Your local work on ${L.branch} (${localWork}) is not part of a review of the MR as pushed: push it, or review with your local changes.`));
+    if (L?.onMr && L.behind) el.append(h('div', { class: 'mr-warn' }, `Your checkout lacks ${L.behind} commit${L.behind === 1 ? '' : 's'} of the MR (pull them): a review with your local changes would not see them.`));
     if (c.reviewJob && (c.reviewJob.running || c.reviewJob.error)) el.append(this.aiStatus(c.reviewJob));
+    if (running && c.prevReview) el.append(h('div', { class: 'muted mr-small' }, `The last review (${ago(c.prevReview.at)}) is hidden while this one runs; this one says which of its findings are fixed.`));
+    if (c.reviewJob?.restored && c.review) el.append(h('div', { class: 'mr-warn' }, 'The new review ended without a result: this is the last one.'));
     const r = c.review;
     if (!r) { el.append(this.discussBar()); return el; }
+    const rv = r.reviewed;
+    if (rv) el.append(h('div', { class: 'muted mr-small mr-reviewed' }, rv.scope === 'local'
+      ? `Reviewed: your working tree on ${rv.local?.branch || 'the MR’s branch'} (the MR${rv.head ? ' ' + rv.head.slice(0, 8) : ''}${rv.local ? [rv.local.ahead ? ` + ${rv.local.ahead} unpushed commit${rv.local.ahead === 1 ? '' : 's'}` : '', rv.local.changed ? ` + ${rv.local.changed} uncommitted file${rv.local.changed === 1 ? '' : 's'}` : ''].join('') : ''}). Its lines are your files’ lines.`
+      : `Reviewed: the MR as pushed${rv.head ? `, ${rv.head.slice(0, 8)}` : ''}${rv.viaApi ? ' (its diff from the API)' : ''}.`));
     if (r.head && c.mr.sha?.head && r.head !== c.mr.sha.head) el.append(h('div', { class: 'mr-warn' }, 'The MR changed since this review (new commits): its lines may have moved.'));
     el.append(h('div', { class: 'mr-review-sum' },
       r.verdict ? h('span', { class: `mr-verdict v-${String(r.verdict).replace(/\s+/g, '-')}` }, r.verdict) : null,
       this.md(r.summary || ''),
+      r.compared ? h('div', { class: 'mr-since' }, `Since the last review (${ago(r.compared.at)}): `,
+        h('b', { class: 'since-fixed' }, `${r.fixed?.length || 0} fixed`), ' · ',
+        h('b', {}, `${r.findings.filter((x) => x.since === 'still').length} still there`), ' · ',
+        h('b', { class: 'since-new' }, `${r.findings.filter((x) => x.since === 'new').length} new`)) : null,
       h('div', { class: 'muted mr-small' }, `${r.by || 'AI'} · ${ago(r.at)}`)));
     const findings = r.findings.map((x, i) => ({ ...x, i }));
     if (!findings.length) el.append(h('div', { class: 'mr-empty' }, 'No findings.'));
@@ -586,6 +638,15 @@ export class MergeRequests {
     }
     const gone = findings.filter((x) => x.dismissed);
     if (gone.length) el.append(h('button', { class: 'mr-link', onclick: () => { for (const x of r.findings) delete x.dismissed; localSet(this.reviewKey(), r); this.drawMr(); } }, `Show ${gone.length} dismissed`));
+    // the last review's findings this one no longer has
+    const earlier = (list, label, title) => list?.length ? h('details', { class: 'mr-earlier' },
+      h('summary', { title }, `${label} · ${list.length}`),
+      ...list.map((x) => h('div', { class: `mr-earlier-item ${SEV[x.severity]?.cls || ''}` },
+        h('span', { class: 'mr-earlier-sev' }, SEV[x.severity]?.label || x.severity || ''), ' ', h('b', {}, x.title || '(untitled)'),
+        x.file ? h('span', { class: 'muted' }, ` · ${x.file}${x.line ? ':' + x.line : ''}`) : null,
+        x.dismissed ? h('span', { class: 'muted' }, ' · dismissed') : null, x.posted ? h('span', { class: 'muted' }, ' · posted') : null))) : null;
+    el.append(...[earlier(r.fixed, 'Fixed since the last review', 'The AI says the code fixes these now'),
+      earlier(r.unaccounted, 'Not mentioned again', 'From the last review; the AI said neither fixed nor still there')].filter(Boolean));
     el.append(this.discussBar());
     return el;
   }
@@ -594,7 +655,8 @@ export class MergeRequests {
     const r = c.review;
     const save = () => localSet(this.reviewKey(), r);
     const el = h('div', { class: `mr-finding ${SEV[x.severity]?.cls || ''}` });
-    el.append(h('div', { class: 'mr-finding-head' }, h('b', {}, x.title || '(untitled)')),
+    el.append(h('div', { class: 'mr-finding-head' }, h('b', {}, x.title || '(untitled)'),
+      x.since === 'new' ? h('span', { class: 'mr-badge since-new', title: 'Not in the last review' }, 'new') : x.since === 'still' ? h('span', { class: 'mr-badge since-still', title: 'The last review found it too' }, 'still there') : null),
       x.file ? h('div', { class: 'mr-finding-loc' }, this.locLink(x.file, x.line, x.side || 'new', x.endLine)) : null,
       this.md(x.body || ''));
     if (x.suggestion) el.append(this.md('```' + (x.file?.split('.').pop() || '') + '\n' + x.suggestion + '\n```'));

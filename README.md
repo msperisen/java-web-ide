@@ -277,6 +277,16 @@ company's own) or the pull requests of its GitHub repository.
     replacement), *Edit as comment* (into the comment box first), *Dismiss*. A field asks it to
     look at something in particular. The review is kept in the browser per MR, and says so
     when the MR got new commits since.
+    - **What it reviews**: *The MR as pushed* (its code on GitLab / GitHub: what reviewers and
+      the merge see) or *With my local changes* (your working tree on the MR's branch: unpushed
+      commits, uncommitted changes, new files). The review names what it read (the commit, and
+      your local work). While your checkout has local work, a review of the MR as pushed warns
+      that it leaves that out; and when your checkout lacks commits of the MR.
+    - **Review again** hides the last review while the new one runs (it comes back if the run
+      stops without a result). The AI gets the last review's findings and says which are fixed
+      and which are still there: *Since the last review: 1 fixed · 2 still there · 1 new*, each
+      finding marked *new* or *still there* (keeping *Dismiss* and *added as a comment*), and
+      the fixed ones listed under *Fixed since the last review*.
 - **AI on the comments**: *✦ AI: go through the comments* (all open threads) or *✦ Suggest a
   reply* (one): for each thread, whether the code now addresses it (*addressed*, *still open*,
   *a question*, *disagree*, *outdated*), why, and a reply to post – *Post reply* or *Edit as
@@ -495,6 +505,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | Method & path | Body / query | Returns |
 |---|---|---|
 | `GET /api/project` · `POST /api/project` | `{root}` to switch folder | root, name, LSP + index status |
+| `GET /api/mr/local?number=` | | your checkout next to the MR: on its branch, commits ahead / behind, uncommitted files |
 | `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
 | `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
@@ -522,7 +533,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |
 | `POST /api/mr/fetch` · `GET /api/mr/draft` · `POST /api/mr/create` | `{repo, number}` · `{repo, target?}` · `{repo, source, target, title, description, draft}` | its code as `refs/ide/mr/<n>`: `{base, head, ref}` · what a new MR from the branch starts with · the new MR |
 | `POST /api/mr/comment` · `POST /api/mr/resolve` | `{repo, number, body, thread? \| file, line, side, otherLine?}` · `{repo, number, thread, resolved}` | a comment on the MR, on a line, or a reply · a thread resolved (GitLab) |
-| `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?}` · `{text}` | `{run}`, its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
+| `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?, scope?: pushed \| local, previous?: [findings]}` · `{text}` | `{run}` (a review: also `reviewed`, what it read), its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
 | `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
 | `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
 | `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai` | |

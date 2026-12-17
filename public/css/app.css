@@ -676,3 +676,15 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .mr-note-head .mr-del { margin-left: 6px; }
 .mr-link.mr-del { color: var(--fg-dim, inherit); opacity: .7; }
 .mr-link.mr-del:hover { color: var(--err); opacity: 1; }
+/* the AI review: what it reviewed, and against the last review */
+.mr-review-scope { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.mr-review-scope .mr-chip:disabled { opacity: .5; cursor: default; }
+.mr-reviewed { margin: 4px 0; }
+.mr-since { margin-top: 4px; font-size: 12px; }
+.mr-since .since-fixed { color: var(--git-added); }
+.mr-since .since-new, .mr-badge.since-new { color: var(--accent); border-color: var(--accent); }
+.mr-finding-head .mr-badge { margin-left: 6px; }
+.mr-earlier { margin: 8px 0; font-size: 12px; }
+.mr-earlier summary { cursor: pointer; color: var(--fg-muted); }
+.mr-earlier-item { padding: 2px 0 2px 12px; }
+.mr-earlier-sev { font-size: 10.5px; color: var(--fg-muted); }

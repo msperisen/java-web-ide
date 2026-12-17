@@ -350,6 +350,7 @@ app.get('/api/ai/coordinator', route((req) => AI.coordinatorSaid(ws.root, String
 app.get('/api/mr/list', gitRoute((repo, q) => F.list(repo, { state: q.state || 'opened', scope: q.scope || 'all' })));
 app.get('/api/mr/get', gitRoute((repo, q) => F.get(repo, q.number)));
 app.get('/api/mr/draft', gitRoute((repo, q) => F.draft(repo, { target: q.target || null })));
+app.get('/api/mr/local', gitRoute((repo, q) => F.localState(repo, q.number)));
 app.post('/api/mr/fetch', gitRoute((repo, b) => F.fetchCode(repo, b.number)));
 app.get('/api/mr/changes', gitRoute((repo, q) => F.apiChanges(repo, q.number)));
 app.get('/api/mr/file', gitRoute((repo, q) => F.apiFile(repo, q.sha, q.path)));
@@ -369,11 +370,25 @@ app.post('/api/mr/ai', gitRoute(async (repo, b) => {
   } else {
     // its code fetched with git; when git cannot (no login it can use), its diff from the API
     const [{ mr, threads }, code] = await Promise.all([F.get(repo, b.number), F.fetchCode(repo, b.number).catch((e) => ({ failed: e.message }))]);
-    const diff = code.failed ? (await F.apiChanges(repo, b.number)).diff : await F.diffText(repo, code.base, code.ref);
+    // a review of the working tree: the MR's branch checked out here, with your local changes
+    const local = task === 'review' && b.scope === 'local';
+    let ls = null;
+    if (local) {
+      if (code.failed) throw Object.assign(new Error(`the MR's code could not be fetched here, so your local changes cannot be compared with it (${code.failed.split('\n')[0]})`), { status: 400 });
+      ls = await F.localState(repo, b.number, { mr });
+      if (!ls.onMr) throw Object.assign(new Error(`your checkout is on ${ls.branch}, not the MR's branch ${mr.source}: check that out to review your local changes`), { status: 400 });
+    }
+    const diff = code.failed ? (await F.apiChanges(repo, b.number)).diff : local ? await F.worktreeDiff(repo, code.base) : await F.diffText(repo, code.base, code.ref);
     const pickThreads = Array.isArray(b.threads) && b.threads.length ? threads.filter((t) => b.threads.includes(t.id)) : threads.filter((t) => task !== 'comments' || !t.resolved);
     if (task === 'ask' && pickThreads.length !== 1) throw Object.assign(new Error('which thread?'), { status: 400 });
     if (task === 'comments' && !pickThreads.length) throw Object.assign(new Error('no open comment threads to go through'), { status: 400 });
-    prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: code.failed ? { unfetched: code.failed } : { base: code.base, head: code.ref }, diff, focus: String(b.focus || '') });
+    const previous = task === 'review' && Array.isArray(b.previous) ? b.previous.slice(0, 200) : [];
+    prompt = AI.mrPrompt(task, { mr, repo, threads: pickThreads, refs: code.failed ? { unfetched: code.failed } : { base: code.base, head: code.ref, local: ls }, diff, focus: String(b.focus || ''), previous });
+    // what was reviewed: the MR as pushed (its head), or the working tree on top of it
+    if (task === 'review') {
+      const reviewed = { scope: local ? 'local' : 'pushed', head: code.failed ? mr.sha?.head || null : code.head, base: code.base || mr.sha?.base || null, viaApi: !!code.failed, local: ls };
+      return { ...(await AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }))), reviewed };
+    }
   }
   return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }));
 }));

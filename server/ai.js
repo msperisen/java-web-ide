@@ -500,8 +500,11 @@ const threadText = (threads) => threads.map((t) => `- thread ${t.id}${t.file ? `
  * (each thread: addressed or not, and a reply to suggest), 'describe' (a title and
  * description for a new MR). The answer ends with one JSON block (extractJson).
  */
-export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, commits = [], focus = '' }) {
-  const where = r.unfetched
+export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, commits = [], focus = '', previous = [] }) {
+  const L = r.local;
+  const where = L
+    ? `The repository is ${repo}, checked out on the MR's branch (${L.branch}) with the person's local work: ${[L.ahead ? `${L.ahead} commit${L.ahead === 1 ? '' : 's'} not pushed` : '', L.changed ? `${L.changed} uncommitted file${L.changed === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'nothing beyond the MR'}${L.behind ? `; it lacks ${L.behind} commit${L.behind === 1 ? '' : 's'} of the MR (not pulled)` : ''}. Review the working tree as it is on disk: read the files directly. The diff below goes from the base to the working tree; the base's version of a file: \`git show ${r.base}:<path>\`.`
+    : r.unfetched
     ? `The repository is ${repo}, but the MR's code could not be fetched here (${r.unfetched.split('\n')[0].slice(0, 200)}): its diff below comes from the server's API. The checkout may be on another branch: the files on disk may not be the MR's version; read them for context, and judge the change by the diff.`
     : `The repository is ${repo}. Its checkout may be on another branch: read the MR's version of a file with \`git show ${r.head || 'HEAD'}:<path>\`${r.base ? `, the target's with \`git show ${r.base}:<path>\`` : ''}.`;
   const head = mr ? `Merge request ${mr.ref} “${mr.title}” (${mr.source} → ${mr.target}) by ${mr.author?.login || 'someone'}.\n\nIts description:\n${mr.description || '(none)'}` : '';
@@ -511,9 +514,10 @@ export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, com
     head, where,
     threads.length ? `Comments already made (do not repeat them):\n${threadText(threads)}` : '',
     focus ? `The person asks you to look especially at: ${focus}` : '',
-    `The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``,
+    previous.length ? `An earlier review of this MR found the following (each with its id). Check each one against the code now: still there, or fixed. Some were dismissed by the person [dismissed] or already posted as comments [posted]; judge those too.\n${previous.map((x, i) => `- ${x.id || 'p' + (i + 1)}${x.dismissed ? ' [dismissed]' : ''}${x.posted ? ' [posted]' : ''} ${String(x.severity || '')}: ${String(x.title || '').slice(0, 200)}${x.file ? ` (${x.file}${x.line ? ':' + x.line : ''})` : ''}\n  ${String(x.body || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}` : '',
+    `The diff (${L ? 'base → working tree' : 'base...head'}):\n\`\`\`diff\n${diff}\n\`\`\``,
     `Look for bugs, wrong logic, missing error handling, security problems, concurrency and data issues, missing or wrong tests, API and compatibility breaks, then readability. Read the surrounding code where the diff is not enough. Each finding must point at the line in the MR's version of the file (the new side) or, for removed code, the old side.`,
-    `Answer with a short overall assessment (two or three sentences), then exactly one JSON block, the findings ordered by severity:\n\`\`\`json\n{"summary": "…", "verdict": "approve" | "approve with changes" | "request changes", "findings": [{"severity": "must-fix" | "should-fix" | "consider" | "nit", "title": "one line", "file": "path in the repository", "line": 42, "endLine": 44, "side": "new" | "old", "body": "what is wrong, why it matters, what to do (Markdown)", "suggestion": "replacement code for line..endLine, only when it is clear"}]}\n\`\`\`\nmust-fix: wrong behaviour, data loss, security, a break; should-fix: likely problems, missing tests; consider: design and maintainability; nit: style. No findings: an empty list.`,
+    `Answer with a short overall assessment (two or three sentences), then exactly one JSON block, the findings ordered by severity:\n\`\`\`json\n{"summary": "…", "verdict": "approve" | "approve with changes" | "request changes", "findings": [{"severity": "must-fix" | "should-fix" | "consider" | "nit", "title": "one line", "file": "path in the repository", "line": 42, "endLine": 44, "side": "new" | "old", "body": "what is wrong, why it matters, what to do (Markdown)", "suggestion": "replacement code for line..endLine, only when it is clear"}]}\n\`\`\`\nmust-fix: wrong behaviour, data loss, security, a break; should-fix: likely problems, missing tests; consider: design and maintainability; nit: style. No findings: an empty list.${previous.length ? `\nThe earlier findings: one that is still there is a finding again, with \`"previous": "<its id>"\` (its line where it is now; reword it only when it changed). Add \`"fixed": ["<id>", …]\` next to "findings" for the earlier ones the code fixes now. Every earlier finding is either in "fixed" or a finding with its id in "previous".` : ''}`,
   ].filter(Boolean).join('\n\n');
   if (task === 'comments') return [
     `[java-web-ide] Go through the review comments of this merge request and say, for each thread, whether the MR's current code addresses it, and what to reply. ${noPost}`,

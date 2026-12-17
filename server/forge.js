@@ -373,6 +373,44 @@ export async function diffText(repo, base, head, max = 150_000) {
   return d.length > max ? d.slice(0, max) + `\n… (the diff goes on: ${d.length - max} more characters; read the rest with git)` : d;
 }
 
+/**
+ * Your checkout next to the MR: whether it is the MR's branch (`onMr`: its branch by name, or
+ * a HEAD that contains the MR's head), commits it has that the MR has not (`ahead`, not
+ * pushed), commits of the MR it lacks (`behind`), and its uncommitted files (tracked changes
+ * and new files). `mrHead` is the MR's head as fetched (refs/ide/mr/<n>).
+ */
+export async function localState(repo, number, { mr = null } = {}) {
+  const n = num(number);
+  let mrHead = (await git(repo, ['rev-parse', '--verify', '-q', `${MR_REF(n)}^{commit}`], { okCodes: [0, 1] })).out.toString().trim();
+  if (!mrHead) { await fetchCode(repo, n); mrHead = (await text(repo, ['rev-parse', MR_REF(n)])).trim(); }
+  if (!mr) mr = (await get(repo, n)).mr;
+  const branch = (await text(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  const head = (await text(repo, ['rev-parse', 'HEAD'])).trim();
+  const contains = head === mrHead || (await git(repo, ['merge-base', '--is-ancestor', mrHead, 'HEAD'], { okCodes: [0, 1] })).code === 0;
+  const onMr = branch === mr.source || contains;
+  const count = async (range) => Number((await text(repo, ['rev-list', '--count', range])).trim()) || 0;
+  const ahead = onMr ? await count(`${mrHead}..HEAD`) : 0;
+  const behind = onMr ? await count(`HEAD..${mrHead}`) : 0;
+  const files = (await text(repo, ['status', '--porcelain', '-uall'])).split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^.* -> /, ''));
+  return { branch, head, mrHead, source: mr.source, onMr, ahead, behind, changed: files.length, files: files.slice(0, 30) };
+}
+
+/**
+ * The diff from `base` to the working tree: committed, staged and unstaged changes, and new
+ * files that git does not ignore.
+ */
+export async function worktreeDiff(repo, base, max = 150_000) {
+  let d = await text(repo, ['diff', '--no-color', '-M', base]);
+  const untracked = (await text(repo, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
+  for (const f of untracked.slice(0, 100)) {
+    if (d.length > max) break;
+    try { if (fs.statSync(path.join(repo, f)).size > 512_000) { d += `\n(new file ${f}: too large to show)\n`; continue; } } catch { continue; }
+    d += (await git(repo, ['diff', '--no-color', '--no-index', '--', '/dev/null', f], { okCodes: [0, 1] })).out.toString('utf8');
+  }
+  if (untracked.length > 100) d += `\n… and ${untracked.length - 100} more new files\n`;
+  return d.length > max ? d.slice(0, max) + `\n… (the diff goes on: ${d.length - max} more characters; read the rest with git)` : d;
+}
+
 // ------------------------------------------------------------------ the MR's code without git
 // When git cannot fetch it (no login git can use), the server's API has its changes and files.
 

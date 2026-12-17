@@ -297,3 +297,46 @@ test('AI: a question about one thread, and what a chat about the MR knows', () =
   const b = AI.buildPrompt({ text: 'which are open?', root: '/r', context: { mrText: 'MR CONTEXT' } });
   assert.match(b, /MR CONTEXT\n\nwhich are open\?$/);
 });
+
+test('local review: your checkout next to the MR, and the diff from the base to the working tree', async () => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ide-local-')));
+  g(d, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(d, 'A.java'), 'class A {}\n');
+  g(d, 'add', '.'); g(d, 'commit', '-qm', 'base');
+  const base = g(d, 'rev-parse', 'HEAD');
+  g(d, 'checkout', '-qb', 'feature');
+  fs.writeFileSync(path.join(d, 'A.java'), 'class A { int y; }\n');
+  g(d, 'commit', '-qam', 'the MR');
+  g(d, 'update-ref', 'refs/ide/mr/7', 'HEAD');
+  const mr = { source: 'feature' };
+  let st = await F.localState(d, 7, { mr });
+  assert.deepEqual([st.onMr, st.ahead, st.behind, st.changed], [true, 0, 0, 0]);
+  // a local commit, a changed file, a new file
+  fs.writeFileSync(path.join(d, 'B.java'), 'class B {}\n');
+  g(d, 'add', 'B.java'); g(d, 'commit', '-qm', 'local');
+  fs.writeFileSync(path.join(d, 'A.java'), 'class A { int y; int z; }\n');
+  fs.writeFileSync(path.join(d, 'C.java'), 'class C {}\n');
+  st = await F.localState(d, 7, { mr });
+  assert.deepEqual([st.onMr, st.ahead, st.changed, st.files.sort().join()], [true, 1, 2, 'A.java,C.java']);
+  const diff = await F.worktreeDiff(d, base);
+  assert.match(diff, /\+class A \{ int y; int z; \}/, 'uncommitted change');
+  assert.match(diff, /b\/B\.java/, 'the unpushed commit');
+  assert.match(diff, /b\/C\.java[\s\S]*\+class C \{\}/, 'the new file');
+  g(d, 'stash', '-uq'); g(d, 'checkout', '-q', 'main');
+  st = await F.localState(d, 7, { mr });
+  assert.equal(st.onMr, false, 'another branch');
+  assert.equal(st.branch, 'main');
+});
+
+test('the review prompt: the working tree, and the last review’s findings to check', () => {
+  const mr = { ref: '!7', title: 't', source: 'feature', target: 'main', description: '' };
+  const p = AI.mrPrompt('review', { mr, repo: '/r', diff: '+x', refs: { base: 'b1', head: 'refs/ide/mr/7', local: { branch: 'feature', ahead: 1, behind: 0, changed: 2 } },
+    previous: [{ id: 'p1', severity: 'must-fix', title: 'NPE', file: 'A.java', line: 3, body: 'null', dismissed: true }] });
+  assert.match(p, /checked out on the MR's branch \(feature\) with the person's local work: 1 commit not pushed, 2 uncommitted files/);
+  assert.match(p, /base → working tree/);
+  assert.match(p, /- p1 \[dismissed\] must-fix: NPE \(A\.java:3\)/);
+  assert.match(p, /"previous": "<its id>"/);
+  assert.match(p, /"fixed": \["<id>"/);
+  const plain = AI.mrPrompt('review', { mr, repo: '/r', diff: '+x', refs: { base: 'b1', head: 'refs/ide/mr/7' } });
+  assert.doesNotMatch(plain, /earlier review|working tree/);
+});

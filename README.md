@@ -420,7 +420,7 @@ configuration started again stops its earlier run first.
 test's menu in the Build window) starts the program with the JVM waiting for the debugger; the
 IDE's debugger attaches, places the breakpoints and lets it go. For tests Maven runs as usual and
 the test JVM waits (`-Dmaven.surefire.debug`); the debugger attaches once Maven has compiled.
-- **Breakpoints**: click in the gutter left of the line numbers (or ⌘F8). They move with the
+- **Breakpoints**: click in the narrow strip right of the line numbers (or ⌘F8). They move with the
   lines while you edit, are kept for the project (also in this browser, so they survive a restart
   of the IDE), and every debug session gets them, also ones set while it runs. Grey: not placed
   yet (its class did not load yet, or the line has no code). They are set by source file, so they

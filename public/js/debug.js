@@ -177,9 +177,13 @@ export class Debugger {
   // ------------------------------------------------------------------ breakpoints in the editor
   registerEditor() {
     const ed = this.ide.editors.editor;
-    ed.updateOptions({ glyphMargin: true });
+    // breakpoints sit in the narrow strip between the line numbers and the code (no glyph margin:
+    // it would make the gutter much wider); the folding arrows there keep their own clicks
+    ed.updateOptions({ glyphMargin: false, lineDecorationsWidth: 14 });
     ed.onMouseDown((e) => {
-      if (e.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
+      const T = monaco.editor.MouseTargetType;
+      if (e.target.type !== T.GUTTER_LINE_DECORATIONS && e.target.type !== T.GUTTER_GLYPH_MARGIN) return;
+      if (e.target.element?.closest?.('.codicon, .cldr.codicon, [class*="folding"]')) return;
       const m = ed.getModel();
       const rel = m && this.ide.editors.relOf(m.uri);
       if (rel && /\.(java|groovy|kt)$/.test(rel)) this.toggle(rel, e.target.position.lineNumber);
@@ -236,7 +240,7 @@ export class Debugger {
     const live = this.sessions.size > 0;
     const decos = lines.filter((l) => l <= m.getLineCount()).map((l) => ({
       range: new monaco.Range(l, 1, l, 1),
-      options: { glyphMarginClassName: 'dbg-bp' + (live && !ok?.has(l) ? ' unverified' : ''), glyphMarginHoverMessage: { value: live && !ok?.has(l) ? 'Breakpoint (not placed yet: its class has not loaded, or no code on this line)' : 'Breakpoint (click to remove)' }, stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'dbg-bp-line' },
+      options: { linesDecorationsClassName: 'dbg-bp' + (live && !ok?.has(l) ? ' unverified' : ''), glyphMarginHoverMessage: { value: live && !ok?.has(l) ? 'Breakpoint (not placed yet: its class has not loaded, or no code on this line)' : 'Breakpoint (click to remove)' }, stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'dbg-bp-line' },
     }));
     this.decos.set(m.uri.toString(), m.deltaDecorations(this.decos.get(m.uri.toString()) || [], decos));
   }
@@ -261,7 +265,7 @@ export class Debugger {
     const uri = this.ide.editors.uriFor(rel);
     const m = monaco.editor.getModel(uri);
     if (!m) return;
-    const ids = m.deltaDecorations([], [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'dbg-current-line', glyphMarginClassName: 'dbg-arrow', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
+    const ids = m.deltaDecorations([], [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'dbg-current-line', linesDecorationsClassName: 'dbg-arrow', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
     this.currentLine = { uri, ids, rel, line };
   }
   reshowLine() {
@@ -308,7 +312,7 @@ export class Debugger {
         ...this.threads.filter((t) => t.group !== 'system').map((t) => h('option', { value: t.id, selected: t.id === s.stoppedAt.threadId }, t.name + (t.status === 'running' ? '' : ` (${t.status})`)))) : null,
       ...(stopped ? this.frames.map((f, i) => h('div', { class: 'tree-row dbg-frame' + (i === this.frame ? ' selected' : '') + (f.path ? ' mine' : ''), title: f.className, onclick: () => this.selectFrame(i) },
         h('span', { class: 'label' }, `${simple(f.className).replace(/\$\$Lambda.*$/, '$$Lambda')}.${f.method}`), h('span', { class: 'hint' }, f.line > 0 ? `${f.sourceName || ''}:${f.line}` : '')))
-        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? 'Waiting for the program to start…' : 'Running. It stops at a breakpoint (click in the gutter, left of the line numbers).') : 'Debug an application (🐞 in the Run window, Debug above a main) or a test (Debug above it).')]));
+        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? 'Waiting for the program to start…' : 'Running. It stops at a breakpoint (click just right of the line numbers).') : 'Debug an application (🐞 in the Run window, Debug above a main) or a test (Debug above it).')]));
     // variables
     k.vars.replaceChildren(...(stopped ? (this.vars ? this.vars.map((n) => this.varNode(n, 0)) : [h('div', { class: 'mvn-note muted' }, 'Loading…')]) : []));
     // watches

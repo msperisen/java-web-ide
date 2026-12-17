@@ -812,13 +812,14 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 .dbg-rm { visibility: hidden; }
 .dbg-var:hover .dbg-rm { visibility: visible; }
 .dbg-watch-add { margin: 4px 6px; width: calc(100% - 12px); font: 12px var(--mono); }
-/* the editor: breakpoints in the gutter, the line the program stopped at */
-.monaco-editor .dbg-bp::before { content: ""; position: absolute; left: 4px; top: 4px; width: 11px; height: 11px; border-radius: 50%; background: #e5534b; }
+/* the editor: breakpoints in the strip between the line numbers and the code, the line the
+   program stopped at */
+.monaco-editor .dbg-bp::before { content: ""; position: absolute; left: 1px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #e5534b; }
 .monaco-editor .dbg-bp.unverified::before { background: transparent; border: 2px solid #b0b0b0; box-sizing: border-box; }
 .monaco-editor .dbg-bp-line { background: rgba(229, 83, 75, .12); }
 .monaco-editor .dbg-current-line { background: rgba(53, 116, 240, .28) !important; }
-.monaco-editor .dbg-arrow::after { content: "➜"; position: absolute; left: 3px; top: 0; color: #f0b400; font-size: 14px; line-height: 20px; }
-.monaco-editor .margin-view-overlays .cgmr { cursor: pointer; }
+.monaco-editor .dbg-arrow::after { content: "➜"; position: absolute; left: 0; top: 0; color: #f0b400; font-size: 12px; line-height: 20px; }
+.monaco-editor .margin-view-overlays .cldr { cursor: pointer; }
 .dbg-frame .hint { margin-left: 8px; }
 
 /* ---------------------------------------------------------------- find in a log (log-find.js) */

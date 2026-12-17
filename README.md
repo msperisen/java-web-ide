@@ -576,19 +576,21 @@ is no authentication — put it behind something that adds it before exposing it
 
 ## Limitations & ideas for v2
 
-* **Groovy** intelligence comes from the built-in index only (no type checking, no dynamic
-  dispatch / closures delegate resolution, no Groovy diagnostics). A next step is wiring
-  [GroovyLanguageServer](https://github.com/GroovyLanguageServer/groovy-language-server)
-  through the same bridge for `.groovy` files.
+Feature requests to build: [FEATURES.md](FEATURES.md) (and the repository's issues labelled
+`enhancement`).
+
+* **Groovy** gets type-aware intelligence only with cafebabe (see
+  [Language server](#language-server-jdtls-or-cafebabe)); with jdtls or none, Groovy has the
+  built-in index (no type checking, no closure delegate resolution, no Groovy diagnostics).
 * The index has no generics-aware typing (`List<Order>.get(0).` is unknown) and doesn't see
-  library types; jdtls covers that for Java.
-* Rename, quick fixes, formatting and diagnostics require jdtls.
+  library types; the language server covers that.
+* Rename, quick fixes, formatting and diagnostics require a language server (jdtls or cafebabe).
 * Git has no blame/annotate, no staging of single hunks, no merge-conflict resolver (conflicted
   files are shown; resolve them in the editor), no stash UI. No run/debug, no "Replace in Files".
 * Very large monorepos: the index is in memory and rebuilt at start-up; persisting it and
   making the tree virtualised would be the next optimisations.
-* `application.yml`/`.properties` get syntax highlighting only (no Spring Boot property
-  completion — the Spring Boot language server from spring-tools could be added the same way).
+* `application.yml`/`.properties` get Spring support (completion, hover, diagnostics) only
+  with cafebabe; otherwise syntax highlighting only.
 
 ## Troubleshooting
 

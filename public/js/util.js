@@ -114,6 +114,24 @@ export function toast(msg, level = 'info', ms = 3500) {
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // Context menu
+/**
+ * Text to the clipboard, from a click: through a hidden text field first (works where the page may
+ * not use the clipboard API, e.g. an embedded browser), else the API. True when it was copied.
+ */
+export async function copyText(text) {
+  const ta = h('textarea', { style: { position: 'fixed', top: '-1000px', opacity: '0' }, readonly: '' });
+  ta.value = text;
+  const focus = document.activeElement;
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  focus?.focus?.();
+  if (ok) return true;
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
 export function contextMenu(x, y, items) {
   const menu = document.getElementById('ctxmenu');
   menu.innerHTML = '';

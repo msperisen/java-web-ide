@@ -383,6 +383,11 @@ runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
   trace), its output and error output; a class: its part of Maven's log; the top row: Maven's
   whole output. Stack frames and file names link to the code (the project's own frames
   stand out); double-click a test opens it where it failed, else at its declaration.
+- **Right-click** a test or a class: *Jump to Source* (F4 on the selected one, too: a failed test
+  where it failed), *Run Again*, *Copy Maven Command* – the command that runs just it, as a line
+  for a terminal in the project (`./mvnw … '-Dtest=shop.DiscountsSpec#fails on purpose' …`, with
+  the panel's options and the Build settings; *with cd* starts with `cd <the project>`). The run's
+  own row copies the command it ran.
 - **Again**: ▶ on any row (a test, a class), *▶ Rerun* (the same run), *▶ Rerun Failed* (only
   the failed tests: a Spock iteration runs as its feature), *■ Stop*. One Maven runs at a time;
   starting another asks to stop it. A reload, or another window of the IDE, shows the last run.
@@ -566,6 +571,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/build` | | the last Maven run: what ran, its output (the end), compile errors, test results |
 | `GET /api/maven/projects` · `POST /api/maven/reload` | | the poms' projects, modules and profiles (reload: and the language server imports them again) |
 | `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test \| goals, scope?: all, path?, method?, tests?: [{className, method?, module?}], goals?, module?, alsoMake?, options?: {offline, skipTests, profiles}, replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
+| `POST /api/build/command` | as `/api/build/run` | `{line, cwd, cmd}`: what it would run (nothing runs) |
 | `GET /api/build/where?classes=` | comma-separated class names | `{class: {path, line}}`: where they are in the project |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |

@@ -337,6 +337,14 @@ export function parseReport(xml) {
   return { className: sa.name, time: Number(sa.time) || 0, tests };
 }
 
+/** One word for a POSIX shell: as it is when it is safe, else in single quotes. */
+export function shellQuote(a) { return /^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, `'\\''`)}'`; }
+/** A command as a line to paste into a terminal in `cwd`: [JAVA_HOME=…] program args (the project's wrapper as ./mvnw). */
+export function shellLine(cmd, cwd, javaHome = '') {
+  const words = cmd.map((a) => (a === path.join(cwd, 'mvnw') ? './mvnw' : a));
+  return `${javaHome ? `JAVA_HOME=${shellQuote(javaHome)} ` : ''}${words.map(shellQuote).join(' ')}`;
+}
+
 // ------------------------------------------------------------------ a job
 export class Maven {
   /** `send(ev)`: to the pages. `settings()`: the Build settings now ({maven, javaHome, args}). */
@@ -355,7 +363,20 @@ export class Maven {
   }
   meta() {
     const j = this.job;
-    return { id: j.id, kind: j.kind, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
+    return { id: j.id, kind: j.kind, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
+  }
+  /**
+   * What a request runs, without running it: {cmd, cwd, line (for a terminal in cwd), javaHome,
+   * plan, mvn}. Copy Maven Command shows `line`.
+   */
+  command(request) {
+    const s = this.settings() || {};
+    const p = plan(this.root, request, s.args);
+    const mvn = findMaven(p.reactor, s.maven);
+    if (mvn.problem) throw httpError(400, mvn.problem);
+    const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
+    const cmd = [...mvn.cmd, ...p.args];
+    return { cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn };
   }
   /** Starts a job; one at a time (`replace`: the running one is stopped first). */
   async run(request, { replace = false } = {}) {
@@ -363,14 +384,12 @@ export class Maven {
       if (!replace) throw httpError(409, 'a build is running: stop it first');
       await this.stop();
     }
-    const s = this.settings() || {};
-    const p = plan(this.root, request, s.args);
-    const mvn = findMaven(p.reactor, s.maven);
-    if (mvn.problem) throw httpError(400, mvn.problem);
+    const c = this.command(request);
+    const p = c.plan;
     const env = { ...process.env };
-    if (s.javaHome) { env.JAVA_HOME = s.javaHome.replace(/^~(?=\/|$)/, os.homedir()); env.PATH = `${path.join(env.JAVA_HOME, 'bin')}${path.delimiter}${env.PATH}`; }
+    if (c.javaHome) { env.JAVA_HOME = c.javaHome; env.PATH = `${path.join(env.JAVA_HOME, 'bin')}${path.delimiter}${env.PATH}`; }
     const j = this.job = {
-      id: Date.now().toString(36), kind: request.kind, label: p.label, request, cmd: [...mvn.cmd, ...p.args], cwd: p.reactor, via: mvn.via,
+      id: Date.now().toString(36), kind: request.kind, label: p.label, request, cmd: c.cmd, cwd: c.cwd, line: c.line, via: c.mvn.via,
       started: Date.now(), status: 'running', lines: [], problems: [], results: new Map(), planned: p.planned, logs: new Map(), modules: p.modules, running: null, reportsSeen: new Map(),
     };
     this.send({ kind: 'start', job: this.meta(), planned: j.planned });

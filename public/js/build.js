@@ -6,7 +6,7 @@
 // names in any output link to the code. In test files, ▶ Run above the class and each test.
 
 import { api } from './api.js';
-import { h, toast, debounce, basename, splitter, localGet, localSet } from './util.js';
+import { h, toast, debounce, basename, splitter, localGet, localSet, contextMenu, copyText } from './util.js';
 import { findTests, testAt } from './test-finder.js';
 
 const ICON = { passed: '✓', failed: '✗', error: '✗', skipped: '⊘', running: '●', pending: '○', stopped: '■' };
@@ -301,11 +301,13 @@ export class Build {
       tests ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
       h('button', { class: 'mvn-btn', title: 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
       h('button', { class: 'mvn-btn', title: 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests'));
-    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0' });
+    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0', onkeydown: (e) => { if (e.key === 'F4') { e.preventDefault(); this.jumpToSource(); } },
+      // focused: it stays so when results redraw it (F4 goes on working)
+      onfocus: () => { this.treeFocused = true; }, onblur: (e) => { if (e.relatedTarget) this.treeFocused = false; } });
     const detail = h('div', { class: 'mvn-detail' });
     this.detailEl = detail;
     // the tree: the run, its classes, their tests (Spock iterations under their feature)
-    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? 'Maven output' : `${j.label} — Maven output`, hint: j.cmd ? j.cmd.slice(1).filter((a) => !/^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) && a !== '-B' && a !== '-ntp').join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }) }));
+    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? 'Maven output' : `${j.label} — Maven output`, hint: j.cmd ? j.cmd.slice(1).filter((a) => !/^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) && a !== '-B' && a !== '-ntp').join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), oncontextmenu: (e) => this.jobMenu(e) }));
     for (const c of classes) {
       const tests = groupTests(c.tests).filter((t) => !this.onlyFailed || bad(t.status) || t.children?.some((x) => bad(x.status)));
       if (this.onlyFailed && !bad(c.status)) continue;
@@ -317,37 +319,86 @@ export class Build {
         sel: this.sel.kind === 'class' && this.sel.className === c.className,
         onclick: () => this.select({ kind: 'class', className: c.className }),
         ondblclick: () => this.openClass(c.className),
-        rerun: () => this.runTests([{ className: c.className, module: c.module }]),
+        tests: ([{ className: c.className, module: c.module }]),
       }));
       if (!isOpen) continue;
       for (const t of tests) {
         tree.append(this.row({ depth: 2, status: t.status, label: t.name, hint: t.time ? secs(t.time) : '', sel: this.sel.kind === 'test' && this.sel.className === c.className && this.sel.name === t.name,
           onclick: () => this.select({ kind: 'test', className: c.className, name: t.name }), ondblclick: () => this.openTest(c.className, t),
-          rerun: () => this.runTests([{ className: c.className, method: featureOf(t.name), module: c.module }]) }));
+          tests: ([{ className: c.className, method: featureOf(t.name), module: c.module }]) }));
         for (const x of t.children || []) {
           if (this.onlyFailed && !bad(x.status)) continue;
           tree.append(this.row({ depth: 3, status: x.status, label: x.name.slice(t.name.length).trim() || x.name, hint: x.time ? secs(x.time) : '', sel: this.sel.kind === 'test' && this.sel.className === c.className && this.sel.name === x.name,
             onclick: () => this.select({ kind: 'test', className: c.className, name: x.name }), ondblclick: () => this.openTest(c.className, x),
-            rerun: () => this.runTests([{ className: c.className, method: featureOf(t.name), module: c.module }]) }));
+            tests: ([{ className: c.className, method: featureOf(t.name), module: c.module }]) }));
         }
       }
     }
     if (j.kind === 'test' && !classes.length) tree.append(h('div', { class: 'mvn-note muted' }, this.running ? 'Building… the tests show as they run.' : j.status === 'error' ? 'No tests ran: see the Maven output (compile errors are in Problems).' : 'No tests ran.'));
     const split = h('div', { class: 'mvn-split' });
     const body = h('div', { class: 'mvn-body' + (!tests ? ' only-out' : '') }, tree, split, detail);
+    const refocus = this.treeFocused && (document.activeElement === document.body || v.contains(document.activeElement) || !document.activeElement);
     v.replaceChildren(h('div', { class: 'mvn' }, head, body));
+    if (refocus) tree.focus({ preventScroll: true });
     splitter(split, tree, { axis: 'x', min: 160, max: 1200, key: 'mvnTreeWidth' });
     this.drawDetail();
   }
-  row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, rerun }) {
-    return h('div', { class: 'row mvn-row' + (sel ? ' selected' : ''), style: { paddingLeft: `${6 + depth * 16}px` }, onclick, ondblclick },
+  row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, tests = null, oncontextmenu }) {
+    // a class or a test: ▶ runs it again, its menu copies the Maven command for it
+    const rerun = tests && (() => this.runTests(tests));
+    if (tests) oncontextmenu = (e) => this.testMenu(e, tests, ondblclick, onclick);
+    return h('div', { class: 'row mvn-row' + (sel ? ' selected' : ''), style: { paddingLeft: `${6 + depth * 16}px` }, onclick, ondblclick, oncontextmenu },
       twisty ? h('span', { class: 'twisty ' + twisty, onclick: (e) => { e.stopPropagation(); onTwisty(); } }, '▶') : h('span', { class: 'twisty' }),
       h('span', { class: `mvn-ico st-${status}` }, ICON[status] || '·'),
       h('span', { class: 'label' }, label),
       hint ? h('span', { class: 'hint' }, hint) : null,
       rerun && !this.running ? h('button', { class: 'mvn-rerun', title: 'Run again', onclick: (e) => { e.stopPropagation(); rerun(); } }, '▶') : null);
   }
-  select(sel) { this.sel = sel; this.draw(); }
+  select(sel) { this.sel = sel; this.treeFocused = true; this.draw(); this.view.querySelector('.mvn-tree')?.focus({ preventScroll: true }); }
+
+  // ------------------------------------------------------------------ the menus: run again, copy the command
+  jobMenu(e) {
+    e.preventDefault();
+    const j = this.job;
+    if (!j?.line) return;
+    contextMenu(e.clientX, e.clientY, [
+      { label: 'Copy Maven Command', run: () => this.copy(j.line) },
+      { label: 'Copy Maven Command with cd', run: () => this.copy(`cd ${shq(j.cwd)} && ${j.line}`) },
+      '-',
+      !this.running && { label: '▶ Run Again', run: () => this.rerun() },
+    ]);
+  }
+  async testMenu(e, tests, open, select) {
+    e.preventDefault();
+    const { clientX: x, clientY: y } = e;
+    select?.();
+    const what = tests.length === 1 && tests[0].method ? 'This Test' : 'This Class';
+    // the command first: a browser copies only in the click itself, not after waiting for the server
+    let c;
+    try { c = await api.post('/api/build/command', { kind: 'test', tests, options: this.runOptions() }); } catch (err) { c = { error: err.message }; }
+    const copy = (cd) => (c.error ? toast(c.error, 'error') : this.copy(cd ? `cd ${shq(c.cwd)} && ${c.line}` : c.line));
+    contextMenu(x, y, [
+      { label: 'Jump to Source', key: 'F4', run: () => open?.() },
+      '-',
+      !this.running && { label: `▶ Run ${what} Again`, run: () => this.runTests(tests) },
+      { label: 'Copy Maven Command', run: () => copy(false) },
+      { label: 'Copy Maven Command with cd', run: () => copy(true) },
+    ]);
+  }
+  /** F4 in the tree: the selected class or test in the editor (a failed test where it failed). */
+  jumpToSource() {
+    const s = this.sel;
+    if (s.kind === 'class') return this.openClass(s.className);
+    if (s.kind === 'test') {
+      const c = this.classes().find((x) => x.className === s.className);
+      const t = c?.tests.find((x) => x.name === s.name) || { name: s.name };
+      return this.openTest(s.className, t);
+    }
+  }
+  async copy(text) {
+    if (await copyText(text)) toast('Copied: ' + (text.length > 120 ? text.slice(0, 117) + '…' : text));
+    else toast('The browser did not allow copying', 'error');
+  }
 
   // ------------------------------------------------------------------ the detail: output, a class, a test
   drawDetail() {
@@ -456,6 +507,8 @@ export class Build {
 }
 
 const bad = (s) => s === 'failed' || s === 'error';
+/** One word for a POSIX shell (as server/maven.js quotes the command). */
+const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, `'\\''`)}'`);
 /** A Spock name with #placeholders ("describes #item.name") as a pattern for its unrolled names. */
 const unrolled = (name) => new RegExp('^' + String(name).split(/#[\w.]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?') + '$');
 /** Children without the empty ones (replaceChildren would show null as text). */

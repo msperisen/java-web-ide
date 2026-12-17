@@ -435,15 +435,18 @@ app.get('/api/lsp/file', route(async (req) => {
 
 // ------------------------------------------------------------------ Maven: builds and tests
 app.get('/api/build', route(() => maven.state()));
-app.post('/api/build/run', route((req) => {
-  const b = req.body || {};
+/** A run's request from a page: compile, a test run, goals; with the Maven panel's options. */
+function buildJob(b) {
   const kind = ['compile', 'goals'].includes(b.kind) ? b.kind : 'test';
   const options = b.options && typeof b.options === 'object' ? { offline: !!b.options.offline, skipTests: !!b.options.skipTests, profiles: Array.isArray(b.options.profiles) ? b.options.profiles.slice(0, 100) : [] } : {};
   const job = kind === 'goals'
     ? { kind, goals: String(b.goals || ''), module: b.module || null, alsoMake: !!b.alsoMake, options }
     : { kind, scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null, options };
-  return maven.run(job, { replace: !!b.replace });
-}));
+  return job;
+}
+app.post('/api/build/run', route((req) => maven.run(buildJob(req.body || {}), { replace: !!req.body?.replace })));
+// what a run would run, as a line for a terminal (Copy Maven Command)
+app.post('/api/build/command', route((req) => { const c = maven.command(buildJob(req.body || {})); return { line: c.line, cwd: c.cwd, cmd: c.cmd }; }));
 // the Maven panel: the poms' projects, modules and profiles; Reload also has the language server
 // import the project again (cafebabe), or read its build files again (jdtls)
 app.get('/api/maven/projects', route(() => ({ projects: mavenProjects(ws.root) })));
@@ -468,7 +471,7 @@ app.get('/api/build/where', route((req) => {
   const out = {};
   for (const c of String(req.query.classes || '').split(',').filter(Boolean).slice(0, 500)) {
     const t = index.typesByFqn.get(c.replace(/\$.*$/, '')) || index.typesByFqn.get(c.replace(/\$/g, '.'));
-    if (t) out[c] = { path: t.file, line: t.line };
+    if (t) out[c] = { path: t.file, line: t.line + 1 }; // the index counts from 0
   }
   return out;
 }));

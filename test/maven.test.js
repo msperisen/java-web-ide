@@ -217,3 +217,19 @@ test('goals and the panel’s options: offline, profiles, skip tests, a module w
   assert.throws(() => M.plan(root, { kind: 'goals', goals: '  ' }), /no goals/);
   assert.throws(() => M.plan(root, { kind: 'goals', goals: 'install', module: '../x' }), /outside the project/);
 });
+
+test('Copy Maven Command: the line a run runs, quoted for a shell, the wrapper as ./mvnw', () => {
+  assert.equal(M.shellQuote('-Dtest=shop.ItemTest'), '-Dtest=shop.ItemTest');
+  assert.equal(M.shellQuote('-Dtest=shop.Spec#it’s fine'), `'-Dtest=shop.Spec#it’s fine'`);
+  assert.equal(M.shellQuote("a'b"), `'a'\\''b'`);
+  assert.equal(M.shellLine([path.join(root, 'mvnw'), '-B', '-Dtest=X#a b'], root, '/jdk 21'), `JAVA_HOME='/jdk 21' ./mvnw -B '-Dtest=X#a b'`);
+  fs.writeFileSync(path.join(root, 'mvnw'), '#!/bin/sh\n');
+  fs.chmodSync(path.join(root, 'mvnw'), 0o755);
+  try {
+    const mvn = new M.Maven({ root, send: () => {}, settings: () => ({ args: '-s my.xml' }) });
+    const c = mvn.command({ kind: 'test', tests: [{ className: 'shop.DiscountsSpec', method: 'describes tea [item: x, #0]', module: 'core' }], options: { offline: true } });
+    assert.equal(c.cwd, root);
+    assert.equal(c.line, `./mvnw -B -ntp -s my.xml -o test -pl core -am '-Dtest=shop.DiscountsSpec#describes tea' -Dmaven.test.failure.ignore=true -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -DtrimStackTrace=false`);
+    assert.equal(mvn.job, null, 'nothing ran');
+  } finally { fs.rmSync(path.join(root, 'mvnw')); }
+});

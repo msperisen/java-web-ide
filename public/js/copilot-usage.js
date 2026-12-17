@@ -1,0 +1,94 @@
+// GitHub Copilot's usage in the AI Chat header, as github.com/settings/copilot/features shows it:
+// a small pie of the main quota (premium requests, else chat), hover: how much is used (x of y,
+// the percentage, when it resets), click: every quota, the reset date, Refresh, the GitHub page.
+// The numbers come from the server (/api/ai/copilot-usage: `gh api /copilot_internal/user`,
+// with gh's login); without gh or Copilot the pie does not show.
+
+import { api } from './api.js';
+import { h } from './util.js';
+
+const PAGE = 'https://github.com/settings/copilot/features';
+const EVERY = 10 * 60000; // asked again this often (and after each answer of the AI)
+
+const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString();
+const pct = (p) => `${p < 10 && p > 0 ? fmt(p) : Math.round(p)}%`;
+const level = (p) => (p >= 90 ? 'high' : p >= 75 ? 'mid' : 'low');
+function resetText(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(+d)) return null;
+  const days = Math.ceil((d - Date.now()) / 86400000);
+  const date = d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return `${date}${days > 1 ? ` (in ${days} days)` : days === 1 ? ' (tomorrow)' : days === 0 ? ' (today)' : ''}`;
+}
+/** A pie: the used part, from 12 o'clock clockwise. */
+function pie(p, size = 16) {
+  const r = size / 2 - 1.5, c = size / 2;
+  const a = (Math.min(99.999, Math.max(0, p)) / 100) * 2 * Math.PI;
+  const x = c + r * Math.sin(a), y = c - r * Math.cos(a);
+  const slice = p <= 0 ? '' : `<path d="M${c} ${c}L${c} ${c - r}A${r} ${r} 0 ${a > Math.PI ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}Z" class="cu-used"/>`;
+  return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><circle cx="${c}" cy="${c}" r="${r}" class="cu-rest"/>${slice}<circle cx="${c}" cy="${c}" r="${r}" class="cu-ring"/></svg>`;
+}
+
+export class CopilotUsage {
+  constructor() {
+    this.data = null;
+    this.el = h('button', { class: 'cu-pie', hidden: true, onclick: (e) => { e.stopPropagation(); this.toggleDetails(); } });
+    this.load();
+    setInterval(() => this.load(), EVERY);
+  }
+  async load(fresh = false) {
+    try { this.data = await api.get(`/api/ai/copilot-usage${fresh ? '?fresh=1' : ''}`); } catch { this.data = null; }
+    this.draw();
+    if (this.pop) this.drawDetails();
+  }
+  /** After an answer of the AI: the credits it used (once a few seconds later: GitHub counts). */
+  afterRun() { clearTimeout(this.soon); this.soon = setTimeout(() => this.load(true), 4000); }
+  main() { const d = this.data; return d?.available ? d.quotas.find((q) => q.id === d.main) || null : null; }
+  draw() {
+    const q = this.main();
+    this.el.hidden = !q;
+    if (!q) return;
+    this.el.className = `cu-pie ${level(q.percentUsed)}`;
+    this.el.innerHTML = pie(q.percentUsed);
+    const reset = resetText(this.data.resetDate);
+    this.el.title = `Copilot ${q.label.toLowerCase()}: ${pct(q.percentUsed)} used · ${fmt(q.used)} of ${fmt(q.total)}${reset ? `\nResets ${reset}` : ''}\n(click: details)`;
+  }
+  toggleDetails() {
+    if (this.pop) return this.closeDetails();
+    this.pop = h('div', { class: 'cu-pop', onclick: (e) => e.stopPropagation() });
+    document.body.append(this.pop);
+    this.drawDetails();
+    const r = this.el.getBoundingClientRect();
+    const w = this.pop.offsetWidth;
+    Object.assign(this.pop.style, { top: `${r.bottom + 6}px`, left: `${Math.max(8, Math.min(innerWidth - w - 8, r.right - w))}px` });
+    this.off = (e) => { if (e.type === 'keydown' && e.key !== 'Escape') return; this.closeDetails(); };
+    setTimeout(() => { addEventListener('click', this.off); addEventListener('keydown', this.off); }, 0);
+  }
+  closeDetails() {
+    this.pop?.remove();
+    this.pop = null;
+    removeEventListener('click', this.off);
+    removeEventListener('keydown', this.off);
+  }
+  drawDetails() {
+    const d = this.data;
+    if (!d?.available) { this.pop.replaceChildren(h('div', { class: 'muted' }, d?.reason || 'Copilot’s usage is not available')); return; }
+    const reset = resetText(d.resetDate);
+    const rows = d.quotas.map((q) => h('div', { class: `cu-q ${q.id === d.main ? 'main' : ''}` },
+      h('div', { class: 'cu-q-head' }, h('span', {}, q.label),
+        h('span', { class: 'muted' }, q.unlimited ? 'unlimited' : !q.included ? 'not in your plan' : `${fmt(q.used)} of ${fmt(q.total)} · ${pct(q.percentUsed)}`)),
+      q.included && !q.unlimited ? h('div', { class: `cu-bar ${level(q.percentUsed)}` }, h('span', { style: { width: `${q.percentUsed}%` } })) : null,
+      q.overage ? h('div', { class: 'muted' }, `${fmt(q.overage)} over the quota${q.overagePermitted ? ' (paid)' : ''}`) : null));
+    this.pop.replaceChildren(
+      h('div', { class: 'cu-title' }, 'GitHub Copilot usage'),
+      h('div', { class: 'muted cu-plan' }, [d.plan && `Plan: ${d.plan}`, d.sku && d.sku.replace(/_/g, ' ')].filter(Boolean).join(' · ')),
+      ...rows,
+      reset ? h('div', { class: 'cu-reset' }, `Resets ${reset}`) : null,
+      h('div', { class: 'cu-foot' },
+        h('span', { class: 'muted' }, d.at ? `As of ${new Date(d.at).toLocaleTimeString()}` : ''),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'secondary', onclick: () => this.load(true) }, 'Refresh'),
+        h('a', { href: PAGE, target: '_blank', rel: 'noopener noreferrer', class: 'cu-link' }, 'Open on GitHub ↗')));
+  }
+}

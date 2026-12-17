@@ -204,6 +204,13 @@ need credentials that work without a prompt (SSH agent, credential helper).
 **AI** – a chat on the right, opened and closed with the *AI Chat* button on the stripe at the
 right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in the code.
 
+- **GitHub Copilot usage**: a small pie in the chat's header shows how much of Copilot's main
+  quota is used (premium requests, or chat on a free plan; orange from 75 %, red from 90 %);
+  hovering shows the percentage, *x of y* and when it resets, a click every quota with a link to
+  github.com/settings/copilot/features. It is read with `gh api /copilot_internal/user` (gh's
+  login; the endpoint Copilot's editors use, not GitHub's documented API), every 10 minutes and
+  after each answer; without gh or Copilot the pie is not shown.
+
 - **Where it goes** (⚙ in the chat, or the chip beside its title): an **agent harness** run by
   the IDE's server – pi, Claude Code, GitHub Copilot CLI, Codex or opencode, whichever is
   installed – or the **coordinator of an ATF plan** when the folder is in an ATF project (the
@@ -668,6 +675,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/git/{commit,rollback,checkout,fetch,pull,push}` | `{repo, message, paths, amend}` · `{repo, paths}` · `{repo, ref \| create, base}` · `{repo}` · `{repo, how}` · `{repo}` | |
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
+| `GET /api/ai/copilot-usage` | `fresh=1`: ask GitHub now (else at most once a minute) | Copilot's quotas: used, total, percentage, the reset date, the one to show |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
 | `GET /api/mr/changes` · `GET /api/mr/file` | `{repo, number}` · `{repo, sha, path}` | the MR's files and diff from the API (git could not fetch them) · a file at its base or head commit |
 | `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |

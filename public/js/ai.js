@@ -8,6 +8,7 @@
 // settings (⚙). References to code in answers open it in the IDE.
 
 import { api } from './api.js';
+import { CopilotUsage } from './copilot-usage.js';
 import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac } from './util.js';
 import { renderMarkdown } from './markdown.js';
 
@@ -43,8 +44,9 @@ export class AI {
     this.pinned = null; // a selection added to the chat (AI: Add Selection to Chat)
     this.showSettings = false;
     this.save = debounce(() => this.persist(), 400);
+    this.usage = new CopilotUsage();
     this.build();
-    ide.socket.on('ai', ({ run, ev }) => this.onEvent(run, ev));
+    ide.socket.on('ai', ({ run, ev }) => { this.onEvent(run, ev); if (ev?.type === 'done') this.usage.afterRun(); });
     // files made or removed (an agent's edit too): the list links resolve against, again
     const refreshFiles = debounce(async () => { await this.ensureFiles(true); if (this.isOpen()) this.redrawMessages(); }, 400);
     ide.socket.on('fs', ({ changes }) => { if (changes.some((c) => c.kind !== 'changed')) refreshFiles(); });
@@ -427,6 +429,7 @@ export class AI {
     this.head.replaceChildren(
       h('div', { class: 'ai-title' }, h('span', { class: 'ai-spark', html: SPARK }), h('span', { class: 'ai-chat-title', title: c?.title || '' }, c?.messages.length ? c.title : 'AI Chat')),
       h('div', { class: 'tw-actions' },
+        this.usage.el,
         chip,
         h('button', { title: 'New chat', onclick: () => { this.newChat(); this.input.focus(); } }, '+'),
         h('button', { title: 'Chats', onclick: (e) => this.history(e) }, '☰'),

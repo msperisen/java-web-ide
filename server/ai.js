@@ -154,6 +154,49 @@ const run = (bin, args, opts = {}) => new Promise((resolve) => {
   execFile(bin, args, { timeout: 15000, maxBuffer: 8 << 20, ...opts }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
 });
 const modelCache = new Map();
+
+// ------------------------------------------------------------------ GitHub Copilot's usage
+// What github.com/settings/copilot/features shows under Usage: per quota the credits used of how
+// many, and when they reset. From `gh api /copilot_internal/user` (the endpoint Copilot's own
+// editors read; not part of GitHub's documented REST API): gh's login answers it, its token
+// stays in gh. The documented billing API is a cost report and needs the `user` scope.
+const QUOTA_LABELS = { premium_interactions: 'Premium requests', chat: 'Chat', completions: 'Code completions' };
+const QUOTA_ORDER = ['premium_interactions', 'chat', 'completions'];
+/**
+ * Copilot's answer, for the page: {plan, sku, resetDate, quotas: [{id, label, used, total,
+ * remaining, percentUsed, unlimited, included (not: 0 of 0, not in the plan), overage,
+ * overagePermitted}], main (the quota to show: the
+ * first of premium, chat, completions that has a limit)}.
+ */
+export function copilotQuotas(d) {
+  const snaps = d?.quota_snapshots || {};
+  const ids = [...QUOTA_ORDER.filter((k) => snaps[k]), ...Object.keys(snaps).filter((k) => !QUOTA_ORDER.includes(k))];
+  const quotas = ids.map((id) => {
+    const q = snaps[id];
+    const total = Number(q.entitlement ?? 0);
+    const remaining = Number(q.remaining ?? q.quota_remaining ?? 0);
+    const used = q.credits_used != null && Number(q.credits_used) > 0 ? Number(q.credits_used) : Math.max(0, total - remaining);
+    const percentUsed = q.unlimited || !total ? 0 : q.percent_remaining != null ? Math.max(0, Math.min(100, 100 - Number(q.percent_remaining))) : total ? Math.min(100, (used / total) * 100) : 0;
+    return { id, label: QUOTA_LABELS[id] || id.replace(/_/g, ' '), used, total, remaining, percentUsed, unlimited: !!q.unlimited, included: !!q.unlimited || total > 0, overage: Number(q.overage_count || 0), overagePermitted: !!q.overage_permitted };
+  });
+  const main = quotas.find((q) => !q.unlimited && q.total > 0) || null;
+  return { plan: d?.copilot_plan || null, sku: d?.access_type_sku || null, resetDate: d?.quota_reset_date_utc || d?.quota_reset_date || null, quotas, main: main?.id || null };
+}
+let copilotCache = null; // {at, value}
+/** Copilot's usage now (asked at most once a minute, unless `fresh`): copilotQuotas(), or {available: false, reason}. */
+export async function copilotUsage({ fresh = false } = {}) {
+  if (!fresh && copilotCache && Date.now() - copilotCache.at < 60000) return copilotCache.value;
+  const r = await run('gh', ['api', '/copilot_internal/user'], { env: harnessEnv() });
+  let value;
+  if (r.err?.code === 'ENOENT') value = { available: false, reason: 'gh (GitHub CLI) is not installed: the usage comes through its login' };
+  else if (r.err) value = { available: false, reason: (r.stderr || r.err.message).trim().split('\n')[0] || 'gh could not ask GitHub' };
+  else {
+    try { value = { available: true, at: Date.now(), ...copilotQuotas(JSON.parse(r.stdout)) }; } catch { value = { available: false, reason: 'GitHub answered something else than expected' }; }
+    if (value.available && !value.quotas.length) value = { available: false, reason: 'no Copilot quotas for this GitHub account' };
+  }
+  copilotCache = { at: Date.now(), value };
+  return value;
+}
 /**
  * Copilot's models, from `copilot help config`: the `- "name"` lines under its `model` setting
  * (they end at the next setting, or a blank line after them).

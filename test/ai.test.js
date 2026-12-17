@@ -257,3 +257,27 @@ test('Copilot’s models from `copilot help config`', () => {
   assert.deepEqual(AI.copilotModels('model: the model\n  - "a"\n  - "b"\nstream: on\n  - "x"'), ['a', 'b']);
   assert.deepEqual(AI.copilotModels('no settings here'), []);
 });
+
+test('Copilot usage: the quotas from GitHub, the one to show, one not in the plan', async () => {
+  const { copilotQuotas } = await import('../server/ai.js');
+  const snap = (o) => ({ overage_count: 0, overage_permitted: false, unlimited: false, ...o });
+  const u = copilotQuotas({
+    copilot_plan: 'individual', access_type_sku: 'monthly_subscriber', quota_reset_date: '2027-01-01', quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+    quota_snapshots: {
+      completions: snap({ unlimited: true, entitlement: 0, remaining: 0, percent_remaining: 100 }),
+      chat: snap({ unlimited: true, entitlement: 0, remaining: 0, percent_remaining: 100 }),
+      premium_interactions: snap({ entitlement: 300, remaining: 64, percent_remaining: 21.3, credits_used: 236, overage_count: 2, overage_permitted: true }),
+    },
+  });
+  assert.equal(u.main, 'premium_interactions');
+  assert.equal(u.resetDate, '2027-01-01T00:00:00.000Z');
+  assert.deepEqual(u.quotas.map((q) => q.id), ['premium_interactions', 'chat', 'completions']);
+  const p = u.quotas[0];
+  assert.deepEqual([p.used, p.total, Math.round(p.percentUsed * 10) / 10, p.overage, p.overagePermitted, p.included], [236, 300, 78.7, 2, true, true]);
+  assert.equal(u.quotas[1].unlimited, true);
+  // a free plan: no premium requests (0 of 0: not in the plan, not 100 % used), chat is shown
+  const f = copilotQuotas({ quota_snapshots: { premium_interactions: snap({ entitlement: 0, remaining: 0, percent_remaining: 0 }), chat: snap({ entitlement: 200, remaining: 150, percent_remaining: 75 }) } });
+  assert.equal(f.main, 'chat');
+  assert.deepEqual([f.quotas[0].included, f.quotas[0].percentUsed], [false, 0]);
+  assert.deepEqual([f.quotas[1].used, f.quotas[1].percentUsed], [50, 25]);
+});

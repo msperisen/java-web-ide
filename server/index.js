@@ -351,6 +351,7 @@ async function mrChatText(m) {
   return AI.mrChatContext({ mr, threads, findings: Array.isArray(m.findings) ? m.findings.slice(0, 60) : [], diff, refs, repo, first });
 }
 app.get('/api/ai/harnesses', route(() => AI.describe()));
+app.get('/api/ai/copilot-usage', route((req) => AI.copilotUsage({ fresh: !!req.query.fresh })));
 app.post('/api/ai/run', route(async (req) => {
   const b = req.body || {};
   if (!String(b.text || '').trim()) throw httpError(400, 'an empty message');

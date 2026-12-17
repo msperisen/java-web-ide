@@ -1,8 +1,10 @@
 // GitHub Copilot's usage in the AI Chat header, as github.com/settings/copilot/features shows it:
 // a small pie of the main quota (premium requests, else chat), hover: how much is used (x of y,
 // the percentage, when it resets), click: every quota, the reset date, Refresh, the GitHub page.
-// The numbers come from the server (/api/ai/copilot-usage: `gh api /copilot_internal/user`,
-// with gh's login); without gh or Copilot the pie does not show.
+// The numbers come from the server (/api/ai/copilot-usage: GitHub's /copilot_internal/user, with
+// gh's login or a token of Copilot's). When the server has no login that can read them, the pie
+// is grey while Copilot CLI is installed (hover: why; click: what the server tried), and not
+// shown otherwise.
 
 import { api } from './api.js';
 import { h } from './util.js';
@@ -31,7 +33,9 @@ function pie(p, size = 16) {
 }
 
 export class CopilotUsage {
-  constructor() {
+  /** `copilotInstalled()`: whether the server has Copilot CLI (AI Chat's harnesses). */
+  constructor({ copilotInstalled = () => false } = {}) {
+    this.copilotInstalled = copilotInstalled;
     this.data = null;
     this.el = h('button', { class: 'cu-pie', hidden: true, onclick: (e) => { e.stopPropagation(); this.toggleDetails(); } });
     this.load();
@@ -47,7 +51,14 @@ export class CopilotUsage {
   main() { const d = this.data; return d?.available ? d.quotas.find((q) => q.id === d.main) || null : null; }
   draw() {
     const q = this.main();
-    this.el.hidden = !q;
+    const missing = this.data && !this.data.available && this.copilotInstalled();
+    this.el.hidden = !q && !missing;
+    if (missing) {
+      this.el.className = 'cu-pie none';
+      this.el.innerHTML = pie(0);
+      this.el.title = `Copilot usage: not available — ${this.data.reason}\n(click: what the server tried)`;
+      return;
+    }
     if (!q) return;
     this.el.className = `cu-pie ${level(q.percentUsed)}`;
     this.el.innerHTML = pie(q.percentUsed);
@@ -73,7 +84,16 @@ export class CopilotUsage {
   }
   drawDetails() {
     const d = this.data;
-    if (!d?.available) { this.pop.replaceChildren(h('div', { class: 'muted' }, d?.reason || 'Copilot’s usage is not available')); return; }
+    if (!d?.available) {
+      this.pop.replaceChildren(
+        h('div', { class: 'cu-title' }, 'GitHub Copilot usage: not available'),
+        h('div', { class: 'cu-plan' }, d?.reason || 'The server could not ask GitHub.'),
+        d?.tried?.length ? h('div', { class: 'muted' }, 'The server tried, in this order:') : null,
+        d?.tried?.length ? h('ul', { class: 'cu-tried' }, ...d.tried.map((t) => h('li', {}, h('code', {}, t.via), ` — ${t.problem}`))) : null,
+        h('div', { class: 'muted cu-hint' }, 'On the server: log gh in (gh auth login), or give the IDE COPILOT_GITHUB_TOKEN (a token that can use Copilot), or log Copilot CLI in where it keeps its token in ~/.copilot/config.json (no keychain).'),
+        h('div', { class: 'cu-foot' }, h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.load(true) }, 'Try Again')));
+      return;
+    }
     const reset = resetText(d.resetDate);
     const rows = d.quotas.map((q) => h('div', { class: `cu-q ${q.id === d.main ? 'main' : ''}` },
       h('div', { class: 'cu-q-head' }, h('span', {}, q.label),
@@ -82,7 +102,7 @@ export class CopilotUsage {
       q.overage ? h('div', { class: 'muted' }, `${fmt(q.overage)} over the quota${q.overagePermitted ? ' (paid)' : ''}`) : null));
     this.pop.replaceChildren(
       h('div', { class: 'cu-title' }, 'GitHub Copilot usage'),
-      h('div', { class: 'muted cu-plan' }, [d.plan && `Plan: ${d.plan}`, d.sku && d.sku.replace(/_/g, ' ')].filter(Boolean).join(' · ')),
+      h('div', { class: 'muted cu-plan' }, [d.plan && `Plan: ${d.plan}`, d.sku && d.sku.replace(/_/g, ' '), d.via && `read with ${d.via}`].filter(Boolean).join(' · ')),
       ...rows,
       reset ? h('div', { class: 'cu-reset' }, `Resets ${reset}`) : null,
       h('div', { class: 'cu-foot' },

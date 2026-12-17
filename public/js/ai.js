@@ -44,7 +44,7 @@ export class AI {
     this.pinned = null; // a selection added to the chat (AI: Add Selection to Chat)
     this.showSettings = false;
     this.save = debounce(() => this.persist(), 400);
-    this.usage = new CopilotUsage();
+    this.usage = new CopilotUsage({ copilotInstalled: () => this.harnesses.some((x) => x.id === 'copilot' && x.available) });
     this.build();
     ide.socket.on('ai', ({ run, ev }) => { this.onEvent(run, ev); if (ev?.type === 'done') this.usage.afterRun(); });
     // files made or removed (an agent's edit too): the list links resolve against, again
@@ -104,6 +104,7 @@ export class AI {
     try {
       const d = await api.get('/api/ai/harnesses');
       this.harnesses = d.harnesses;
+      this.usage.draw();
       this.configPath = d.config;
       if (d.configError) toast(`AI config: ${d.configError}`, 'error', 8000);
       if (!this.settings.harness || !this.harnesses.find((x) => x.id === this.settings.harness)) this.settings.harness = (this.harnesses.find((x) => x.available) || this.harnesses[0])?.id || null;

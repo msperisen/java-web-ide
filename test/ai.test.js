@@ -281,3 +281,15 @@ test('Copilot usage: the quotas from GitHub, the one to show, one not in the pla
   assert.deepEqual([f.quotas[0].included, f.quotas[0].percentUsed], [false, 0]);
   assert.deepEqual([f.quotas[1].used, f.quotas[1].percentUsed], [50, 25]);
 });
+
+test('Copilot usage: a token in Copilot CLI’s or the editors’ files, under any key', async () => {
+  const { tokensInFile } = await import('../server/ai.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-copilot-'));
+  const f = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
+  const fake = 'gho_' + 'a'.repeat(36);
+  assert.deepEqual(tokensInFile(f('config.json', `// Copilot CLI\n{"logged_in_users": [{"login": "x"}], "copilot_tokens": {"https://github.com:x": "${fake}"}, "model": "gpt"}`)), [fake]);
+  assert.deepEqual(tokensInFile(f('apps.json', `{"github.com:Iv1.b507a08c87ecfe98": {"user": "x", "oauth_token": "${fake}"}}`)), [fake]);
+  assert.deepEqual(tokensInFile(f('mac.json', '// keychain\n{"firstLaunchAt": "2026-09-04"}')), []);
+  assert.equal(tokensInFile(path.join(dir, 'none.json')), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -207,9 +207,15 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
 - **GitHub Copilot usage**: a small pie in the chat's header shows how much of Copilot's main
   quota is used (premium requests, or chat on a free plan; orange from 75 %, red from 90 %);
   hovering shows the percentage, *x of y* and when it resets, a click every quota with a link to
-  github.com/settings/copilot/features. It is read with `gh api /copilot_internal/user` (gh's
-  login; the endpoint Copilot's editors use, not GitHub's documented API), every 10 minutes and
-  after each answer; without gh or Copilot the pie is not shown.
+  github.com/settings/copilot/features. It is read from GitHub's `/copilot_internal/user` (the
+  endpoint Copilot's editors use, not GitHub's documented API), every 10 minutes and after each
+  answer, with the first login of the server that works: gh (`gh api`), else
+  `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, else the token Copilot CLI keeps in
+  `~/.copilot/config.json` (where the machine has no keychain: a server; on macOS it is in the
+  keychain), else the editors' Copilot plugins (`~/.config/github-copilot`). The token is sent to
+  api.github.com only. When none works and Copilot CLI is installed, the pie is grey: hovering
+  says why, a click lists what was tried; the server's log has a `[copilot]` line whenever that
+  changes.
 
 - **Where it goes** (⚙ in the chat, or the chip beside its title): an **agent harness** run by
   the IDE's server – pi, Claude Code, GitHub Copilot CLI, Codex or opencode, whichever is

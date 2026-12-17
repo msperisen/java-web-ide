@@ -157,9 +157,15 @@ const modelCache = new Map();
 
 // ------------------------------------------------------------------ GitHub Copilot's usage
 // What github.com/settings/copilot/features shows under Usage: per quota the credits used of how
-// many, and when they reset. From `gh api /copilot_internal/user` (the endpoint Copilot's own
-// editors read; not part of GitHub's documented REST API): gh's login answers it, its token
-// stays in gh. The documented billing API is a cost report and needs the `user` scope.
+// many, and when they reset. From /copilot_internal/user (the endpoint Copilot's own editors
+// read; not part of GitHub's documented REST API; the documented billing API is a cost report and
+// needs the `user` scope). Asked with the first login that works:
+//   1. gh (`gh api`): its token stays in gh;
+//   2. COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN (as Copilot CLI reads them);
+//   3. Copilot CLI's ~/.copilot/config.json (COPILOT_HOME): it keeps its token there when the
+//      machine has no keychain (a server); with a keychain (macOS) it is not in the file;
+//   4. the editors' Copilot plugins: ~/.config/github-copilot/apps.json, hosts.json.
+// A token read here is sent to api.github.com only, never to the page or the log.
 const QUOTA_LABELS = { premium_interactions: 'Premium requests', chat: 'Chat', completions: 'Code completions' };
 const QUOTA_ORDER = ['premium_interactions', 'chat', 'completions'];
 /**
@@ -182,19 +188,74 @@ export function copilotQuotas(d) {
   const main = quotas.find((q) => !q.unlimited && q.total > 0) || null;
   return { plan: d?.copilot_plan || null, sku: d?.access_type_sku || null, resetDate: d?.quota_reset_date_utc || d?.quota_reset_date || null, quotas, main: main?.id || null };
 }
+const COPILOT_URL = 'https://api.github.com/copilot_internal/user';
+const TOKEN_RE = /^(?:gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})$/;
+/** The GitHub tokens in a JSON file (any key: Copilot's files differ by version); [] when none or no file. */
+export function tokensInFile(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  let d;
+  try { d = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')); } catch { return []; }
+  const out = [];
+  const walk = (o) => { if (typeof o === 'string') { if (TOKEN_RE.test(o.trim())) out.push(o.trim()); } else if (o && typeof o === 'object') Object.values(o).forEach(walk); };
+  walk(d);
+  return [...new Set(out)];
+}
+/** Where a token may be, in order: [{via, token} | {via, problem}]. */
+function copilotTokenSources() {
+  const out = [];
+  for (const k of ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']) out.push(process.env[k] ? { via: k, token: process.env[k].trim() } : { via: k, problem: 'not set' });
+  const home = process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot');
+  const cfgDir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'github-copilot');
+  for (const [file, absent] of [[path.join(home, 'config.json'), 'no Copilot CLI here'], [path.join(cfgDir, 'apps.json'), 'no Copilot editor plugin here'], [path.join(cfgDir, 'hosts.json'), 'no Copilot editor plugin here']]) {
+    const shown = file.replace(os.homedir(), '~');
+    const t = tokensInFile(file);
+    if (t === null) out.push({ via: shown, problem: absent });
+    else if (!t.length) out.push({ via: shown, problem: file.endsWith('config.json') ? 'no token in it (Copilot CLI keeps it in the system keychain when there is one)' : 'no token in it' });
+    else for (const token of t) out.push({ via: shown, token });
+  }
+  return out;
+}
+async function askWithToken(token) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(COPILOT_URL, { headers: { Authorization: `token ${token}`, Accept: 'application/json', 'User-Agent': 'java-web-ide' }, signal: ctl.signal });
+    if (!r.ok) return { problem: `GitHub answered ${r.status}${r.status === 401 ? ' (the token is not valid)' : r.status === 404 || r.status === 403 ? ' (the token cannot read Copilot)' : ''}` };
+    return { data: await r.json() };
+  } catch (e) { return { problem: e.name === 'AbortError' ? 'GitHub did not answer' : e.message }; } finally { clearTimeout(timer); }
+}
 let copilotCache = null; // {at, value}
-/** Copilot's usage now (asked at most once a minute, unless `fresh`): copilotQuotas(), or {available: false, reason}. */
+let copilotLogged = null; // what the log said last
+/**
+ * Copilot's usage now (asked at most once a minute, unless `fresh`): copilotQuotas() with `via`
+ * (which login answered), or {available: false, reason, tried: [{via, problem}]}. The server's
+ * log says which, whenever it changes.
+ */
 export async function copilotUsage({ fresh = false } = {}) {
   if (!fresh && copilotCache && Date.now() - copilotCache.at < 60000) return copilotCache.value;
+  const tried = [];
+  let data = null, via = null;
   const r = await run('gh', ['api', '/copilot_internal/user'], { env: harnessEnv() });
-  let value;
-  if (r.err?.code === 'ENOENT') value = { available: false, reason: 'gh (GitHub CLI) is not installed: the usage comes through its login' };
-  else if (r.err) value = { available: false, reason: (r.stderr || r.err.message).trim().split('\n')[0] || 'gh could not ask GitHub' };
-  else {
-    try { value = { available: true, at: Date.now(), ...copilotQuotas(JSON.parse(r.stdout)) }; } catch { value = { available: false, reason: 'GitHub answered something else than expected' }; }
-    if (value.available && !value.quotas.length) value = { available: false, reason: 'no Copilot quotas for this GitHub account' };
+  if (r.err?.code === 'ENOENT') tried.push({ via: 'gh', problem: 'not installed' });
+  else if (r.err) tried.push({ via: 'gh', problem: (r.stderr || r.err.message).trim().split('\n')[0] || 'failed' });
+  else { try { data = JSON.parse(r.stdout); via = 'gh'; } catch { tried.push({ via: 'gh', problem: 'an unexpected answer' }); } }
+  if (!data) {
+    for (const s of copilotTokenSources()) {
+      if (s.problem) { tried.push(s); continue; }
+      const a = await askWithToken(s.token);
+      if (a.data) { data = a.data; via = s.via; break; }
+      tried.push({ via: s.via, problem: a.problem });
+    }
   }
+  let value;
+  if (data) {
+    value = { available: true, at: Date.now(), via, ...copilotQuotas(data) };
+    if (!value.quotas.length) value = { available: false, reason: `no Copilot quotas for this GitHub account (asked with ${via})`, tried };
+  } else value = { available: false, reason: 'no GitHub login that can read Copilot', tried };
   copilotCache = { at: Date.now(), value };
+  const said = value.available ? `[copilot] usage read with ${via}` : `[copilot] usage not available: ${value.reason}${value.tried?.length ? ` — tried ${value.tried.map((t) => `${t.via}: ${t.problem}`).join('; ')}` : ''}`;
+  if (said !== copilotLogged) { copilotLogged = said; console.log(said); }
   return value;
 }
 /**

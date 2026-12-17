@@ -129,6 +129,42 @@ test('javac errors as Gradle shows them, in the JDK’s language; Groovy’s', (
   ]);
 });
 
+test('a top-level build: a project in another folder, an included build, a build of its own, Maven below it', () => {
+  const top = path.join(root, 'top');
+  w('top/settings.gradle', "rootProject.name = 'top'\ninclude 'lib', 'app'\nproject(':lib').projectDir = file('libs/the-lib')\nincludeBuild 'services/inv'\n");
+  w('top/build.gradle', "plugins { id 'base' }\n");
+  w('top/libs/the-lib/build.gradle', "plugins { id 'java-library' }\n");
+  w('top/app/build.gradle', "plugins { id 'application' }\n");
+  w('top/app/src/main/java/app/App.java', 'package app;\nclass App { public static void main(String[] a) {} }\n');
+  w('top/services/inv/settings.gradle', "rootProject.name = 'inv'\n");
+  w('top/services/inv/build.gradle', "plugins { id 'application' }\n");
+  w('top/services/inv/src/main/java/inv/InvMain.java', 'package inv;\nclass InvMain { public static void main(String[] a) {} }\n');
+  w('top/services/alone/settings.gradle', "rootProject.name = 'alone'\n");
+  w('top/services/alone/build.gradle', "plugins { id 'java' }\n");
+  w('top/services/alone/src/main/java/alone/A.java', 'package alone;\nclass A {}\n');
+  w('top/mvn-svc/pom.xml', '<project/>');
+  w('top/mvn-svc/src/main/java/m/M.java', 'package m;\nclass M {}\n');
+  const at = (rel) => path.join(top, rel);
+  const r = (p) => p && (path.relative(top, p) || '.');
+  assert.equal(r(gradleRootOf(root, at('libs/the-lib/src'))), '.');
+  assert.equal(r(gradleProjectOf(root, at('libs/the-lib/src'))), 'libs/the-lib');
+  assert.equal(projectPath(top, at('libs/the-lib')), ':lib');
+  assert.equal(r(gradleProjectOf(root, at('app/src/main/java/app/App.java'))), 'app');
+  assert.equal(r(gradleRootOf(root, at('services/inv/src/main/java/inv/InvMain.java'))), 'services/inv');
+  assert.equal(r(gradleRootOf(root, at('services/alone/src'))), 'services/alone');
+  assert.equal(toolFor(root, at('mvn-svc/src')), 'maven');
+  const t = gradleBuilds(root).filter((b) => b.dir.startsWith('top'));
+  assert.deepEqual(t.map((b) => `${b.dir}: ${b.projects.map((p) => `${p.path}=${p.dir}`).join(' ')}`).sort(), [
+    'top/services/alone: :=top/services/alone',
+    'top/services/inv: :=top/services/inv',
+    'top: :=top :lib=top/libs/the-lib :app=top/app',
+  ]);
+  const p = plan(root, { kind: 'test', path: 'top/libs/the-lib', tool: 'gradle' });
+  assert.equal(p.args.at(-1), ':lib:test');
+  assert.equal(plan(root, { kind: 'test', path: 'top/services/inv', tool: 'gradle' }).reactor, at('services/inv'));
+  fs.rmSync(top, { recursive: true, force: true });
+});
+
 test('main classes in Gradle projects belong to their project', () => {
   const m = mainClasses(root).find((x) => x.className === 'shop.app.Main');
   assert.equal(m.module, 'shop/app');

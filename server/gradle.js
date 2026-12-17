@@ -48,8 +48,12 @@ export function findGradle(buildRoot, setting = '') {
     if (isExe(bin)) return { cmd: [bin], via: 'the setting', path: bin };
     return { problem: `Gradle not found at ${setting} (the Build setting)` };
   }
-  const w = buildRoot && path.join(buildRoot, 'gradlew');
-  if (w && fs.existsSync(w)) return { cmd: isExe(w) ? [w] : ['sh', w], via: 'the build’s wrapper (gradlew)', path: w };
+  // the build's wrapper, or one a few folders up (a top-level build's, for the builds it includes)
+  for (let d = buildRoot, i = 0; d && i < 4; d = path.dirname(d), i++) {
+    const w = path.join(d, 'gradlew');
+    if (fs.existsSync(w)) return { cmd: isExe(w) ? [w] : ['sh', w], via: d === buildRoot ? 'the build’s wrapper (gradlew)' : `the wrapper in ${path.basename(d)}`, path: w };
+    if (d === path.dirname(d)) break;
+  }
   const g = onPath('gradle');
   if (g) return { cmd: [g], via: 'gradle on the PATH', path: g };
   const d = wrapperDist();
@@ -57,51 +61,82 @@ export function findGradle(buildRoot, setting = '') {
   return { problem: 'no Gradle: the build has no gradlew, there is no gradle on the PATH, and none in ~/.gradle/wrapper; set one in Settings › Build' };
 }
 
+const dirOf = (p) => { const d = path.resolve(p); try { return fs.statSync(d).isDirectory() ? d : path.dirname(d); } catch { return path.dirname(d); } };
+const within = (d, p) => p === d || p.startsWith(d + path.sep);
 /**
- * The Gradle build a folder or file belongs to: the topmost folder with a settings.gradle from it
- * up to `root`, else the nearest with a build.gradle; null when none.
+ * What a settings.gradle defines: its projects [{path, dir}] (`include`, with `project(':x')
+ * .projectDir = file('…')` read), and the builds it includes (`includeBuild '…'`: builds of
+ * their own).
  */
-export function gradleRootOf(root, p = root) {
-  let d = path.resolve(p);
-  try { if (!fs.statSync(d).isDirectory()) d = path.dirname(d); } catch { d = path.dirname(d); }
-  let settings = null, build = null;
-  for (; d === root || d.startsWith(root + path.sep); d = path.dirname(d)) {
-    if (has(d, SETTINGS)) settings = d;
-    if (!build && has(d, BUILDS)) build = d;
-    if (d === root) break;
+export function settingsOf(dir) {
+  const text = stripComments(readFirst(dir, SETTINGS)?.text);
+  const projects = includes(text).map((inc) => ({ path: ':' + inc, dir: path.join(dir, ...inc.split(':')) }));
+  for (const m of text.matchAll(/project\s*\(\s*['"]:?([\w:.-]+)['"]\s*\)\s*\.projectDir\s*=\s*(?:file\s*\(\s*|new\s+File\s*\(\s*(?:rootDir|settingsDir|rootProject\.projectDir)\s*,\s*)['"]([^'"]+)['"]/g)) {
+    const p = projects.find((x) => x.path === ':' + m[1]);
+    if (p) p.dir = path.resolve(dir, m[2]);
   }
-  return settings || build;
+  const builds = [...text.matchAll(/\bincludeBuild\s*\(?\s*['"]([^'"]+)['"]/g)].map((m) => path.resolve(dir, m[1]));
+  return { projects, builds };
+}
+/** The project folder of a file: the nearest folder with a build file (or a settings file), up to `top`. */
+function ownProjectDir(abs, top) {
+  for (let d = dirOf(abs); within(top, d); d = path.dirname(d)) { if (has(d, BUILDS) || has(d, SETTINGS)) return d; if (d === top) break; }
+  return null;
 }
 /**
- * The Gradle project a file or folder belongs to: the folder of the deepest project of its build
- * (settings.gradle's includes; a project needs no build file of its own) that contains it; null
- * outside any build.
+ * The Gradle build a folder or file belongs to, as Gradle decides it: the nearest folder with a
+ * settings.gradle whose build has the file's project (the folder itself, or one it includes);
+ * a build it does not include (an `includeBuild`, a build of its own) is its own. Without any
+ * settings.gradle: the nearest build.gradle. null outside any build.
+ */
+export function gradleRootOf(root, p = root) {
+  const abs = path.resolve(p);
+  if (!within(root, abs)) return null;
+  const own = ownProjectDir(abs, root); // the project's folder (its build file), if it has one
+  for (let d = dirOf(abs); within(root, d); d = path.dirname(d)) {
+    if (has(d, SETTINGS)) {
+      if (!own || d === own || !within(d, own)) return d;
+      const s = settingsOf(d);
+      // a project of this build (also one that is not in a folder of its own name)
+      if (s.projects.some((x) => x.dir === own || within(x.dir, own) && !has(own, SETTINGS))) return d;
+      return has(own, BUILDS) ? own : d;
+    }
+    if (d === root) break;
+  }
+  return own;
+}
+/**
+ * The Gradle project a file or folder belongs to: the deepest of its build's projects that
+ * contains it (settings.gradle's; a project the root configures needs no build file of its own),
+ * or the nearest folder with a build file; null outside any build.
  */
 export function gradleProjectOf(root, p) {
   const abs = path.resolve(p);
   const buildRoot = gradleRootOf(root, abs);
   if (!buildRoot) return null;
   let best = buildRoot;
-  for (const inc of includes(readFirst(buildRoot, SETTINGS)?.text)) {
-    const d = path.join(buildRoot, ...inc.split(':'));
-    if ((abs === d || abs.startsWith(d + path.sep)) && d.length > best.length) best = d;
-  }
-  return best;
+  for (const x of settingsOf(buildRoot).projects) if (within(x.dir, abs) && x.dir.length > best.length) best = x.dir;
+  const own = ownProjectDir(abs, buildRoot);
+  return own && own.length > best.length ? own : best;
 }
 /** Whether a folder is a project of its Gradle build. */
 export const isGradleProject = (root, dir) => gradleProjectOf(root, dir) === path.resolve(dir);
-/** A project's Gradle path from its folder: `:` (the root), `:core`, `:libs:util`. */
+/** A project's Gradle path from its folder: `:` (the root), `:core`, `:libs:util` (as settings.gradle names it). */
 export function projectPath(buildRoot, dir) {
-  const rel = path.relative(buildRoot, dir);
+  const d = path.resolve(dir);
+  const named = settingsOf(buildRoot).projects.find((x) => x.dir === d);
+  if (named) return named.path;
+  const rel = path.relative(buildRoot, d);
   return rel ? ':' + rel.split(path.sep).join(':') : ':';
 }
 /** A task of a project: `:core:test`, or `test` at the root (`:test` would be the root's only). */
 export const taskOf = (pp, task) => (pp === ':' ? `:${task}` : `${pp}:${task}`);
 
 /** The projects settings.gradle includes: ['core', 'libs:util'] (`include 'a', ':b'`, `include("a")`). */
+const stripComments = (t) => String(t || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 export function includes(text) {
   const out = [];
-  const src = String(text || '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const src = stripComments(text);
   for (const m of src.matchAll(/\binclude\s*\(?((?:\s*['"][^'"\n]+['"]\s*,?)+)\)?/g)) {
     for (const q of m[1].matchAll(/['"]([^'"\n]+)['"]/g)) out.push(q[1].replace(/^:/, ''));
   }
@@ -132,16 +167,22 @@ const readFirst = (d, names) => { for (const n of names) { try { return { name: 
 export function gradleBuilds(root) {
   const builds = [];
   const visit = (d, depth) => {
-    if (isGradleDir(d) && !builds.some((b) => d.startsWith(path.join(root, b.dir) + path.sep))) {
+    // every build: also one below another build that does not include it (a build of its own)
+    if (isGradleDir(d)) {
       const r = gradleRootOf(root, d) || d;
       if (!builds.some((b) => path.join(root, b.dir) === r)) builds.push(readBuild(root, r));
-      return;
     }
     if (depth >= 3) return;
     let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !['node_modules', 'target', 'build', 'src', 'out', 'bin'].includes(e.name)) visit(path.join(d, e.name), depth + 1);
   };
   visit(root, 0);
+  // the builds they include (includeBuild): builds of their own
+  for (let i = 0; i < builds.length; i++) {
+    for (const d of settingsOf(path.join(root, builds[i].dir)).builds) {
+      if (within(root, d) && isGradleDir(d) && !builds.some((b) => path.join(root, b.dir) === d)) builds.push(readBuild(root, d));
+    }
+  }
   return builds;
 }
 function readBuild(root, dir) {
@@ -152,10 +193,7 @@ function readBuild(root, dir) {
     return { path: pp, dir: path.relative(root, d) || '.', name: nm, buildFile: b ? path.relative(root, path.join(d, b.name)) : null, plugins: pluginsOf(b?.text) };
   };
   const projects = [project(':', dir, name)];
-  for (const inc of includes(s?.text)) {
-    const d = path.join(dir, ...inc.split(':'));
-    projects.push(project(':' + inc, d, inc.split(':').pop()));
-  }
+  for (const x of settingsOf(dir).projects) projects.push(project(x.path, x.dir, x.path.split(':').pop()));
   // what the root applies to its projects (subprojects { apply plugin: … }, project(':app') { … })
   const rootText = readFirst(dir, BUILDS)?.text || '';
   const give = (p, text) => { for (const id of pluginsOf(text)) if (!p.plugins.includes(id)) p.plugins.push(id); };

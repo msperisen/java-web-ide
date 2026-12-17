@@ -432,8 +432,9 @@ found under `src/main` are offered), its module, program arguments, JVM options,
 (`NAME=value OTHER="two words"`) and Spring profiles (`-Dspring.profiles.active`); they are kept
 per project in this browser. A run has two steps: Maven compiles the module with the modules it
 uses and writes its classpath (`compile dependency:build-classpath -pl <module> -am`, with the
-Maven panel's offline and profiles and the Build settings; with Gradle `:<project>:ideClasspath`,
-which builds the project and gives its runtime classpath), then `java -cp …` runs it in the
+Maven panel's offline and profiles and the Build settings; with Gradle `ideClasspath`, run in the
+project's folder so that Gradle finds its build itself – a top-level build, one it includes, a
+build of its own – which builds the project and gives its runtime classpath), then `java -cp …` runs it in the
 module's folder (with the Build settings' JDK). Several applications can run at once, each with
 its output (stack traces and file names link to the code); ■ stops one, ↻ restarts it, the same
 configuration started again stops its earlier run first.

@@ -4,8 +4,9 @@
 //   and what tests print shows (as with Maven);
 // - test tasks always run (the IDE asked for them: not "up to date");
 // - -PideDebugPort=<port>: the test JVM waits for the IDE's debugger on that port (one at a time);
-// - ideClasspath (a task in every Java / Groovy project): builds the project's main code and
-//   prints its runtime classpath ("IDE-CLASSPATH=…"), which the IDE runs applications with.
+// - ideClasspath (a task in every Java / Groovy project; with -PideClasspathFor=<folder> only in
+//   the project in that folder): builds the project's main code and prints its runtime classpath
+//   ("IDE-CLASSPATH=…"), which the IDE runs applications with.
 
 allprojects {
     tasks.withType(Test).configureEach { t ->
@@ -25,6 +26,8 @@ allprojects {
             t.forkEvery = 0
         }
     }
+    def only = project.findProperty('ideClasspathFor')
+    if (only && project.projectDir.canonicalPath != new File(only.toString()).canonicalPath) return
     plugins.withId('java') {
         tasks.register('ideClasspath') {
             group = 'IDE'

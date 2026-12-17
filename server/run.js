@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findMaven, reactorOf, moduleOf, splitArgs, optionArgs, shellLine, toolFor } from './maven.js';
-import { findGradle, gradleRootOf, projectPath, taskOf, INIT_SCRIPT } from './gradle.js';
+import { findGradle, gradleRootOf, gradleProjectOf, INIT_SCRIPT } from './gradle.js';
 import { freePort, jdwpArg, javaBin } from './debug.js';
 
 const MAX_LINES = 20000;
@@ -85,6 +85,11 @@ export class Runner {
     if (!r) throw Object.assign(new Error('no such run'), { status: 404 });
     return { id, lines: r.lines.slice(-5000), firstLine: Math.max(0, r.lines.length - 5000) };
   }
+  /** The project folder of a main class found under src/main, or null. */
+  projectOfMain(mainClass) {
+    const m = mainClasses(this.root).find((x) => x.className === mainClass);
+    return m?.module ? path.resolve(this.root, m.module) : null;
+  }
   /** Where the module is and which Maven (or Gradle) builds it. */
   where(config) {
     const s = this.settings() || {};
@@ -93,7 +98,10 @@ export class Runner {
     const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
     const tool = toolFor(this.root, mod);
     if (tool === 'gradle') {
+      // a configuration made before (or by hand) with the build's folder as its module: the main class's project
+      const own = this.projectOfMain(config.mainClass);
       const reactor = gradleRootOf(this.root, mod);
+      if (own && own !== mod && own.startsWith(mod + path.sep)) return this.where({ ...config, module: path.relative(this.root, own) });
       const g = findGradle(reactor, s.gradle);
       if (g.problem) throw Object.assign(new Error(g.problem), { status: 400 });
       return { s, mod, reactor, tool, mvn: g, javaHome };
@@ -104,12 +112,21 @@ export class Runner {
     if (mvn.problem) throw Object.assign(new Error(mvn.problem), { status: 400 });
     return { s, mod, reactor, tool: 'maven', mvn, javaHome };
   }
-  /** Gradle: builds the project and reads its runtime classpath (`IDE-CLASSPATH=…`); null when the build failed. */
+  /**
+   * Gradle: builds the project and reads its runtime classpath (`IDE-CLASSPATH=…`); null when the
+   * build failed. Gradle runs in the project's folder and finds its build and project itself (as
+   * in a terminal there: a top-level build, an included one, a build of its own); the init script
+   * gives only that project the task.
+   */
   async gradleClasspath(r, w, env, options) {
-    const args = ['--console=plain', '-I', INIT_SCRIPT, ...splitArgs(w.s.gradleArgs), ...(options.offline ? ['--offline'] : []), taskOf(projectPath(w.reactor, w.mod), 'ideClasspath')];
-    this.out(r, `[ide] ${shellLine([...w.mvn.cmd, ...args], w.reactor, w.javaHome)}`);
+    const args = ['--console=plain', '-I', INIT_SCRIPT, ...splitArgs(w.s.gradleArgs), ...(options.offline ? ['--offline'] : []), `-PideClasspathFor=${w.mod}`, 'ideClasspath'];
+    // the build's wrapper, also when Gradle runs in one of its projects
+    const cmd = w.mvn.cmd;
+    this.out(r, `[ide] ${shellLine([...cmd, ...args], w.mod, w.javaHome)}`);
     let cp = null;
-    const code = await this.exec(r, [...w.mvn.cmd, ...args], { cwd: w.reactor, env, take: (l) => { const m = /^IDE-CLASSPATH=(.*)$/.exec(l); if (m) { cp = m[1]; return true; } return false; } });
+    let notFound = false;
+    const code = await this.exec(r, [...cmd, ...args], { cwd: w.mod, env, take: (l) => { const m = /^IDE-CLASSPATH=(.*)$/.exec(l); if (m) { cp = m[1]; return true; } if (/Task 'ideClasspath' not found|Cannot locate tasks that match 'ideClasspath'/.test(l)) notFound = true; return false; } });
+    if (notFound) this.out(r, `[ide] ${path.relative(this.root, w.mod) || 'this folder'} is not a Java or Groovy project of a Gradle build (no java plugin there): set the configuration's module to the project's folder (Edit Configurations…)`);
     return code === 0 && cp !== null ? cp.split(path.delimiter).filter(Boolean) : null;
   }
   async start(config, { debug = false, options = {} } = {}) {

@@ -27,7 +27,7 @@ import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
 import { execFile } from 'node:child_process';
-import { Maven, findMaven, reactorOf, mavenVersion } from './maven.js';
+import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -437,8 +437,31 @@ app.get('/api/lsp/file', route(async (req) => {
 app.get('/api/build', route(() => maven.state()));
 app.post('/api/build/run', route((req) => {
   const b = req.body || {};
-  const job = { kind: b.kind === 'compile' ? 'compile' : 'test', scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null };
+  const kind = ['compile', 'goals'].includes(b.kind) ? b.kind : 'test';
+  const options = b.options && typeof b.options === 'object' ? { offline: !!b.options.offline, skipTests: !!b.options.skipTests, profiles: Array.isArray(b.options.profiles) ? b.options.profiles.slice(0, 100) : [] } : {};
+  const job = kind === 'goals'
+    ? { kind, goals: String(b.goals || ''), module: b.module || null, alsoMake: !!b.alsoMake, options }
+    : { kind, scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null, options };
   return maven.run(job, { replace: !!b.replace });
+}));
+// the Maven panel: the poms' projects, modules and profiles; Reload also has the language server
+// import the project again (cafebabe), or read its build files again (jdtls)
+app.get('/api/maven/projects', route(() => ({ projects: mavenProjects(ws.root) })));
+app.post('/api/maven/reload', route(() => {
+  const projects = mavenProjects(ws.root);
+  let server = null;
+  if (lsp?.kind === 'cafebabe' && lsp.capabilities) {
+    lsp.setStatus('starting', 'Importing the Maven project again…');
+    lsp.request('cafebabe/reload', {}, 15 * 60000).catch((e) => lsp.setStatus('error', `reload: ${e.message}`));
+    server = 'cafebabe imports the project again';
+  } else if (lsp?.kind === 'jdtls' && lsp.capabilities) {
+    const poms = [];
+    const walk = (p) => { poms.push(path.join(ws.root, p.dir, 'pom.xml')); p.modules.forEach(walk); };
+    projects.forEach(walk);
+    for (const f of poms) lsp.notifyServer('java/projectConfigurationUpdate', { uri: pathToFileURL(f).href });
+    server = 'jdtls reads the poms again';
+  }
+  return { projects, server };
 }));
 // where classes are (test results and stack traces link to their code): {fqcn: {path, line}}
 app.get('/api/build/where', route((req) => {

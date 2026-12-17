@@ -6,7 +6,7 @@
 // names in any output link to the code. In test files, ▶ Run above the class and each test.
 
 import { api } from './api.js';
-import { h, toast, debounce, basename, splitter } from './util.js';
+import { h, toast, debounce, basename, splitter, localGet, localSet } from './util.js';
 import { findTests, testAt } from './test-finder.js';
 
 const ICON = { passed: '✓', failed: '✗', error: '✗', skipped: '⊘', running: '●', pending: '○', stopped: '■' };
@@ -107,6 +107,13 @@ export class Build {
         this.lensChanged.fire();
         const s = ev.job.summary || {};
         const what = ev.job.kind === 'compile' ? 'Compile' : ev.job.label;
+        if (ev.job.kind === 'goals') {
+          const t = s.tests ? ` · ${s.failed ? `${s.failed} failed, ` : ''}${s.passed} passed` : '';
+          if (ev.job.status === 'stopped') toast(`${what}: stopped`);
+          else if (ev.job.status === 'passed') toast(`${what}: BUILD SUCCESS${t}`);
+          else toast(`${what}: BUILD FAILURE${t}${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'} (Problems)` : ''}`, 'error', 7000);
+          break;
+        }
         if (ev.job.status === 'stopped') toast(`${what}: stopped`);
         else if (s.errors) toast(`${what}: ${s.errors} compile error${s.errors === 1 ? '' : 's'} (Problems)`, 'error', 6000);
         else if (ev.job.status === 'error') toast(`${what}: Maven failed (see its output)`, 'error', 6000);
@@ -132,8 +139,20 @@ export class Build {
     } catch { /* unknown */ }
   }
 
+  // ------------------------------------------------------------------ the options (the Maven panel's)
+  /** Offline, skip tests, profiles ({id: true | false}; not there: as the pom has it); per folder. */
+  get opts() { return (this._opts ||= localGet(`maven.opts:${this.ide.project.root}`, { offline: false, skipTests: false, profiles: {} })); }
+  setOptions(o) { this._opts = o; localSet(`maven.opts:${this.ide.project.root}`, o); }
+  /** For the server: {offline, skipTests, profiles: ['dev', '!slow']}. */
+  runOptions() {
+    const o = this.opts;
+    const known = this.ide.maven?.profileIds(); // the poms' profiles (null: not read yet)
+    return { offline: !!o.offline, skipTests: !!o.skipTests, profiles: Object.entries(o.profiles || {}).filter(([id]) => !known || known.has(id)).map(([id, on]) => (on ? id : `!${id}`)) };
+  }
+
   // ------------------------------------------------------------------ running
   async run(body) {
+    body = { ...body, options: this.runOptions() };
     try {
       await api.post('/api/build/run', body);
     } catch (e) {
@@ -145,6 +164,8 @@ export class Build {
     }
   }
   compile() { return this.run({ kind: 'compile' }); }
+  /** Goals (`clean install`), in a module (its folder; null: the project), -am. */
+  runGoals(goals, module = null, alsoMake = false) { return this.run({ kind: 'goals', goals, module, alsoMake }); }
   runAll() { return this.run({ kind: 'test', scope: 'all' }); }
   /** A folder's or a file's tests; with `method`, one test of the file. */
   runPath(rel, method = null) { return this.run({ kind: 'test', path: rel, method }); }
@@ -258,7 +279,8 @@ export class Build {
       return;
     }
     const s = j.summary || {};
-    const classes = j.kind === 'test' ? this.classes() : [];
+    const classes = j.kind === 'test' || this.results.size || this.planned.length ? this.classes() : [];
+    const tests = j.kind === 'test' || classes.length > 0;
     const all = classes.flatMap((c) => c.tests);
     const failed = all.filter((t) => t.status === 'failed' || t.status === 'error').length;
     const passed = all.filter((t) => t.status === 'passed').length;
@@ -267,14 +289,16 @@ export class Build {
     const head = h('div', { class: 'mvn-head' },
       h('span', { class: `mvn-ico st-${jobStatus}` }, ICON[jobStatus]),
       h('b', {}, j.kind === 'compile' ? 'Compile' : j.label),
-      h('span', { class: 'muted' }, j.kind === 'compile'
+      h('span', { class: 'muted' }, j.kind === 'goals' && !tests
+        ? (j.status === 'running' ? ' running…' : j.status === 'passed' ? ' BUILD SUCCESS' : j.status === 'stopped' ? ' stopped' : ` BUILD FAILURE${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'}` : ''}`) + (j.ended ? ` · ${secs((j.ended - j.started) / 1000)}` : '')
+        : j.kind === 'compile'
         ? (j.status === 'running' ? ' compiling…' : s.errors ? ` ${s.errors} error${s.errors === 1 ? '' : 's'}` : j.status === 'error' ? ' Maven failed' : j.status === 'stopped' ? ' stopped' : ' no errors')
         : ` ${all.length} test${all.length === 1 ? '' : 's'}${failed ? ` · ${failed} failed` : ''}${passed ? ` · ${passed} passed` : ''}${skipped ? ` · ${skipped} skipped` : ''}${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'}` : ''}${j.ended ? ` · ${secs((j.ended - j.started) / 1000)}` : ' · running…'}`),
       h('span', { class: 'spacer' }),
       this.running ? h('button', { class: 'mvn-btn', title: 'Stop Maven', onclick: () => this.stop() }, '■ Stop') : null,
       h('button', { class: 'mvn-btn', title: 'Run this again', disabled: this.running, onclick: () => this.rerun() }, '▶ Rerun'),
-      j.kind === 'test' ? h('button', { class: 'mvn-btn', title: 'Run the failed tests again', disabled: this.running || !failed, onclick: () => this.rerunFailed() }, '▶ Rerun Failed') : null,
-      j.kind === 'test' ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
+      tests ? h('button', { class: 'mvn-btn', title: 'Run the failed tests again', disabled: this.running || !failed, onclick: () => this.rerunFailed() }, '▶ Rerun Failed') : null,
+      tests ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
       h('button', { class: 'mvn-btn', title: 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
       h('button', { class: 'mvn-btn', title: 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests'));
     const tree = h('div', { class: 'mvn-tree tree', tabindex: '0' });
@@ -310,7 +334,7 @@ export class Build {
     }
     if (j.kind === 'test' && !classes.length) tree.append(h('div', { class: 'mvn-note muted' }, this.running ? 'Building… the tests show as they run.' : j.status === 'error' ? 'No tests ran: see the Maven output (compile errors are in Problems).' : 'No tests ran.'));
     const split = h('div', { class: 'mvn-split' });
-    const body = h('div', { class: 'mvn-body' + (j.kind === 'compile' ? ' only-out' : '') }, tree, split, detail);
+    const body = h('div', { class: 'mvn-body' + (!tests ? ' only-out' : '') }, tree, split, detail);
     v.replaceChildren(h('div', { class: 'mvn' }, head, body));
     splitter(split, tree, { axis: 'x', min: 160, max: 1200, key: 'mvnTreeWidth' });
     this.drawDetail();
@@ -370,7 +394,7 @@ export class Build {
     const out = this.pre(this.lines.join('\n'), 'mvn-out');
     const j = this.job;
     put(d, 
-      j?.kind === 'compile' && this.problems.length ? h('div', { class: 'mvn-probs' }, ...this.problems.slice(0, 200).map((p) => h('div', { class: 'mvn-prob' },
+      j?.kind !== 'test' && this.problems.length ? h('div', { class: 'mvn-probs' }, ...this.problems.slice(0, 200).map((p) => h('div', { class: 'mvn-prob' },
         h('span', { class: 'sev sev-' + p.severity }),
         p.path ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); this.ide.editors.open(p.path, { line: p.line, col: p.col }); } }, `${basename(p.path)}:${p.line}`) : h('span', {}, `${basename(p.file)}:${p.line}`),
         h('span', { class: 'mvn-msg' }, ' ' + p.message.split('\n')[0])))) : null,

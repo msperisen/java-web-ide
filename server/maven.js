@@ -122,7 +122,90 @@ export function testsIn(root, p, { max = 5000 } = {}) {
   return out;
 }
 
+// ------------------------------------------------------------------ the poms (the Maven panel)
+const POM_NOISE = /<(dependencies|dependencyManagement|build|reporting|pluginRepositories|repositories|distributionManagement|developers|contributors|licenses|organization|scm|issueManagement|ciManagement|mailingLists|properties)>[\s\S]*?<\/\1>/g;
+const tagOf = (x, name) => { const m = new RegExp(`<${name}>\\s*([^<]*?)\\s*</${name}>`).exec(x); return m ? unxml(m[1]) : null; };
+const modulesOf = (x) => [...x.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)].map((m) => unxml(m[1]));
+/**
+ * What the Maven panel shows of a pom: {groupId, artifactId, version, name, packaging, modules,
+ * profiles: [{id, activeByDefault, modules}], parent}. Read, not evaluated: ${…} stays as written.
+ */
+export function readPom(text) {
+  let x = String(text).replace(/<!--[\s\S]*?-->/g, '');
+  const pb = /<parent>([\s\S]*?)<\/parent>/.exec(x);
+  const parent = pb ? { groupId: tagOf(pb[1], 'groupId'), artifactId: tagOf(pb[1], 'artifactId'), version: tagOf(pb[1], 'version') } : null;
+  if (pb) x = x.replace(pb[0], '');
+  const profiles = [];
+  for (const m of x.matchAll(/<profile>([\s\S]*?)<\/profile>/g)) {
+    const own = m[1].replace(POM_NOISE, '');
+    const id = tagOf(own, 'id');
+    if (id) profiles.push({ id, activeByDefault: /<activeByDefault>\s*true\s*<\/activeByDefault>/.test(own), modules: modulesOf(own) });
+  }
+  const own = x.replace(/<profiles>[\s\S]*?<\/profiles>/g, '').replace(POM_NOISE, '');
+  return {
+    groupId: tagOf(own, 'groupId') || parent?.groupId || null, artifactId: tagOf(own, 'artifactId'), version: tagOf(own, 'version') || parent?.version || null,
+    name: tagOf(own, 'name'), packaging: tagOf(own, 'packaging') || 'jar', modules: modulesOf(own), profiles, parent,
+  };
+}
+/**
+ * The Maven projects of the folder: its pom and its modules (those of profiles too, marked), as a
+ * tree: [{dir, artifactId, groupId, version, name, packaging, profile?, profiles, modules: […]}].
+ * Without a pom at the top: the topmost poms up to 3 folders down (a folder of services).
+ */
+export function mavenProjects(root) {
+  const seen = new Set();
+  const load = (dir, depth) => {
+    if (seen.has(dir) || depth > 15) return null;
+    let text;
+    try { text = fs.readFileSync(path.join(dir, 'pom.xml'), 'utf8'); } catch { return null; }
+    seen.add(dir);
+    const p = readPom(text);
+    const kids = [];
+    for (const { m, profile } of [...p.modules.map((m) => ({ m })), ...p.profiles.flatMap((pr) => pr.modules.map((m) => ({ m, profile: pr.id })))]) {
+      let d = path.resolve(dir, m);
+      if (/\.xml$/.test(d)) d = path.dirname(d);
+      if (!inside(root, d)) continue;
+      const c = load(d, depth + 1);
+      if (c) kids.push(profile ? { ...c, profile } : c);
+    }
+    return { dir: path.relative(root, dir) || '.', artifactId: p.artifactId || path.basename(dir), groupId: p.groupId, version: p.version, name: p.name, packaging: p.packaging, profiles: p.profiles.map(({ id, activeByDefault }) => ({ id, activeByDefault })), modules: kids };
+  };
+  const out = [];
+  if (fs.existsSync(path.join(root, 'pom.xml'))) { const r = load(root, 0); if (r) out.push(r); return out; }
+  const walk = (d, depth) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!e.isDirectory() || e.name.startsWith('.') || ['node_modules', 'target', 'build', 'src'].includes(e.name)) continue;
+      const f = path.join(d, e.name);
+      if (seen.has(f)) continue;
+      if (fs.existsSync(path.join(f, 'pom.xml'))) { const r = load(f, 0); if (r) out.push(r); } else if (depth < 2) walk(f, depth + 1);
+    }
+  };
+  walk(root, 0);
+  return out;
+}
+
 // ------------------------------------------------------------------ the command
+/** Arguments as a shell would split them (quotes group, no variables): `-Dx="a b" clean`. */
+export function splitArgs(s) {
+  const out = [];
+  let cur = null;
+  let q = null;
+  for (const ch of String(s || '')) {
+    if (q) { if (ch === q) q = null; else cur += ch; } else if (ch === '"' || ch === "'") { q = ch; cur ??= ''; } else if (/\s/.test(ch)) { if (cur !== null) out.push(cur); cur = null; } else cur = (cur ?? '') + ch;
+  }
+  if (cur !== null) out.push(cur);
+  return out;
+}
+/**
+ * The Maven panel's options, for every run: offline (-o), profiles (-P a,!b: on, or off what is
+ * on by default), skip tests (-DskipTests: goals only; a test run runs its tests).
+ */
+export function optionArgs(o = {}, kind = 'goals') {
+  const profiles = (Array.isArray(o.profiles) ? o.profiles : []).map(String).filter((p) => /^[!-]?[\w.:-]+$/.test(p));
+  return [...(o.offline ? ['-o'] : []), ...(profiles.length ? ['-P', profiles.join(',')] : []), ...(o.skipTests && kind !== 'test' ? ['-DskipTests'] : [])];
+}
 /** A Spock iteration ("feature [a: 1, #0]") runs as its feature. */
 export const featureOf = (name) => String(name).replace(/ \[[^\]]*#\d+\]$/, '');
 /** -Dtest's list: Class, Class#m1+m2 (a name with , or + runs its whole class: -Dtest cannot say it). */
@@ -145,8 +228,19 @@ export function testFilter(tests) {
  * {kind: 'test', path, method}, {kind: 'test', tests: [{className, method?, module?|file?}]}.
  */
 export function plan(root, job, extraArgs = '') {
-  const extra = String(extraArgs || '').split(/\s+/).filter(Boolean);
-  const base = ['-B', '-ntp', ...extra];
+  const base = ['-B', '-ntp', ...splitArgs(extraArgs), ...optionArgs(job.options, job.kind)];
+  if (job.kind === 'goals') {
+    const goals = splitArgs(job.goals);
+    if (!goals.length) throw httpError(400, 'no goals to run (e.g. clean install)');
+    const abs = path.resolve(root, job.module || '.');
+    if (!inside(root, abs)) throw httpError(400, 'outside the project');
+    const reactor = reactorOf(root, abs);
+    if (!reactor) throw httpError(400, 'no pom.xml in this project: goals run with Maven');
+    // a module of the reactor: -pl it (-am: with the modules it needs, built first)
+    const mod = abs !== reactor && fs.existsSync(path.join(abs, 'pom.xml')) ? path.relative(reactor, abs) : null;
+    const pl = mod ? ['-pl', mod, ...(job.alsoMake ? ['-am'] : [])] : [];
+    return { reactor, args: [...base, ...goals, ...pl], modules: [], planned: [], label: `mvn ${goals.join(' ')}${mod ? ` · ${path.relative(root, abs)}` : reactor !== root ? ` · ${path.relative(root, reactor)}` : ''}` };
+  }
   if (job.kind === 'compile') {
     const reactor = reactorOf(root, job.path ? path.resolve(root, job.path) : root);
     if (!reactor) throw httpError(400, 'no pom.xml in this project: the build runs Maven');
@@ -374,7 +468,7 @@ export class Maven {
     j.summary = { tests: all.length, passed: count('passed'), failed: count('failed') + count('error'), skipped: count('skipped'), errors: j.problems.filter((p) => p.severity === 1).length };
     j.code = code;
     j.ended = Date.now();
-    j.status = note && /stopped/.test(note) ? 'stopped' : code !== 0 ? 'error' : j.summary.failed ? 'failed' : 'passed';
+    j.status = note && /stopped/.test(note) ? 'stopped' : j.summary.failed ? 'failed' : code !== 0 ? 'error' : 'passed';
     if (note) j.lines.push(`[ide] ${note}`);
     this.proc = null;
     this.send({ kind: 'done', job: this.meta(), results: [...j.results.values()], problems: j.problems });

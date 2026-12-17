@@ -165,3 +165,55 @@ test('the editor’s tests in a file: Spock features, JUnit methods, the one at 
   assert.equal(findTests('class Item {}', 'core/src/main/java/shop/Item.java'), null, 'not under src/test');
   assert.equal(findTests(fs.readFileSync(path.join(root, 'core/src/test/groovy/shop/BaseSpec.groovy'), 'utf8'), 'core/src/test/groovy/shop/BaseSpec.groovy'), null, 'abstract');
 });
+
+test('the Maven panel: a pom’s project, modules and profiles; several projects without a top pom', () => {
+  const p = M.readPom(`<?xml version="1.0"?>
+<project>
+  <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.0</version></parent>
+  <!-- <artifactId>commented</artifactId> -->
+  <groupId>com.shop</groupId>
+  <artifactId>shop</artifactId>
+  <name>The shop</name>
+  <packaging>pom</packaging>
+  <developers><developer><name>someone</name></developer></developers>
+  <modules><module>core</module><module>app/pom.xml</module></modules>
+  <dependencies><dependency><artifactId>lib</artifactId></dependency></dependencies>
+  <profiles>
+    <profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation></profile>
+    <profile><id>extra</id><modules><module>tools</module></modules></profile>
+  </profiles>
+</project>`);
+  assert.deepEqual([p.groupId, p.artifactId, p.version, p.name, p.packaging], ['com.shop', 'shop', '3.3.0', 'The shop', 'pom']);
+  assert.deepEqual(p.modules, ['core', 'app/pom.xml']);
+  assert.deepEqual(p.profiles, [{ id: 'dev', activeByDefault: true, modules: [] }, { id: 'extra', activeByDefault: false, modules: ['tools'] }]);
+
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ide-poms-')));
+  const put = (rel, t) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), t); };
+  put('services/orders/pom.xml', '<project><artifactId>orders</artifactId><modules><module>api</module><module>../../outside</module></modules><profiles><profile><id>it</id></profile></profiles></project>');
+  put('services/orders/api/pom.xml', '<project><parent><artifactId>orders</artifactId><version>1.0</version></parent><artifactId>orders-api</artifactId></project>');
+  put('billing/pom.xml', '<project><artifactId>billing</artifactId></project>');
+  put('billing/target/classes/META-INF/pom.xml', '<project><artifactId>copy</artifactId></project>');
+  const ps = M.mavenProjects(dir);
+  assert.deepEqual(ps.map((x) => [x.dir, x.artifactId, x.modules.map((m) => `${m.dir}:${m.artifactId}:${m.version}`)]), [
+    ['billing', 'billing', []],
+    ['services/orders', 'orders', ['services/orders/api:orders-api:1.0']],
+  ]);
+  assert.deepEqual(ps[1].profiles, [{ id: 'it', activeByDefault: false }]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('goals and the panel’s options: offline, profiles, skip tests, a module with -am', () => {
+  assert.deepEqual(M.splitArgs(`clean  install -Dmsg="a b" -P'x,y'`), ['clean', 'install', '-Dmsg=a b', '-Px,y']);
+  const opts = { offline: true, skipTests: true, profiles: ['dev', '!slow', 'bad name;rm'] };
+  assert.deepEqual(M.optionArgs(opts, 'goals'), ['-o', '-P', 'dev,!slow', '-DskipTests']);
+  assert.deepEqual(M.optionArgs(opts, 'test'), ['-o', '-P', 'dev,!slow'], 'a test run runs its tests');
+  let p = M.plan(root, { kind: 'goals', goals: 'clean install', module: 'app', alsoMake: true, options: opts }, '-s my.xml');
+  assert.deepEqual(p.args, ['-B', '-ntp', '-s', 'my.xml', '-o', '-P', 'dev,!slow', '-DskipTests', 'clean', 'install', '-pl', 'app', '-am']);
+  assert.equal(p.label, 'mvn clean install · app');
+  p = M.plan(root, { kind: 'goals', goals: 'dependency:tree' });
+  assert.deepEqual(p.args, ['-B', '-ntp', 'dependency:tree']);
+  p = M.plan(root, { kind: 'test', path: 'core/src/test/java/shop/ItemTest.java', options: opts });
+  assert.deepEqual(p.args.slice(0, 6), ['-B', '-ntp', '-o', '-P', 'dev,!slow', 'test']);
+  assert.throws(() => M.plan(root, { kind: 'goals', goals: '  ' }), /no goals/);
+  assert.throws(() => M.plan(root, { kind: 'goals', goals: 'install', module: '../x' }), /outside the project/);
+});

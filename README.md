@@ -338,8 +338,27 @@ standard input, never on its command line. GitHub's REST API cannot resolve a co
 `@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
 grouped by service; click to jump to the handler.
 
-**Maven: build and tests** – the *Maven* tool window (⌘4, at the bottom) runs Maven and shows
-what came out. It uses the project's `mvnw`, else `mvn` on the PATH, else the newest Maven the
+**Maven** – *Maven*, the third button on the stripe at the right edge (beside *AI Chat* and
+*Merge Requests*), shows the folder's Maven projects as IntelliJ does: each project with its
+**Profiles** (checkboxes; *on by default* as the pom says; turning one off sends `-P !id`), its
+**Lifecycle** (clean … deploy: double-click a phase, or select several with ⌘/Ctrl-click and ▶ or
+Enter, e.g. `clean install`; in a module: `-pl <module> -am`) and its **Modules** (each with its
+own lifecycle; those of a profile marked). Double-click a project opens its pom.xml; its menu has
+*Run Maven Goal…*, `clean install`, its tests. The row on top:
+
+- **⟳ Reload All Maven Projects**: reads the poms again (the panel also follows changes to them by
+  itself), and has the language server import them again (cafebabe), or read them again (jdtls);
+- **▶** runs the selected phases; **Run Maven Goal…**: any goals and options (`dependency:tree`,
+  `clean install -U`, `spring-boot:run`), in the project or a module (with `-am` or not), the last
+  ones offered again;
+- **Offline** (`-o`) and **Skip Tests** (`-DskipTests`): toggles; **■** stops Maven.
+
+The profiles and toggles go with every Maven run of the IDE (also Compile and test runs; Skip
+Tests does not stop a test run from running its tests), kept per folder; the bottom line shows
+them (`Every run: -o -P ci`). A folder without a pom at the top shows the projects below it.
+
+**Maven: build and tests** – the *Build* tool window (⌘4, at the bottom) runs Maven and shows
+what came out (also of the Maven panel's goals: their tests, when they run any, as below). It uses the project's `mvnw`, else `mvn` on the PATH, else the newest Maven the
 wrapper downloaded to `~/.m2/wrapper`; Settings (⚙, *Build*) can name another one, the JDK it
 runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
 
@@ -393,7 +412,7 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
 | Maven: Compile | ⌘F9 | | Maven: Run Test at Cursor | ⌃⇧R |
-| Maven: Run Again | ⇧⌘F9 | | Maven tool window | ⌘4 |
+| Maven: Run Again | ⇧⌘F9 | | Build tool window | ⌘4 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
 | MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
@@ -540,7 +559,8 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
 | `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
 | `GET /api/build` | | the last Maven run: what ran, its output (the end), compile errors, test results |
-| `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test, scope?: all, path?, method?, tests?: [{className, method?, module?}], replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
+| `GET /api/maven/projects` · `POST /api/maven/reload` | | the poms' projects, modules and profiles (reload: and the language server imports them again) |
+| `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test \| goals, scope?: all, path?, method?, tests?: [{className, method?, module?}], goals?, module?, alsoMake?, options?: {offline, skipTests, profiles}, replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
 | `GET /api/build/where?classes=` | comma-separated class names | `{class: {path, line}}`: where they are in the project |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
@@ -585,11 +605,11 @@ java-web-ide/
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
-│   ├── maven.js          Maven: which one, what a run runs, its output and Surefire's reports
+│   ├── maven.js          Maven: which one, the poms, what a run runs, its output and Surefire's reports
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, test-finder, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, rightbar, markdown, intel, lsp-client, languages, api, util
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
 └── test/                index, git, ai, forge, lsp, maven, review-merge (*.test.js)

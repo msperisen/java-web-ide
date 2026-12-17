@@ -17,6 +17,7 @@ import { RightBar } from './rightbar.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
 import { Build } from './build.js';
+import { MavenPanel } from './maven-panel.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -65,6 +66,7 @@ async function boot() {
   ide.right = new RightBar();
   ide.ai = new AI(ide);
   ide.mr = new MergeRequests(ide);
+  ide.maven = new MavenPanel(ide);
   ide.right.restore();
   ide.actions = createActions(ide);
 
@@ -343,7 +345,12 @@ function createActions(ide) {
     { id: 'mavenRerun', label: 'Maven: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },
     { id: 'mavenRerunFailed', label: 'Maven: Run Failed Tests Again', run: () => ide.build.rerunFailed() },
     { id: 'mavenStop', label: 'Maven: Stop', run: () => ide.build.stop() },
-    { id: 'mavenView', label: 'Maven Tool Window', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
+    { id: 'mavenView', label: 'Build Tool Window (Maven Runs and Test Results)', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
+    { id: 'mavenPanel', label: 'Maven: Projects, Lifecycle, Profiles', run: () => ide.right.toggle('maven') },
+    { id: 'mavenGoal', label: 'Maven: Run Maven Goal…', run: () => ide.maven.goalDialog() },
+    { id: 'mavenReload', label: 'Maven: Reload All Maven Projects', run: () => ide.maven.reload() },
+    { id: 'mavenOffline', label: 'Maven: Toggle Offline Mode', run: () => ide.maven.setOpt('offline', !ide.build.opts.offline) },
+    { id: 'mavenSkipTests', label: 'Maven: Toggle Skip Tests', run: () => ide.maven.setOpt('skipTests', !ide.build.opts.skipTests) },
     { id: 'gitFetch', label: 'Git: Fetch', run: () => ide.git.fetch() },
     { id: 'gitBranches', label: 'Git: Branches…', run: () => ide.git.branchesPopup() },
     { id: 'gitNewBranch', label: 'Git: New Branch…', run: () => ide.git.newBranch() },

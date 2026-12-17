@@ -356,6 +356,7 @@ app.get('/api/mr/file', gitRoute((repo, q) => F.apiFile(repo, q.sha, q.path)));
 app.post('/api/mr/create', gitRoute((repo, b) => F.create(repo, b)));
 app.post('/api/mr/comment', gitRoute((repo, b) => F.comment(repo, b.number, b)));
 app.post('/api/mr/edit', gitRoute((repo, b) => F.editNote(repo, b.number, b)));
+app.post('/api/mr/delete', gitRoute((repo, b) => F.deleteNote(repo, b.number, b)));
 app.post('/api/mr/resolve', gitRoute((repo, b) => F.resolve(repo, b.number, b)));
 /** An AI's work on an MR (task: review | comments | describe), run as an Ask with the chat's harness; its events as `ai` messages. */
 app.post('/api/mr/ai', gitRoute(async (repo, b) => {

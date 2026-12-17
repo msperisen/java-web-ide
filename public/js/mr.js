@@ -259,7 +259,10 @@ export class MergeRequests {
       t.resolvable ? h('span', { class: 'mr-badge ' + (t.resolved ? 'resolved' : 'unresolved') }, t.resolved ? 'resolved' : 'open') : null,
       h('span', { class: 'spacer' }),
       t.resolvable ? h('button', { class: 'mr-link', onclick: () => this.resolve(t, !t.resolved) }, t.resolved ? 'Reopen' : 'Resolve') : null));
-    for (const n of t.notes) el.append(h('div', { class: 'mr-note' }, h('div', { class: 'mr-note-head' }, h('b', {}, n.author || '?'), h('span', { class: 'muted' }, ' · ' + ago(n.created))), this.md(n.body)));
+    for (const n of t.notes) el.append(h('div', { class: 'mr-note' },
+      h('div', { class: 'mr-note-head' }, h('b', {}, n.author || '?'), h('span', { class: 'muted' }, ' · ' + ago(n.created)),
+        this.canDelete(t, n) ? h('button', { class: 'mr-link mr-del', title: 'Delete your comment', onclick: () => this.deleteNote(t, n) }, 'Delete') : null),
+      this.md(n.body)));
     if (ai) el.append(h('div', { class: `mr-ai-note st-${ai.status}` },
       h('div', { class: 'mr-ai-note-head' }, h('span', { class: 'mr-ai-mark' }, '✦ AI'), h('span', { class: 'mr-badge st' }, STATUS[ai.status] || ai.status)),
       ai.assessment ? this.md(ai.assessment) : null,
@@ -304,6 +307,22 @@ export class MergeRequests {
     try {
       await this.post('edit', { number: this.cur.number, thread: t.id, note: n.id, body });
       toast('Comment changed');
+      this.refreshMr();
+      return true;
+    } catch (e) { toast(e.message, 'error', 8000); return false; }
+  }
+  /** Your own comment, deletable (GitHub: not a submitted review's text). */
+  canDelete(t, n) { return !!(this.cur?.me && n.author === this.cur.me && !String(t.id).startsWith('review-')); }
+  /** Your own comment deleted, once you confirm. */
+  async deleteNote(t, n) {
+    const first = n.body.replace(/\s+/g, ' ').trim();
+    const last = t.notes.length === 1;
+    const msg = `Delete your comment${first ? ` “${first.length > 80 ? first.slice(0, 80) + '…' : first}”` : ''} on ${this.cur.mr.ref}?\n${last ? 'It is the thread’s only comment, so the thread goes too. ' : ''}This cannot be undone.`;
+    if (!(await this.ide.dialogs.confirm(msg, 'Delete'))) return false;
+    try {
+      await this.post('delete', { number: this.cur.number, thread: t.id, note: n.id });
+      toast('Comment deleted');
+      this.cur.ai?.result?.delete(t.id);
       this.refreshMr();
       return true;
     } catch (e) { toast(e.message, 'error', 8000); return false; }

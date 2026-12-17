@@ -672,3 +672,7 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .st-btns { margin-top: 6px; }
 .st-btns button.secondary { padding: 3px 10px; border-radius: 5px; border: 1px solid var(--border-soft); }
 .st-log { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 6px 8px; font: 11.5px var(--mono, monospace); background: var(--bg); border: 1px solid var(--border-soft); border-radius: 5px; white-space: pre-wrap; }
+/* deleting your own MR comment: quiet until hovered */
+.mr-note-head .mr-del { margin-left: 6px; }
+.mr-link.mr-del { color: var(--fg-dim, inherit); opacity: .7; }
+.mr-link.mr-del:hover { color: var(--err); opacity: 1; }

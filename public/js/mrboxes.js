@@ -123,7 +123,8 @@ export class ThreadBoxes {
       const body = h('div', { class: 'mrb-body' + (st.full?.has(n.id) ? ' full' : '') }, mr.md(n.body));
       const note = h('div', { class: 'mrb-note' },
         h('div', { class: 'mrb-note-head' }, h('b', {}, n.author || '?'), h('span', { class: 'muted' }, ' · ' + ago(n.created)),
-          mine && !editing ? h('button', { class: 'mr-link', onclick: () => { st.open = `edit:${n.id}`; st.draft = n.body; redraw(); } }, 'Edit') : null),
+          mine && !editing ? h('button', { class: 'mr-link', onclick: () => { st.open = `edit:${n.id}`; st.draft = n.body; redraw(); } }, 'Edit') : null,
+          !editing && mr.canDelete(t, n) ? h('button', { class: 'mr-link mr-del', title: 'Delete your comment', onclick: () => mr.deleteNote(t, n) }, 'Delete') : null),
         editing ? this.form(st, { value: n.body, label: 'Save', placeholder: 'Your comment…', run: (text) => mr.editNote(t, n, text), cancel: redraw }) : body);
       el.append(note);
       // a long comment folded, "more" opens it

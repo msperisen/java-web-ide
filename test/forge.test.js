@@ -53,6 +53,7 @@ before(async () => {
       if (p === `${P}/merge_requests/7/discussions` && req.method === 'POST') { const d = { id: 'd3', notes: [{ id: 13, body: JSON.parse(body).body, author: { username: 'me' } }] }; discussions.push(d); return send(201, d); }
       if (p === `${P}/merge_requests/7/discussions/d1/notes`) return send(201, { id: 14, body: JSON.parse(body).body });
       if (p === `${P}/merge_requests/7/discussions/d1` && req.method === 'PUT') return send(200, { id: 'd1' });
+      if (p === `${P}/merge_requests/7/discussions/d1/notes/11` && req.method === 'DELETE') { res.writeHead(204); return res.end(); }
       if (p === `${P}/merge_requests/7/discussions/d1/notes/11` && req.method === 'PUT') return send(200, { id: 11, body: JSON.parse(body).body });
       if (p === `${P}/merge_requests/7/diffs`) return send(200, [{ old_path: 'A.java', new_path: 'A.java', diff: '@@ -1,3 +1,4 @@\n class A {\n   int x;\n+  int y;\n }\n', new_file: false, deleted_file: false, renamed_file: false }]);
       if (p === `${P}/repository/files/A.java/raw`) { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(u.searchParams.get('ref') === head ? 'class A {\n  int x;\n  int y;\n}\n' : 'class A {\n  int x;\n}\n'); }
@@ -96,6 +97,7 @@ const T = {
 const k = method + ' ' + route;
 if (route.startsWith('repos/o/r/contents/X.java')) { process.stdout.write(route.endsWith('ref=h1') ? 'x\\ny\\n' : 'x\\n'); process.exit(0); }
 if (k in T) { process.stdout.write(JSON.stringify(T[k])); process.exit(0); }
+if (method === 'DELETE') process.exit(0);
 if (method === 'POST' || method === 'PATCH' || method === 'PUT') { process.stdout.write(JSON.stringify({ id: 99, body: 'ok', number: 6, title: 't', head: { ref: 'fix' }, base: { ref: 'main' } })); process.exit(0); }
 process.stdout.write(JSON.stringify({ message: 'Not Found' })); process.stderr.write('gh: Not Found (HTTP 404)\\n'); process.exit(1);
 `);
@@ -262,6 +264,19 @@ test('editing your own comment: GitLab and GitHub (each kind of thread)', async 
   await F.editNote(ghRepo, 5, { thread: 'review-31', note: '31', body: 'c' });
   const log = fs.readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(log.map((x) => `${x.method} ${x.route}`), ['PATCH repos/o/r/pulls/comments/22', 'PATCH repos/o/r/issues/comments/1', 'PUT repos/o/r/pulls/5/reviews/31']);
+});
+
+test('deleting your own comment: GitLab and GitHub; a submitted review cannot be', async () => {
+  assert.deepEqual(await F.deleteNote(repo, 7, { thread: 'd1', note: '11' }), { deleted: '11' });
+  assert.equal(calls.at(-1).method, 'DELETE');
+  assert.match(calls.at(-1).path, /discussions\/d1\/notes\/11$/);
+  await assert.rejects(F.deleteNote(repo, 7, { thread: 'd1', note: '11/../12' }), /not a comment/);
+  fs.writeFileSync(ghLog, '');
+  await F.deleteNote(ghRepo, 5, { thread: 'line-21', note: '22' });
+  await F.deleteNote(ghRepo, 5, { thread: 'issue-1', note: '1' });
+  await assert.rejects(F.deleteNote(ghRepo, 5, { thread: 'review-31', note: '31' }), /cannot be deleted/);
+  const log = fs.readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(log.map((x) => `${x.method} ${x.route}`), ['DELETE repos/o/r/pulls/comments/22', 'DELETE repos/o/r/issues/comments/1']);
 });
 
 test('AI: a question about one thread, and what a chat about the MR knows', () => {

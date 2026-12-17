@@ -285,7 +285,7 @@ company's own) or the pull requests of its GitHub repository.
   file has the line the comment is on (the same as the MR's version, or the line's text found
   nearby); the others are named in a bar over the file, with *Open in the diff*. Each thread is a
   box under its line: its comments in full Markdown (a long one folded, *Show all*), foldable
-  (▾), ↗ to it in the MR window, and right there *Reply*, *Edit* (your own comments),
+  (▾), ↗ to it in the MR window, and right there *Reply*, *Edit* and *Delete* (your own comments; *Delete* also in the MR window),
   *Resolve* / *Reopen*, *✦ Ask AI* (a question about the thread: its answer in the box, with
   a reply to post – *Post as reply* or *Edit as reply*) and *✦ Suggest a reply*. ⌘⏎ posts, esc
   cancels. In the project tree, 💬 *n* marks the files with threads (blue: some are open) and

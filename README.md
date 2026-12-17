@@ -128,7 +128,9 @@ annotations, parameters — from jdtls or from the built-in index.
 **Search** – *Search Everywhere* (double ⇧) across classes (project + libraries via jdtls),
 files (fuzzy, camel-hump, `File.java:42` jumps to a line), symbols and actions; *Find in Files*
 (⇧⌘F) with case/word/regex toggles, file masks, live results and preview, and "Open in Find
-Window" for a persistent result list.
+Window" for a persistent result list. The Find in Files dialog moves (drag its title row) and
+resizes (the grip in its corner), so you can see what it covers; the divider above the preview
+sets its height. It reopens where you left it; double-click its title row to centre it again.
 
 **Git** – IntelliJ-style, for every git repository in the folder (the one holding it, and
 nested ones):

@@ -3,7 +3,7 @@
 // prompt / confirm / choice dialogs.
 
 import { api } from './api.js';
-import { h, esc, basename, dirname, fileIconClass, symIcon, fuzzy, highlight, markRange, debounce, localGet, localSet } from './util.js';
+import { h, esc, basename, dirname, fileIconClass, symIcon, fuzzy, highlight, markRange, debounce, localGet, localSet, splitter } from './util.js';
 
 export class Dialogs {
   constructor(ide) {
@@ -25,12 +25,61 @@ export class Dialogs {
   close() {
     if (this.overlay.hidden) return;
     this.overlay.hidden = true;
+    this.overlay.classList.remove('light');
     this.overlay.innerHTML = '';
     const fn = this.closeFn; this.closeFn = null;
     if (fn) fn();
     if (this.restoreFocus && this.restoreFocus.focus) this.restoreFocus.focus();
   }
   get isOpen() { return !this.overlay.hidden; }
+
+  /**
+   * An open dialog the mouse moves (by its title row) and resizes (the grip in its corner), so
+   * what it covers can be seen; where it was and its size are kept under `key` (double-click
+   * the title row: back to the middle). The overlay behind it is lighter.
+   */
+  movable(dlg, key) {
+    const head = dlg.querySelector('.dlg-head');
+    dlg.classList.add('movable');
+    const initial = dlg.getAttribute('style') || '';
+    this.overlay.classList.add('light');
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const place = ({ left, top, width, height }) => {
+      width = clamp(width, 360, innerWidth - 8);
+      height = clamp(height, 220, innerHeight - 8);
+      Object.assign(dlg.style, { position: 'fixed', margin: '0', maxHeight: 'none', maxWidth: 'none', width: `${width}px`, height: `${height}px`,
+        left: `${clamp(left, 80 - width, innerWidth - 80)}px`, top: `${clamp(top, 0, innerHeight - 36)}px` });
+    };
+    const save = () => { const r = dlg.getBoundingClientRect(); localSet(key, { left: r.left, top: r.top, width: r.width, height: r.height }); };
+    const saved = localGet(key, null);
+    if (saved) place(saved);
+    const drag = (e, how, onMove) => {
+      e.preventDefault();
+      const r = dlg.getBoundingClientRect();
+      place(r); // from where it is now (also out of the middle)
+      document.body.classList.add('dragging', how);
+      const move = (ev) => onMove(ev, r);
+      const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); document.body.classList.remove('dragging', how); save(); };
+      addEventListener('mousemove', move);
+      addEventListener('mouseup', up);
+    };
+    head.title = 'Drag to move; double-click: back to the middle';
+    head.addEventListener('mousedown', (e) => {
+      if (e.button || e.target.closest('button, input, select, a, label')) return;
+      drag(e, 'move', (ev, r) => place({ left: r.left + ev.clientX - e.clientX, top: r.top + ev.clientY - e.clientY, width: r.width, height: r.height }));
+    });
+    head.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input, select, a, label')) return;
+      dlg.setAttribute('style', initial);
+      localSet(key, null);
+    });
+    const grip = h('div', { class: 'dlg-grip', title: 'Drag to resize' });
+    grip.addEventListener('mousedown', (e) => {
+      if (e.button) return;
+      drag(e, 'resize', (ev, r) => place({ left: r.left, top: r.top, width: r.width + ev.clientX - e.clientX, height: r.height + ev.clientY - e.clientY }));
+    });
+    dlg.append(grip);
+  }
 
   async fileList() {
     if (!this.files) this.files = await api.files();
@@ -206,6 +255,7 @@ export class Dialogs {
     };
     const list = h('div', { class: 'dlg-list' });
     const preview = h('div', { class: 'preview' });
+    const previewSplit = h('div', { class: 'dlg-split', title: 'Drag: the preview’s height' });
     const status = h('span', {});
     let matches = [];
     let sel = 0;
@@ -228,7 +278,9 @@ export class Dialogs {
       let text;
       try { text = (await api.read(m.path)).text || ''; } catch { return; }
       const lines = text.split('\n');
-      const from = Math.max(0, m.line - 6), to = Math.min(lines.length, m.line + 6);
+      // as many lines around the match as the preview (its height can be dragged) shows
+      const around = Math.max(6, Math.ceil(preview.clientHeight / 18));
+      const from = Math.max(0, m.line - around), to = Math.min(lines.length, m.line + around);
       for (let i = from; i < to; i++) {
         const hit = i === m.line - 1;
         preview.append(h('div', { class: 'pl' + (hit ? ' hit' : '') }, h('span', { class: 'lnum' }, i + 1), h('span', { html: hit ? esc(lines[i].slice(0, m.col - 1)) + '<mark>' + esc(lines[i].slice(m.col - 1, m.endCol - 1)) + '</mark>' + esc(lines[i].slice(m.endCol - 1)) : esc(lines[i]) })));
@@ -272,9 +324,11 @@ export class Dialogs {
     const dlg = h('div', { class: 'dialog', style: { width: 'min(900px, 94vw)' } },
       h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Find in Files'), h('span', { class: 'spacer' })),
       h('div', { class: 'dlg-input' }, input, toggle('caseSensitive', 'Cc', 'Match case'), toggle('wholeWord', 'W', 'Words'), toggle('regex', '.*', 'Regex'), mask),
-      list, preview,
+      list, previewSplit, preview,
       h('div', { class: 'dlg-foot' }, status, h('span', { class: 'spacer' }), h('span', {}, '⏎ open · ⌘⏎ open in Find window'), h('button', { class: 'primary', onclick: toWindow }, 'Open in Find Window')));
     this.open(dlg);
+    this.movable(dlg, 'findDialog');
+    splitter(previewSplit, preview, { axis: 'y', min: 60, max: 2000, invert: true, key: 'findPreviewHeight' });
     input.focus();
     input.select();
     if (input.value) run();

@@ -338,6 +338,34 @@ standard input, never on its command line. GitHub's REST API cannot resolve a co
 `@RequestMapping` prefixes resolved) for `@RestController`, `@Controller` and `@FeignClient`,
 grouped by service; click to jump to the handler.
 
+**Maven: build and tests** – the *Maven* tool window (⌘4, at the bottom) runs Maven and shows
+what came out. It uses the project's `mvnw`, else `mvn` on the PATH, else the newest Maven the
+wrapper downloaded to `~/.m2/wrapper`; Settings (⚙, *Build*) can name another one, the JDK it
+runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
+
+- **Compile** (⌘F9, `mvn test-compile`): main and test code. Each compile error (javac in any
+  language, Groovy) goes to *Problems* (tagged `maven`) and into the editor as a marker, linked to
+  its line; they stay until the next build.
+- **Run tests**: ▶ *Run* above a test class and above each of its tests (JUnit `@Test`,
+  `@ParameterizedTest`, …; Spock features, `def "…"()`), ⌃⇧R for the test at the cursor (or the
+  file's, above the first), the project tree's menu for a folder or a module (*Maven: Run Tests
+  in '…'*) or a test file, *Run All Tests*. A folder runs the test classes in it, only in their
+  modules (`-pl <modules> -am -Dtest=…`), not the tests of the modules they need; one test runs
+  as `-Dtest=Class#method`. After a run, ▶ turns into ✓ or ✗.
+- **The results**: the run's test classes as a tree, each with its tests, green ✓, red ✗,
+  skipped ⊘, live while Maven runs (● the class running now, ○ the ones still to come); Spock's
+  iterations (`[a: 1, #0]`) and unrolled names (`describes tea`) under their feature. Failed
+  first, opened; *Failed only* hides the others. Click a test: its failure (message and stack
+  trace), its output and error output; a class: its part of Maven's log; the top row: Maven's
+  whole output. Stack frames and file names link to the code (the project's own frames
+  stand out); double-click a test opens it where it failed, else at its declaration.
+- **Again**: ▶ on any row (a test, a class), *▶ Rerun* (the same run), *▶ Rerun Failed* (only
+  the failed tests: a Spock iteration runs as its feature), *■ Stop*. One Maven runs at a time;
+  starting another asks to stop it. A reload, or another window of the IDE, shows the last run.
+
+Results come from Surefire's (and Failsafe's) XML reports, read while Maven runs: those written
+by this run only. Gradle is not supported yet.
+
 ## Keyboard shortcuts
 
 Mac keymap (use Ctrl instead of ⌘ on Windows/Linux). Browser-reserved keys like ⌘W/⌘T/⌘N cannot
@@ -364,6 +392,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Git: branches | click `⎇` in the toolbar | | Diff: next / prev file | ⌥⌘→ / ⌥⌘← |
 | | Compare two selected files | ⌘D in the tree (⌘-click adds a file) | | Compare with Clipboard | context menu |
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
+| Maven: Compile | ⌘F9 | | Maven: Run Test at Cursor | ⌃⇧R |
+| Maven: Run Again | ⇧⌘F9 | | Maven tool window | ⌘4 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
 | MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
@@ -399,7 +429,8 @@ The settings are kept in `~/.config/java-web-ide/settings.json` (`$JAVA_IDE_SETT
 file), so every IDE of yours uses them, also the ones atf-web starts; saving restarts the
 language server of this IDE (the others when they start their server again). Environment
 variables stay the defaults for what the settings leave empty (`JDTLS_HOME`, `CAFEBABE_HOME`,
-`CAFEBABE_JAVA_HOME`, `LOMBOK_JAR`, …).
+`CAFEBABE_JAVA_HOME`, `LOMBOK_JAR`, …). Settings' *Build* part is for Maven ([Maven: build and tests](#features)); it
+applies from the next run.
 
 ## How it works
 
@@ -508,6 +539,9 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/mr/local?number=` | | your checkout next to the MR: on its branch, commits ahead / behind, uncommitted files |
 | `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
 | `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
+| `GET /api/build` | | the last Maven run: what ran, its output (the end), compile errors, test results |
+| `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test, scope?: all, path?, method?, tests?: [{className, method?, module?}], replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
+| `GET /api/build/where?classes=` | comma-separated class names | `{class: {path, line}}`: where they are in the project |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
 | `GET /api/files` | | all non-excluded files |
@@ -536,7 +570,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?, scope?: pushed \| local, previous?: [findings]}` · `{text}` | `{run}` (a review: also `reviewed`, what it read), its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
 | `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
 | `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
-| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai` | |
+| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai`, `build` | |
 
 ## Project layout
 
@@ -551,13 +585,14 @@ java-web-ide/
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
+│   ├── maven.js          Maven: which one, what a run runs, its output and Surefire's reports
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, test-finder, rightbar, markdown, intel, lsp-client, languages, api, util
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index.test.js, git.test.js, ai.test.js, forge.test.js
+└── test/                index, git, ai, forge, lsp, maven, review-merge (*.test.js)
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.
@@ -597,7 +632,8 @@ Feature requests to build: [FEATURES.md](FEATURES.md) (and the repository's issu
   library types; the language server covers that.
 * Rename, quick fixes, formatting and diagnostics require a language server (jdtls or cafebabe).
 * Git has no blame/annotate, no staging of single hunks, no merge-conflict resolver (conflicted
-  files are shown; resolve them in the editor), no stash UI. No run/debug, no "Replace in Files".
+  files are shown; resolve them in the editor), no stash UI. No run/debug of the application (Maven builds and runs tests, see above), no debugger, no
+  "Replace in Files". Gradle builds are not run yet.
 * Very large monorepos: the index is in memory and rebuilt at start-up; persisting it and
   making the tree virtualised would be the next optimisations.
 * `application.yml`/`.properties` get Spring support (completion, hover, diagnostics) only

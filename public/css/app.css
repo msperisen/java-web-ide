@@ -688,3 +688,44 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .mr-earlier summary { cursor: pointer; color: var(--fg-muted); }
 .mr-earlier-item { padding: 2px 0 2px 12px; }
 .mr-earlier-sev { font-size: 10.5px; color: var(--fg-muted); }
+/* Maven: builds and tests (build.js) */
+#bview-maven.active { display: flex; flex-direction: column; }
+.mvn { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.mvn-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--border-soft); flex: 0 0 auto; font-size: 12.5px; }
+.mvn-head .spacer, .mvn-dhead .spacer { flex: 1; }
+.mvn-btn { white-space: nowrap; padding: 1px 8px; border: 1px solid var(--border-soft); border-radius: 4px; color: var(--fg); font-size: 12px; }
+.mvn-btn:hover:not(:disabled) { border-color: var(--accent); }
+.mvn-btn:disabled { opacity: .45; cursor: default; }
+.mvn-chk { white-space: nowrap; display: flex; align-items: center; gap: 3px; font-size: 12px; color: var(--fg-muted); }
+.mvn-body { display: flex; flex: 1; min-height: 0; }
+.mvn-tree { width: 38%; min-width: 160px; overflow: auto; flex: 0 0 auto; }
+.mvn-body.only-out .mvn-tree { width: 220px; }
+.mvn-split { width: 4px; cursor: col-resize; flex: 0 0 4px; background: var(--border-soft); }
+.mvn-detail { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
+.mvn-ico { width: 14px; flex: 0 0 14px; text-align: center; font-weight: bold; }
+.mvn-ico.st-passed { color: var(--git-added, #57a64a); }
+.mvn-ico.st-failed, .mvn-ico.st-error { color: var(--err); }
+.mvn-ico.st-skipped, .mvn-ico.st-pending, .mvn-ico.st-stopped { color: var(--fg-dim); }
+.mvn-ico.st-running { color: var(--accent); animation: mvn-pulse 1s ease-in-out infinite; }
+@keyframes mvn-pulse { 50% { opacity: .35; } }
+.mvn-row .mvn-rerun { display: none; margin-left: auto; color: var(--git-added, #57a64a); padding: 0 4px; }
+.mvn-row:hover .mvn-rerun { display: inline; }
+.mvn-dhead { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border-soft); position: sticky; top: 0; background: var(--bg); }
+.mvn-sec { padding: 6px 8px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--fg-muted); }
+.mvn-pre { margin: 0; padding: 4px 8px 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.mvn-pre.mvn-out { flex: 1; overflow: auto; }
+.mvn-link, .mvn-frame { color: inherit; text-decoration: none; }
+.mvn-link { color: var(--accent); }
+.mvn-frame { color: var(--fg-dim); }
+.mvn-frame.mine { color: var(--accent); }
+.mvn-link:hover, .mvn-frame:hover { text-decoration: underline; }
+.mvn-note { padding: 8px; }
+.mvn-fail { padding: 2px 8px 4px 16px; }
+.mvn-fail .mvn-msg { color: var(--fg-muted); font-size: 12px; white-space: pre-wrap; }
+.mvn-probs { padding: 4px 8px; border-bottom: 1px solid var(--border-soft); max-height: 40%; overflow: auto; flex: 0 0 auto; }
+.mvn-prob { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 1px 0; }
+.mvn-prob .sev { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+.mvn-empty { padding: 14px; color: var(--fg-muted); }
+.mvn-empty-btns { margin-top: 10px; display: flex; gap: 8px; }
+.mvn-empty-btns button:not(.btn-primary) { padding: 3px 10px; border: 1px solid var(--border-soft); border-radius: 5px; color: var(--fg); }
+.src-tag { margin-left: 6px; font-size: 10px; padding: 0 5px; border: 1px solid var(--border-soft); border-radius: 7px; color: var(--fg-muted); }

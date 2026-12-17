@@ -27,6 +27,7 @@ import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
 import { execFile } from 'node:child_process';
+import { Maven, findMaven, reactorOf, mavenVersion } from './maven.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -59,6 +60,7 @@ const log = { info: (...a) => console.log(...a), warn: (...a) => console.warn(..
 let ws = new Workspace(startDir);
 let index = new ProjectIndex();
 let lsp = null;
+let maven = null; // the IDE's Maven jobs (server/maven.js)
 let indexing = { running: false, done: 0, total: 0 };
 const sockets = new Set();
 
@@ -84,6 +86,11 @@ async function buildIndex() {
   indexing.ms = Date.now() - indexing.started;
   log.info(`[index] ${files.length} files, ${index.stats().types} types in ${indexing.ms} ms`);
   broadcast({ type: 'index', ...indexing, stats: index.stats() });
+}
+
+function startMaven() {
+  maven?.stop();
+  maven = new Maven({ root: ws.root, send: (ev) => broadcast({ type: 'build', ev }), settings: () => loadSettings().build });
 }
 
 function startLsp() {
@@ -179,6 +186,7 @@ app.post('/api/project', route(async (req) => {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw httpError(400, 'Not a directory: ' + dir);
   ws.close();
   ws = new Workspace(dir);
+  startMaven();
   wireWorkspace();
   buildIndex();
   startLsp();
@@ -425,7 +433,34 @@ app.get('/api/lsp/file', route(async (req) => {
   return { path: p, text: await fsp.readFile(real, 'utf8') };
 }));
 
+// ------------------------------------------------------------------ Maven: builds and tests
+app.get('/api/build', route(() => maven.state()));
+app.post('/api/build/run', route((req) => {
+  const b = req.body || {};
+  const job = { kind: b.kind === 'compile' ? 'compile' : 'test', scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null };
+  return maven.run(job, { replace: !!b.replace });
+}));
+// where classes are (test results and stack traces link to their code): {fqcn: {path, line}}
+app.get('/api/build/where', route((req) => {
+  const out = {};
+  for (const c of String(req.query.classes || '').split(',').filter(Boolean).slice(0, 500)) {
+    const t = index.typesByFqn.get(c.replace(/\$.*$/, '')) || index.typesByFqn.get(c.replace(/\$/g, '.'));
+    if (t) out[c] = { path: t.file, line: t.line };
+  }
+  return out;
+}));
+app.post('/api/build/stop', route(async () => ({ stopped: await maven.stop() })));
+
 // ------------------------------------------------------------------ settings
+let mavenVersions = new Map(); // program -> its version line (it takes a second to ask)
+function mavenFound(b) {
+  const m = findMaven(reactorOf(ws.root), b.maven);
+  if (m.problem) return { ok: false, problem: m.problem };
+  const key = `${m.cmd.join(' ')}|${b.javaHome}`;
+  if (!mavenVersions.has(key)) mavenVersions.set(key, mavenVersion(m.cmd, b.javaHome));
+  const version = mavenVersions.get(key);
+  return { ok: !!version, via: m.via, path: m.path, version, problem: version ? null : `${m.path} does not run (${b.javaHome ? 'with ' + b.javaHome : 'check JAVA_HOME'})` };
+}
 function settingsView() {
   const s = loadSettings();
   const pick = pickServer(s.lsp);
@@ -439,6 +474,7 @@ function settingsView() {
     found: {
       jdtls: jd ? { ok: true, via: jd.via, cmd: jd.cmd } : { ok: false, problem: s.lsp.jdtls.path ? `not found at ${s.lsp.jdtls.path}` : 'not found: brew install jdtls, or set JDTLS_HOME' },
       cafebabe: { ...cafe, java: cafe.java || javaFor(s.lsp.cafebabe.javaHome), installDir: installDir(), installing: !!cafeInstall?.running },
+      maven: reactorOf(ws.root) ? mavenFound(s.build) : { ok: false, problem: 'no pom.xml in this project' },
     },
     install: cafeInstall ? { running: cafeInstall.running, ok: cafeInstall.ok, error: cafeInstall.error, log: cafeInstall.log.slice(-200) } : null,
   };
@@ -500,6 +536,7 @@ wss.on('connection', (sock, req) => {
   sock.on('close', () => { sockets.delete(sock); lsp && lsp.detach(sock.client); });
 });
 
+startMaven();
 wireWorkspace();
 buildIndex();
 startLsp();
@@ -511,7 +548,7 @@ server.listen(opt.port, opt.host, () => {
   console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  language      ${!opt.lsp ? 'disabled (--no-lsp)' : lsp && lsp.available ? `${lsp.kind} (${lsp.why})` : `none – built-in index only (${lsp?.why || ''})`}\n  search        ${searchEngine()}\n`);
 });
 
-const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
+const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { maven?.stop(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('disconnect', shutdown); // the parent that started us (IPC) is gone

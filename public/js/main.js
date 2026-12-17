@@ -16,6 +16,7 @@ import { AI } from './ai.js';
 import { RightBar } from './rightbar.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
+import { Build } from './build.js';
 
 const monaco = window.monaco;
 const KM = monaco.KeyMod, KC = monaco.KeyCode;
@@ -57,6 +58,7 @@ async function boot() {
   registerProviders(ide.intel);
   ide.bottom = new BottomPanel(ide);
   ide.git = new Git(ide);
+  ide.build = new Build(ide);
   ide.tree = new ProjectTree(ide, $('#tree'));
   ide.structure = new StructureView(ide, $('#structure'));
   ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
@@ -333,6 +335,15 @@ function createActions(ide) {
     { id: 'gitCommit', label: 'Git: Commit…', key: `${C}K`, global: { mod: true, code: 'KeyK' }, run: () => ide.git.showCommit() },
     { id: 'gitPush', label: 'Git: Push', key: `${S}${C}K`, global: { mod: true, shift: true, code: 'KeyK' }, run: () => ide.git.push() },
     { id: 'gitPull', label: 'Git: Update Project (Pull)…', run: () => ide.git.pull() },
+    // Maven (build.js)
+    { id: 'mavenCompile', label: 'Maven: Compile (Check Main and Test Code)', key: `${C}F9`, global: { mod: true, code: 'F9' }, run: () => ide.build.compile() },
+    { id: 'mavenTestAll', label: 'Maven: Run All Tests', run: () => ide.build.runAll() },
+    { id: 'runTestAtCursor', label: 'Maven: Run Test at Cursor', key: `${Ct}${S}R`, editor: [KM.WinCtrl | KM.Shift | KC.KeyR], run: () => ide.build.runAtCursor() },
+    { id: 'runFileTests', label: 'Maven: Run Tests in This File', run: () => ide.build.runFileTests() },
+    { id: 'mavenRerun', label: 'Maven: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },
+    { id: 'mavenRerunFailed', label: 'Maven: Run Failed Tests Again', run: () => ide.build.rerunFailed() },
+    { id: 'mavenStop', label: 'Maven: Stop', run: () => ide.build.stop() },
+    { id: 'mavenView', label: 'Maven Tool Window', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
     { id: 'gitFetch', label: 'Git: Fetch', run: () => ide.git.fetch() },
     { id: 'gitBranches', label: 'Git: Branches…', run: () => ide.git.branchesPopup() },
     { id: 'gitNewBranch', label: 'Git: New Branch…', run: () => ide.git.newBranch() },
@@ -404,6 +415,7 @@ function createActions(ide) {
     });
   }
   // in the editor's context menu, as in IntelliJ
+  e.addAction({ id: 'ide.runTestMenu', label: 'Maven: Run Test at Cursor', contextMenuGroupId: '7_run', contextMenuOrder: 0, run: () => ide.build.runAtCursor() });
   e.addAction({ id: 'ide.aiAskMenu', label: 'AI: Ask About This…', contextMenuGroupId: '8_ai', contextMenuOrder: 0, run: () => ide.ai.inlineAsk() });
   e.addAction({ id: 'ide.aiAddSelection', label: 'AI: Add Selection to Chat', contextMenuGroupId: '8_ai', contextMenuOrder: 1, run: () => ide.ai.addSelection() });
   e.addAction({ id: 'ide.compareClipboard', label: 'Compare with Clipboard', contextMenuGroupId: '9_compare', run: () => list.find((x) => x.id === 'compareClipboard').run() });

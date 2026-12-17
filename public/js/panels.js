@@ -74,8 +74,8 @@ export class BottomPanel {
     this.tabs = document.getElementById('bottom-tabs');
     this.tabs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.view); });
     document.getElementById('bottom-close').onclick = () => this.hide();
-    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems'), git: $v('git'), compare: $v('compare') };
-    for (const v of Object.values(this.views)) v.append(h('div', { class: 'empty' }, 'Nothing to show yet.'));
+    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems'), git: $v('git'), compare: $v('compare'), maven: $v('maven') };
+    for (const [k, v] of Object.entries(this.views)) if (k !== 'maven') v.append(h('div', { class: 'empty' }, 'Nothing to show yet.'));
     this.current = null;
     this.updateSplitter();
   }
@@ -88,6 +88,7 @@ export class BottomPanel {
     this.updateSplitter();
     if (view === 'problems') this.renderProblems();
     if (view === 'git') this.ide.git?.renderCommit();
+    if (view === 'maven') this.ide.build?.draw();
   }
   hide() { this.el.classList.add('collapsed'); this.updateSplitter(); this.ide.editors.editor.focus(); }
   toggle(view) { if (!this.el.classList.contains('collapsed') && this.current === view) this.hide(); else this.show(view); }
@@ -225,6 +226,9 @@ export class BottomPanel {
       if (rel === null) continue;
       for (const d of diags) items.push({ path: rel, uri: u, line: d.range.start.line + 1, col: d.range.start.character + 1, severity: d.severity || 1, message: d.message, source: d.source });
     }
+    // Maven's compile errors (the last build)
+    const built = this.ide.build ? this.ide.build.problemItems() : [];
+    items.push(...built);
     items.sort((a, b) => a.severity - b.severity || a.path.localeCompare(b.path) || a.line - b.line);
     const errors = items.filter((i) => i.severity === 1).length;
     document.getElementById('problem-count').textContent = errors || '';
@@ -237,10 +241,11 @@ export class BottomPanel {
       tree.append(h('div', { class: 'row', style: { paddingLeft: '4px' } }, h('span', { class: 'twisty open' }, '▶'), h('span', { class: 'ico ' + fileIconClass(g.title) }), h('span', { class: 'label' }, g.title), h('span', { class: 'hint' }, g.subtitle), h('span', { class: 'count' }, g.items.length)));
       for (const it of g.items) {
         tree.append(h('div', { class: 'row', style: { paddingLeft: '32px' }, onclick: () => this.ide.editors.open(it.uri, { line: it.line, col: it.col, focus: false }) },
-          h('span', { class: 'sev sev-' + it.severity }), h('span', { class: 'label' }, it.message), h('span', { class: 'hint' }, `:${it.line}`)));
+          h('span', { class: 'sev sev-' + it.severity }), h('span', { class: 'label' }, it.message.split('\n')[0]), it.source === 'maven' ? h('span', { class: 'src-tag', title: 'From the last Maven build' }, 'maven') : null, h('span', { class: 'hint' }, `:${it.line}`)));
       }
     }
-    const state = lsp.up ? '' : ' — diagnostics require the Java language server';
+    const b = this.ide.build?.job;
+    const state = (lsp.up ? '' : ' — diagnostics require the Java language server') + (built.length ? ` — ${built.length} from Maven (${b?.kind === 'compile' ? 'Compile' : b?.label || 'the last build'})` : '');
     v.append(h('div', { class: 'rv' }, h('div', { class: 'rv-head', html: `<b>${errors}</b> errors, <b>${items.length - errors}</b> warnings/infos${state}` }), items.length ? tree : h('div', { class: 'empty' }, 'No problems.')));
   }
 }

@@ -48,6 +48,8 @@ export class Settings {
     const c = d.cafebabe;
     const cafe = v.found.cafebabe;
     const jd = v.found.jdtls;
+    const b = (this.draft.build ||= { maven: '', javaHome: '', args: '' });
+    const mvn = v.found.maven;
     const field = (label, input, hint) => h('div', { class: 'st-row' }, h('label', {}, label), h('div', { class: 'st-ctl' }, input, hint ? h('div', { class: 'st-hint' }, hint) : null));
     const text = (obj, key, placeholder) => {
       const i = h('input', { value: obj[key] || '', placeholder, spellcheck: 'false' });
@@ -97,8 +99,13 @@ export class Settings {
         field('Groovy: dynamic names', severity, 'how names that Groovy resolves only at run time are marked'),
         h('div', { class: 'st-section' }, 'jdtls'),
         h('div', { class: 'st-row' }, h('label', {}, 'Found'), h('div', { class: 'st-ctl' }, jd.ok ? ok(true, `${jd.cmd} (${jd.via})`) : ok(false, jd.problem))),
-        field('jdtls', text(d.jdtls, 'path', 'its folder or command; empty: JDTLS_HOME, the PATH'), 'Lombok: the newest lombok jar of ~/.m2 or Gradle’s cache, or $LOMBOK_JAR')),
-      h('div', { class: 'dlg-foot' }, h('span', { title: v.file }, 'Saved for every IDE of yours. Changing the language server restarts it.'), h('span', { class: 'spacer' }),
+        field('jdtls', text(d.jdtls, 'path', 'its folder or command; empty: JDTLS_HOME, the PATH'), 'Lombok: the newest lombok jar of ~/.m2 or Gradle’s cache, or $LOMBOK_JAR'),
+        h('div', { class: 'st-section' }, 'Build (Maven)'),
+        h('div', { class: 'st-row' }, h('label', {}, 'Found'), h('div', { class: 'st-ctl' }, mvn?.ok ? ok(true, `${mvn.version} · ${mvn.via}`) : ok(false, mvn?.problem || 'not looked for'))),
+        field('Maven', text(b, 'maven', 'empty: the project’s mvnw, mvn on the PATH, a Maven in ~/.m2/wrapper'), 'a Maven folder or its mvn program'),
+        field('Java for Maven', text(b, 'javaHome', 'JAVA_HOME'), 'the JDK your project builds with (its Java version, not necessarily the newest)'),
+        field('Arguments', text(b, 'args', 'e.g. -o -Pdev -s ~/.m2/work.xml'), 'added to every Maven run (compile and tests)')),
+      h('div', { class: 'dlg-foot' }, h('span', { title: v.file }, 'Saved for every IDE of yours. Changing the language server restarts it; Maven uses its settings from its next run.'), h('span', { class: 'spacer' }),
         h('button', { class: 'secondary', onclick: () => this.ide.dialogs.close() }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => this.save() }, 'Save')));
     this.drawRunning();

@@ -1,5 +1,6 @@
 // The IDE's settings: one file for the user, read by every IDE (also the ones atf-web starts),
-// so they live on the server, not in the browser. Today: which language server, and its options.
+// so they live on the server, not in the browser: the language server and its options, and how
+// Maven runs (builds and tests).
 //
 //   ~/.config/java-web-ide/settings.json   ($XDG_CONFIG_HOME, or JAVA_IDE_SETTINGS for the file)
 //
@@ -27,6 +28,11 @@ export const DEFAULTS = {
       inspect: true, // IntelliJ-style inspections
       groovyUnresolved: 'info', // names Groovy resolves only at run time
     },
+  },
+  build: {
+    maven: '', // a Maven folder or program; empty: the project's mvnw, mvn on the PATH, ~/.m2/wrapper's
+    javaHome: '', // the JDK Maven runs with; empty: JAVA_HOME
+    args: '', // more arguments for every run (-o, -Pdev, -s settings.xml, …)
   },
 };
 

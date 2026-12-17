@@ -255,7 +255,14 @@ export class ProjectTree {
     if (rollbackable.length) gitItems.push({ label: n.dir ? `Git: Rollback ${rollbackable.length} Changed File${rollbackable.length > 1 ? 's' : ''}…` : rollbackable.length > 1 ? `Git: Rollback ${rollbackable.length} Files…` : 'Git: Rollback…', key: `${M}⌥Z`, run: () => git.rollbackRel(rollbackable) });
     if (!n.dir && git.repoOfRel(n.path)) gitItems.push({ label: 'Git: Show History', run: () => git.historyOfFile(n.path) });
     if (gitItems.length) gitItems.push('-');
+    // Maven: a folder's tests, a test file's
+    const runItems = [];
+    if (n.dir) runItems.push({ label: n === this.root ? 'Maven: Run All Tests' : `Maven: Run Tests in '${basename(n.path)}'`, run: () => (n === this.root ? this.ide.build.runAll() : this.ide.build.runPath(n.path)) });
+    else if (/(^|\/)src\/test\/.*\.(java|groovy)$/.test(n.path)) runItems.push({ label: `Maven: Run '${basename(n.path).replace(/\.\w+$/, '')}'`, key: '⌃⇧R', run: () => this.ide.build.runPath(n.path) });
+    if (n.dir) runItems.push({ label: 'Maven: Compile', key: `${M}F9`, run: () => this.ide.build.compile() });
+    if (runItems.length) runItems.push('-');
     contextMenu(e.clientX, e.clientY, [
+      ...runItems,
       ...gitItems,
       ...compare,
       pkg !== null && { label: 'New Java Class…', run: () => this.newClass(dir, pkg, 'java') },

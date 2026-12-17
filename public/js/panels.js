@@ -74,8 +74,8 @@ export class BottomPanel {
     this.tabs = document.getElementById('bottom-tabs');
     this.tabs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.view); });
     document.getElementById('bottom-close').onclick = () => this.hide();
-    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems'), git: $v('git'), compare: $v('compare'), maven: $v('maven') };
-    for (const [k, v] of Object.entries(this.views)) if (k !== 'maven') v.append(h('div', { class: 'empty' }, 'Nothing to show yet.'));
+    this.views = { find: $v('find'), usages: $v('usages'), hierarchy: $v('hierarchy'), problems: $v('problems'), git: $v('git'), compare: $v('compare'), maven: $v('maven'), run: $v('run'), debug: $v('debug') };
+    for (const [k, v] of Object.entries(this.views)) if (!['maven', 'run', 'debug'].includes(k)) v.append(h('div', { class: 'empty' }, 'Nothing to show yet.'));
     this.current = null;
     this.updateSplitter();
   }
@@ -89,6 +89,8 @@ export class BottomPanel {
     if (view === 'problems') this.renderProblems();
     if (view === 'git') this.ide.git?.renderCommit();
     if (view === 'maven') this.ide.build?.draw();
+    if (view === 'run') this.ide.runs?.draw();
+    if (view === 'debug') this.ide.debugger?.draw();
   }
   hide() { this.el.classList.add('collapsed'); this.updateSplitter(); this.ide.editors.editor.focus(); }
   toggle(view) { if (!this.el.classList.contains('collapsed') && this.current === view) this.hide(); else this.show(view); }

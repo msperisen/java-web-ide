@@ -168,9 +168,9 @@ export class Build {
   runGoals(goals, module = null, alsoMake = false) { return this.run({ kind: 'goals', goals, module, alsoMake }); }
   runAll() { return this.run({ kind: 'test', scope: 'all' }); }
   /** A folder's or a file's tests; with `method`, one test of the file. */
-  runPath(rel, method = null) { return this.run({ kind: 'test', path: rel, method }); }
-  runTests(tests) { return this.run({ kind: 'test', tests }); }
-  rerun() { if (this.job) return this.run(this.job.request); }
+  runPath(rel, method = null, debug = false) { return this.run({ kind: 'test', path: rel, method, debug }); }
+  runTests(tests, debug = false) { return this.run({ kind: 'test', tests, debug }); }
+  rerun() { if (this.job) return this.run({ ...this.job.request, debug: !!this.job.debug }); }
   rerunFailed() {
     const failed = [];
     for (const r of this.results.values()) for (const t of r.tests) if (t.status === 'failed' || t.status === 'error') failed.push({ className: r.className, method: featureOf(t.name), module: r.module });
@@ -179,7 +179,7 @@ export class Build {
   }
   stop() { return api.post('/api/build/stop').catch((e) => toast(e.message, 'error')); }
   /** The test at the editor's cursor (or its class), or the file's tests. */
-  runAtCursor() {
+  runAtCursor(debug = false) {
     const ed = this.ide.editors;
     const tab = ed.active;
     const model = ed.editor.getModel();
@@ -189,7 +189,7 @@ export class Build {
     if (!found) return toast('No tests in this file (JUnit @Test or a Spock specification under src/test)');
     const m = testAt(found, ed.editor.getPosition().lineNumber);
     void tab;
-    return this.runPath(rel, m ? m.name : null);
+    return this.runPath(rel, m ? m.name : null, debug);
   }
   runFileTests() {
     const ed = this.ide.editors;
@@ -223,7 +223,7 @@ export class Build {
   // ------------------------------------------------------------------ the editor: ▶ Run, markers on new models
   registerEditor() {
     monaco.editor.onDidCreateModel((m) => { const l = this.byUri?.get(m.uri.toString()); if (l) this.markersFor(m, l); });
-    monaco.editor.registerCommand('ide.runTest', (_a, rel, method) => this.runPath(rel, method || null));
+    monaco.editor.registerCommand('ide.runTest', (_a, rel, method, debug) => this.runPath(rel, method || null, !!debug));
     const provider = {
       onDidChange: this.lensChanged.event,
       provideCodeLenses: (model) => {
@@ -239,8 +239,15 @@ export class Build {
           return ts.length ? classStatus(ts) : null;
         };
         const title = (s, label) => (s === 'running' ? '$(sync~spin) Running…' : s === 'passed' ? `$(pass) ${label}` : s === 'failed' || s === 'error' ? `$(error) ${label}` : `$(play) ${label}`);
-        const lenses = [{ range: { startLineNumber: found.classLine, startColumn: 1, endLineNumber: found.classLine, endColumn: 1 }, command: { id: 'ide.runTest', title: title(st(null), `Run ${found.simpleName}`), arguments: [rel, null] } }];
-        for (const m of found.methods) lenses.push({ range: { startLineNumber: m.line, startColumn: 1, endLineNumber: m.line, endColumn: 1 }, command: { id: 'ide.runTest', title: title(st(m.name), 'Run'), arguments: [rel, m.name] } });
+        const at = (line) => ({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 });
+        const lenses = [
+          { range: at(found.classLine), command: { id: 'ide.runTest', title: title(st(null), `Run ${found.simpleName}`), arguments: [rel, null] } },
+          { range: at(found.classLine), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [rel, null, true] } },
+        ];
+        for (const m of found.methods) {
+          lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: title(st(m.name), 'Run'), arguments: [rel, m.name] } });
+          lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [rel, m.name, true] } });
+        }
         return { lenses, dispose() {} };
       },
       resolveCodeLens: (_m, l) => l,
@@ -288,7 +295,7 @@ export class Build {
     const jobStatus = j.status === 'running' ? 'running' : j.status === 'passed' ? 'passed' : j.status === 'stopped' ? 'stopped' : 'failed';
     const head = [
       h('span', { class: `mvn-ico st-${jobStatus}` }, ICON[jobStatus]),
-      h('b', {}, j.kind === 'compile' ? 'Compile' : j.label),
+      h('b', {}, j.kind === 'compile' ? 'Compile' : (j.debug ? '🐞 ' : '') + j.label),
       h('span', { class: 'muted' }, j.kind === 'goals' && !tests
         ? (j.status === 'running' ? ' running…' : j.status === 'passed' ? ' BUILD SUCCESS' : j.status === 'stopped' ? ' stopped' : ` BUILD FAILURE${s.errors ? ` · ${s.errors} compile error${s.errors === 1 ? '' : 's'}` : ''}`) + (j.ended ? ` · ${secs((j.ended - j.started) / 1000)}` : '')
         : j.kind === 'compile'
@@ -389,6 +396,7 @@ export class Build {
       { label: 'Jump to Source', key: 'F4', run: () => open?.() },
       '-',
       !this.running && { label: `▶ Run ${what} Again`, run: () => this.runTests(tests) },
+      !this.running && { label: `🐞 Debug ${what}`, run: () => this.runTests(tests, true) },
       { label: 'Copy Maven Command', run: () => copy(false) },
       { label: 'Copy Maven Command with cd', run: () => copy(true) },
     ]);

@@ -363,7 +363,7 @@ export class Maven {
   }
   meta() {
     const j = this.job;
-    return { id: j.id, kind: j.kind, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
+    return { id: j.id, kind: j.kind, debug: !!j.request?.debugPort, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
   }
   /**
    * What a request runs, without running it: {cmd, cwd, line (for a terminal in cwd), javaHome,
@@ -375,7 +375,9 @@ export class Maven {
     const mvn = findMaven(p.reactor, s.maven);
     if (mvn.problem) throw httpError(400, mvn.problem);
     const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
-    const cmd = [...mvn.cmd, ...p.args];
+    // Debug: the test JVM waits for the debugger on this port (server/debug.js attaches)
+    const debug = request.debugPort ? [`-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${request.debugPort}`] : [];
+    const cmd = [...mvn.cmd, ...p.args, ...debug];
     return { cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn };
   }
   /** Starts a job; one at a time (`replace`: the running one is stopped first). */

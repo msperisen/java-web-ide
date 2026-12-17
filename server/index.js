@@ -28,6 +28,8 @@ import * as AI from './ai.js';
 import * as F from './forge.js';
 import { execFile } from 'node:child_process';
 import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
+import { Runner, mainClasses } from './run.js';
+import { Debugger, freePort } from './debug.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -61,6 +63,8 @@ let ws = new Workspace(startDir);
 let index = new ProjectIndex();
 let lsp = null;
 let maven = null; // the IDE's Maven jobs (server/maven.js)
+let runner = null; // the applications that run (server/run.js)
+let debug = null; // debug sessions and breakpoints (server/debug.js)
 let indexing = { running: false, done: 0, total: 0 };
 const sockets = new Set();
 
@@ -90,7 +94,17 @@ async function buildIndex() {
 
 function startMaven() {
   maven?.stop();
-  maven = new Maven({ root: ws.root, send: (ev) => broadcast({ type: 'build', ev }), settings: () => loadSettings().build });
+  runner?.stopAll();
+  debug?.stopAll();
+  const breakpoints = debug?.root === ws.root ? debug.breakpoints : new Map();
+  debug = new Debugger({ root: ws.root, send: (ev) => broadcast({ type: 'debug', ev }), resolve: sourceOf });
+  debug.breakpoints = breakpoints;
+  runner = new Runner({ root: ws.root, send: (ev) => broadcast({ type: 'run', ev }), settings: () => loadSettings().build, debugger: debug });
+  maven = new Maven({ root: ws.root, settings: () => loadSettings().build, send: (ev) => {
+    // a test run with Debug: its debugger goes when the run ends
+    if (ev.kind === 'done' && ev.job?.debug) debug.stop('test-' + ev.job.id);
+    broadcast({ type: 'build', ev });
+  } });
 }
 
 function startLsp() {
@@ -444,7 +458,14 @@ function buildJob(b) {
     : { kind, scope: b.scope || null, path: b.path || null, method: b.method || null, tests: Array.isArray(b.tests) ? b.tests.slice(0, 2000) : null, options };
   return job;
 }
-app.post('/api/build/run', route((req) => maven.run(buildJob(req.body || {}), { replace: !!req.body?.replace })));
+app.post('/api/build/run', route(async (req) => {
+  const job = buildJob(req.body || {});
+  // Debug (tests): the test JVM waits for the debugger, which tries to attach until it is there
+  if (req.body?.debug && job.kind === 'test') job.debugPort = await freePort();
+  const meta = await maven.run(job, { replace: !!req.body?.replace });
+  if (job.debugPort) debug.start({ id: 'test-' + meta.id, label: `Debug ${meta.label}`, port: job.debugPort, javaHome: loadSettings().build?.javaHome, timeout: 30 * 60000 });
+  return meta;
+}));
 // what a run would run, as a line for a terminal (Copy Maven Command)
 app.post('/api/build/command', route((req) => { const c = maven.command(buildJob(req.body || {})); return { line: c.line, cwd: c.cwd, cmd: c.cmd }; }));
 // the Maven panel: the poms' projects, modules and profiles; Reload also has the language server
@@ -476,6 +497,39 @@ app.get('/api/build/where', route((req) => {
   return out;
 }));
 app.post('/api/build/stop', route(async () => ({ stopped: await maven.stop() })));
+
+// ------------------------------------------------------------------ run and debug applications
+/** A frame's file in the project ({className, sourcePath}): by the index, else by its path. */
+function sourceOf(loc) {
+  const top = String(loc.className || '').replace(/\$.*$/, '');
+  const t = index.typesByFqn.get(top);
+  if (t && t.file && !t.file.startsWith('/') && !/^\w+:/.test(t.file)) return t.file;
+  if (loc.sourcePath) {
+    const want = '/' + String(loc.sourcePath).replace(/\\/g, '/');
+    for (const f of index.files?.keys?.() || []) if (('/' + f).endsWith(want) && /(^|\/)src\//.test(f)) return f;
+  }
+  return null;
+}
+app.get('/api/run', route(() => ({ ...runner.state(), debug: debug.state() })));
+app.get('/api/run/mains', route(() => ({ mains: mainClasses(ws.root) })));
+app.get('/api/run/output', route((req) => runner.output(String(req.query.id || ''))));
+app.post('/api/run/start', route((req) => {
+  const b = req.body || {};
+  const options = b.options && typeof b.options === 'object' ? { offline: !!b.options.offline, profiles: Array.isArray(b.options.profiles) ? b.options.profiles.slice(0, 100) : [] } : {};
+  const done = runner.start(b.config || {}, { debug: !!b.debug, options });
+  // answers once the run is there (it goes on: building, then running)
+  return new Promise((resolve, reject) => { done.catch(reject); setTimeout(() => resolve(runner.state()), 50); });
+}));
+app.post('/api/run/stop', route(async (req) => ({ stopped: await runner.stop(String(req.body?.id || '')) })));
+app.post('/api/run/remove', route((req) => runner.remove(String(req.body?.id || ''))));
+app.get('/api/debug/breakpoints', route(() => debug.state()));
+app.post('/api/debug/breakpoints', route((req) => {
+  const rel = String(req.body?.path || '');
+  if (!rel || rel.startsWith('/') || rel.includes('..')) throw httpError(400, 'a file of the project');
+  return debug.setBreakpoints(rel, Array.isArray(req.body?.lines) ? req.body.lines.slice(0, 1000) : []);
+}));
+app.post('/api/debug/stop', route((req) => { debug.stop(String(req.body?.session || ''), { terminate: !!req.body?.terminate }); return { ok: true }; }));
+app.post('/api/debug/:cmd', route((req) => { const b = req.body || {}; return debug.command(String(b.session || ''), req.params.cmd, b.args || {}); }));
 
 // ------------------------------------------------------------------ settings
 let mavenVersions = new Map(); // program -> its version line (it takes a second to ask)
@@ -574,7 +628,7 @@ server.listen(opt.port, opt.host, () => {
   console.log(`\n  java-web-ide  ${url}\n  workspace     ${ws.root}\n  language      ${!opt.lsp ? 'disabled (--no-lsp)' : lsp && lsp.available ? `${lsp.kind} (${lsp.why})` : `none – built-in index only (${lsp?.why || ''})`}\n  search        ${searchEngine()}\n`);
 });
 
-const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { maven?.stop(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
+const shutdown = () => { try { AI.stopAll(); } catch { /* */ } try { maven?.stop(); } catch { /* */ } try { runner?.stopAll(); debug?.stopAll(); } catch { /* */ } try { lsp && lsp.stop(); } catch { /* */ } setTimeout(() => process.exit(0), 1800); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('disconnect', shutdown); // the parent that started us (IPC) is gone

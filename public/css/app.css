@@ -769,3 +769,54 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 body.dragging, body.dragging * { user-select: none !important; }
 body.dragging.move, body.dragging.move * { cursor: move !important; }
 body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
+
+/* ---------------------------------------------------------------- Run (run.js) */
+.run-config { font-size: 12px; max-width: 240px; }
+.run-list { width: 28%; min-width: 160px; overflow: auto; flex: 0 0 auto; }
+.run-row { display: flex; align-items: center; gap: 4px; padding: 0 6px; }
+.run-row .spacer { flex: 1; }
+.run-row .mvn-btn.small, .mvn-btn.small { padding: 0 5px; font-size: 11px; line-height: 16px; }
+.run-row .mvn-btn.small { visibility: hidden; }
+.run-row:hover .mvn-btn.small, .run-row.selected .mvn-btn.small { visibility: visible; }
+.runcfg-body { display: flex; min-height: 340px; flex: 1; overflow: hidden; border-top: 1px solid var(--border-soft); }
+.runcfg-list { width: 220px; flex: 0 0 auto; border-right: 1px solid var(--border-soft); overflow: auto; padding: 4px 0; }
+.runcfg-list .row { height: 24px; padding: 0 10px; cursor: default; }
+.runcfg-list .row.selected { background: var(--bg-sel); }
+.runcfg-tools { display: flex; gap: 4px; padding: 2px 8px 6px; }
+.runcfg-form { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.runcfg-field { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 2px 10px; }
+.runcfg-field input { width: 100%; }
+.runcfg-field small { grid-column: 2; font-size: 11px; }
+
+/* ---------------------------------------------------------------- Debug (debug.js) */
+.dbg-body > .dbg-pane { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.dbg-body > .dbg-pane:first-child { width: 28%; flex: 0 0 auto; }
+.dbg-body > .dbg-pane:nth-child(3) { flex: 1; }
+.dbg-body > .dbg-pane:last-child { width: 28%; flex: 0 0 auto; }
+.dbg-pane-title { font-size: 11px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: .05em; padding: 3px 8px; border-bottom: 1px solid var(--border-soft); flex: 0 0 auto; }
+.dbg-pane-body { flex: 1; overflow: auto; min-height: 0; padding: 2px 0; }
+.dbg-btn { min-width: 26px; text-align: center; }
+.dbg-thread { margin: 4px 6px; font-size: 12px; max-width: calc(100% - 12px); }
+.dbg-frame { display: flex; padding: 0 8px; white-space: nowrap; color: var(--fg-dim); }
+.dbg-frame.mine { color: var(--fg); }
+.dbg-frame.selected { background: var(--bg-sel); }
+.dbg-var { display: flex; align-items: center; white-space: nowrap; font: 12px/20px var(--mono); padding-right: 6px; user-select: text; }
+.dbg-var .twisty { width: 12px; flex: 0 0 12px; color: var(--fg-dim); font-size: 10px; }
+.dbg-var .spacer { flex: 1; }
+.dbg-name { color: var(--fg); }
+.dbg-val { overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
+.dbg-val.str { color: #6aab73; }
+.dbg-val.num { color: #2aacb8; }
+.dbg-val.nul { color: #cf8e6d; }
+.dbg-err { color: var(--err); overflow: hidden; text-overflow: ellipsis; }
+.dbg-rm { visibility: hidden; }
+.dbg-var:hover .dbg-rm { visibility: visible; }
+.dbg-watch-add { margin: 4px 6px; width: calc(100% - 12px); font: 12px var(--mono); }
+/* the editor: breakpoints in the gutter, the line the program stopped at */
+.monaco-editor .dbg-bp::before { content: ""; position: absolute; left: 4px; top: 4px; width: 11px; height: 11px; border-radius: 50%; background: #e5534b; }
+.monaco-editor .dbg-bp.unverified::before { background: transparent; border: 2px solid #b0b0b0; box-sizing: border-box; }
+.monaco-editor .dbg-bp-line { background: rgba(229, 83, 75, .12); }
+.monaco-editor .dbg-current-line { background: rgba(53, 116, 240, .28) !important; }
+.monaco-editor .dbg-arrow::after { content: "➜"; position: absolute; left: 3px; top: 0; color: #f0b400; font-size: 14px; line-height: 20px; }
+.monaco-editor .margin-view-overlays .cgmr { cursor: pointer; }
+.dbg-frame .hint { margin-left: 8px; }

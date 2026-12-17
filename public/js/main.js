@@ -17,6 +17,8 @@ import { RightBar } from './rightbar.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
 import { Build } from './build.js';
+import { Debugger } from './debug.js';
+import { Runs } from './run.js';
 import { MavenPanel } from './maven-panel.js';
 
 const monaco = window.monaco;
@@ -60,6 +62,8 @@ async function boot() {
   ide.bottom = new BottomPanel(ide);
   ide.git = new Git(ide);
   ide.build = new Build(ide);
+  ide.debugger = new Debugger(ide);
+  ide.runs = new Runs(ide);
   ide.tree = new ProjectTree(ide, $('#tree'));
   ide.structure = new StructureView(ide, $('#structure'));
   ide.endpoints = new EndpointsView(ide, $('#endpoints'), $('#endpoint-filter'));
@@ -351,6 +355,21 @@ function createActions(ide) {
     { id: 'mavenReload', label: 'Maven: Reload All Maven Projects', run: () => ide.maven.reload() },
     { id: 'mavenOffline', label: 'Maven: Toggle Offline Mode', run: () => ide.maven.setOpt('offline', !ide.build.opts.offline) },
     { id: 'mavenSkipTests', label: 'Maven: Toggle Skip Tests', run: () => ide.maven.setOpt('skipTests', !ide.build.opts.skipTests) },
+    // run and debug (run.js, debug.js)
+    { id: 'runConfig', label: 'Run: Run Configuration', run: () => ide.runs.runSelected(false) },
+    { id: 'debugConfig', label: 'Debug: Debug Configuration', run: () => ide.runs.runSelected(true) },
+    { id: 'runEdit', label: 'Run: Edit Configurations…', run: () => ide.runs.editConfigs() },
+    { id: 'runStop', label: 'Run: Stop', run: () => ide.runs.stopCurrent() },
+    { id: 'runView', label: 'Run Tool Window', run: () => ide.bottom.toggle('run') },
+    { id: 'debugView', label: 'Debug Tool Window', key: `${C}5`, global: { mod: true, code: 'Digit5' }, run: () => ide.bottom.toggle('debug') },
+    { id: 'toggleBreakpoint', label: 'Debug: Toggle Breakpoint', key: `${C}F8`, editor: [KM.CtrlCmd | KC.F8], run: () => ide.debugger.toggleAtCursor() },
+    { id: 'debugTestAtCursor', label: 'Debug: Debug Test at Cursor', run: () => ide.build.runAtCursor(true) },
+    { id: 'debugResume', label: 'Debug: Resume (F9)', run: () => ide.debugger.resume() },
+    { id: 'debugStepOver', label: 'Debug: Step Over (F8)', run: () => ide.debugger.stepOver() },
+    { id: 'debugStepInto', label: 'Debug: Step Into (F7)', run: () => ide.debugger.stepInto() },
+    { id: 'debugStepOut', label: 'Debug: Step Out (⇧F8)', run: () => ide.debugger.stepOut() },
+    { id: 'debugPause', label: 'Debug: Pause', run: () => ide.debugger.pause() },
+    { id: 'debugStop', label: 'Debug: Stop', run: () => ide.debugger.stopSession() },
     { id: 'gitFetch', label: 'Git: Fetch', run: () => ide.git.fetch() },
     { id: 'gitBranches', label: 'Git: Branches…', run: () => ide.git.branchesPopup() },
     { id: 'gitNewBranch', label: 'Git: New Branch…', run: () => ide.git.newBranch() },

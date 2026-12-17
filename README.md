@@ -397,6 +397,42 @@ runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
 Results come from Surefire's (and Failsafe's) XML reports, read while Maven runs: those written
 by this run only. Gradle is not supported yet.
 
+**Run applications** – the *Run* tool window (at the bottom) runs the project's applications: a
+Spring Boot application or any class with a `main` (Java or Groovy). ▶ *Run* and *Debug* above
+every `main` and `@SpringBootApplication` start one; the first time a *run configuration* is made
+for it. *Edit Configurations…* (in the window, or the commands) sets its main class (the ones
+found under `src/main` are offered), its module, program arguments, JVM options, environment
+(`NAME=value OTHER="two words"`) and Spring profiles (`-Dspring.profiles.active`); they are kept
+per project in this browser. A run has two steps: Maven compiles the module with the modules it
+uses and writes its classpath (`compile dependency:build-classpath -pl <module> -am`, with the
+Maven panel's offline and profiles and the Build settings), then `java -cp …` runs it in the
+module's folder (with the Build settings' JDK). Several applications can run at once, each with
+its output (stack traces and file names link to the code); ■ stops one, ↻ restarts it, the same
+configuration started again stops its earlier run first.
+
+**Debug** – *Debug* (on a run configuration, above a `main`, above a test or a test class, in a
+test's menu in the Build window) starts the program with the JVM waiting for the debugger; the
+IDE's debugger attaches, places the breakpoints and lets it go. For tests Maven runs as usual and
+the test JVM waits (`-Dmaven.surefire.debug`); the debugger attaches once Maven has compiled.
+- **Breakpoints**: click in the gutter left of the line numbers (or ⌘F8). They move with the
+  lines while you edit, are kept for the project (also in this browser, so they survive a restart
+  of the IDE), and every debug session gets them, also ones set while it runs. Grey: not placed
+  yet (its class did not load yet, or the line has no code). They are set by source file, so they
+  hit in Groovy too (closures, Spock features: classes of their own compiled from the file).
+- **Stopped**: the editor shows the line; the *Debug* window (⌘5) shows the threads, the stack
+  (click a frame: its line and variables; the project's own frames stand out), the frame's
+  variables (`this` and the locals; objects unfold into their fields, arrays into elements,
+  collections into their elements and maps into their entries, with `toString()` where a class has
+  one; Groovy's captured variables show what they hold, Spock's own bookkeeping is hidden), and
+  watches: a name, `.fields`, `[index]` of an array or a list (`order.items[0].price`). Resting
+  the mouse on a name in the code shows its value.
+- **Stepping**: ▶ Resume (F9), Step Over (F8), Step Into (F7), Step Out (⇧F8), ⏸ Pause, ■ Stop.
+  Steps do not stop in the JDK or Groovy's runtime, nor in a lambda's generated class.
+- Not yet: conditional breakpoints, hit counts, expressions beyond names and fields (calls,
+  arithmetic), exception breakpoints, changing code in the running program. The debugger
+  (`debugger/IdeDebugger.java`) runs from source with the JDK's `java` (JDI): it needs a JDK,
+  not only a JRE.
+
 ## Keyboard shortcuts
 
 Mac keymap (use Ctrl instead of ⌘ on Windows/Linux). Browser-reserved keys like ⌘W/⌘T/⌘N cannot
@@ -425,6 +461,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Git: Rollback (tree selection or current file) | ⌥⌘Z | | | |
 | Maven: Compile | ⌘F9 | | Maven: Run Test at Cursor | ⌃⇧R |
 | Maven: Run Again | ⇧⌘F9 | | Build tool window | ⌘4 |
+| Debug: toggle breakpoint | ⌘F8 | | Debug tool window | ⌘5 |
+| Debug: resume / step over | F9 / F8 | | Debug: step into / step out | F7 / ⇧F8 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
 | MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
@@ -575,6 +613,10 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/build/run` · `POST /api/build/stop` | `{kind: compile \| test \| goals, scope?: all, path?, method?, tests?: [{className, method?, module?}], goals?, module?, alsoMake?, options?: {offline, skipTests, profiles}, replace?}` | the run; its output, the class running, compile errors, results and its end come as `build` messages · stopped |
 | `POST /api/build/command` | as `/api/build/run` | `{line, cwd, cmd}`: what it would run (nothing runs) |
 | `GET /api/build/where?classes=` | comma-separated class names | `{class: {path, line}}`: where they are in the project |
+| `GET /api/run` · `GET /api/run/mains` · `GET /api/run/output?id=` | | the runs and the debugger's state · the classes that can run · a run's output |
+| `POST /api/run/start` · `/stop` · `/remove` | `{config: {name, mainClass, module, args, vmArgs, env, profiles}, debug?, options?}` · `{id}` · `{id}` | the runs; output, status and end come as `run` messages |
+| `GET/POST /api/debug/breakpoints` | `{path, lines}` | all breakpoints and sessions · a file's breakpoints (to every session) |
+| `POST /api/debug/{continue,next,stepIn,stepOut,pause,threads,stack,scopes,variables,evaluate}` · `/api/debug/stop` | `{session, args}` · `{session, terminate}` | the adapter's answer; events (`stopped`, `continued`, `breakpoints`, `session`) come as `debug` messages |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
 | `GET /api/files` | | all non-excluded files |
@@ -603,7 +645,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?, scope?: pushed \| local, previous?: [findings]}` · `{text}` | `{run}` (a review: also `reviewed`, what it read), its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
 | `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
 | `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
-| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai`, `build` | |
+| `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai`, `build`, `run`, `debug` | |
 
 ## Project layout
 
@@ -619,13 +661,16 @@ java-web-ide/
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
 │   ├── maven.js          Maven: which one, the poms, what a run runs, its output and Surefire's reports
+│   ├── run.js            applications: what can run, run configurations, their processes and output
+│   ├── debug.js          debug sessions (the adapter's process) and the breakpoints
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, run, debug, debug-expr, rightbar, markdown, intel, lsp-client, languages, api, util
+├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index, git, ai, forge, lsp, maven, review-merge (*.test.js)
+└── test/                index, git, ai, forge, lsp, maven, run-debug, review-merge (*.test.js)
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.

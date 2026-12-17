@@ -6,6 +6,7 @@
 
 import { api } from './api.js';
 import { h, toast, localGet, localSet, splitter, contextMenu } from './util.js';
+import { logFind } from './log-find.js';
 
 const ICON = { running: '●', exited: '✓', failed: '✗', stopped: '■' };
 
@@ -166,6 +167,7 @@ export class Runs {
     const detail = h('div', { class: 'mvn-detail' });
     const body = h('div', { class: 'mvn-body' }, list, split, detail);
     splitter(split, list, { axis: 'x', min: 160, max: 900, key: 'runListWidth' });
+    logFind(detail, body); // ⌘F in the output
     return { root: h('div', { class: 'mvn run' }, head, body), head, list, detail };
   }
   runRow(r) {

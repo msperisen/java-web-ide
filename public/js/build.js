@@ -8,6 +8,7 @@
 import { api } from './api.js';
 import { h, toast, debounce, basename, splitter, localGet, localSet, contextMenu, copyText } from './util.js';
 import { findTests, testAt } from './test-finder.js';
+import { logFind } from './log-find.js';
 
 const ICON = { passed: '✓', failed: '✗', error: '✗', skipped: '⊘', running: '●', pending: '○', stopped: '■' };
 const featureOf = (name) => String(name).replace(/ \[[^\]]*#\d+\]$/, '');
@@ -356,6 +357,7 @@ export class Build {
     const detail = h('div', { class: 'mvn-detail' });
     const body = h('div', { class: 'mvn-body' }, tree, split, detail);
     splitter(split, tree, { axis: 'x', min: 160, max: 1200, key: 'mvnTreeWidth' });
+    logFind(detail, body); // ⌘F in the output and a test's failure and logs
     return { root: h('div', { class: 'mvn' }, head, body), head, tree, body, detail };
   }
   row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, tests = null, oncontextmenu }) {

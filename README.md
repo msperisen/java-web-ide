@@ -394,6 +394,12 @@ runs with and arguments for every run (`-o`, `-Pdev`, `-s settings.xml`).
   the failed tests: a Spock iteration runs as its feature), *■ Stop*. One Maven runs at a time;
   starting another asks to stop it. A reload, or another window of the IDE, shows the last run.
 
+**Find in a log** – ⌘F (Ctrl+F) after clicking into the output of the Build or Run window (or a
+test's failure and logs) opens a find bar there: the matches are highlighted in place, also in
+output that is still coming; Enter / ⇧Enter or ↓ / ↑ go to the next / previous one, *Aa* matches
+case, *.\** takes a regular expression, Esc closes. Selected text (one line) is what it looks
+for. In the editor ⌘F stays the editor's own find.
+
 Results come from Surefire's (and Failsafe's) XML reports, read while Maven runs: those written
 by this run only. Gradle is not supported yet.
 
@@ -666,7 +672,7 @@ java-web-ide/
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, run, debug, debug-expr, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown, intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)

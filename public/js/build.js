@@ -286,7 +286,7 @@ export class Build {
     const passed = all.filter((t) => t.status === 'passed').length;
     const skipped = all.filter((t) => t.status === 'skipped').length;
     const jobStatus = j.status === 'running' ? 'running' : j.status === 'passed' ? 'passed' : j.status === 'stopped' ? 'stopped' : 'failed';
-    const head = h('div', { class: 'mvn-head' },
+    const head = [
       h('span', { class: `mvn-ico st-${jobStatus}` }, ICON[jobStatus]),
       h('b', {}, j.kind === 'compile' ? 'Compile' : j.label),
       h('span', { class: 'muted' }, j.kind === 'goals' && !tests
@@ -300,12 +300,15 @@ export class Build {
       tests ? h('button', { class: 'mvn-btn', title: 'Run the failed tests again', disabled: this.running || !failed, onclick: () => this.rerunFailed() }, '▶ Rerun Failed') : null,
       tests ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
       h('button', { class: 'mvn-btn', title: 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
-      h('button', { class: 'mvn-btn', title: 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests'));
-    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0', onkeydown: (e) => { if (e.key === 'F4') { e.preventDefault(); this.jumpToSource(); } },
-      // focused: it stays so when results redraw it (F4 goes on working)
-      onfocus: () => { this.treeFocused = true; }, onblur: (e) => { if (e.relatedTarget) this.treeFocused = false; } });
-    const detail = h('div', { class: 'mvn-detail' });
-    this.detailEl = detail;
+      h('button', { class: 'mvn-btn', title: 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests')];
+    // the frame stays, only its parts are drawn again: a selection in the details, the tree's
+    // focus and scroll survive the output and results that come in
+    const k = (this.skel ||= this.skeleton());
+    if (!v.contains(k.root)) v.replaceChildren(k.root);
+    put(k.head, ...head);
+    k.body.classList.toggle('only-out', !tests);
+    this.detailEl = k.detail;
+    const tree = document.createDocumentFragment();
     // the tree: the run, its classes, their tests (Spock iterations under their feature)
     tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? 'Maven output' : `${j.label} — Maven output`, hint: j.cmd ? j.cmd.slice(1).filter((a) => !/^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) && a !== '-B' && a !== '-ntp').join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), oncontextmenu: (e) => this.jobMenu(e) }));
     for (const c of classes) {
@@ -335,13 +338,18 @@ export class Build {
       }
     }
     if (j.kind === 'test' && !classes.length) tree.append(h('div', { class: 'mvn-note muted' }, this.running ? 'Building… the tests show as they run.' : j.status === 'error' ? 'No tests ran: see the Maven output (compile errors are in Problems).' : 'No tests ran.'));
-    const split = h('div', { class: 'mvn-split' });
-    const body = h('div', { class: 'mvn-body' + (!tests ? ' only-out' : '') }, tree, split, detail);
-    const refocus = this.treeFocused && (document.activeElement === document.body || v.contains(document.activeElement) || !document.activeElement);
-    v.replaceChildren(h('div', { class: 'mvn' }, head, body));
-    if (refocus) tree.focus({ preventScroll: true });
-    splitter(split, tree, { axis: 'x', min: 160, max: 1200, key: 'mvnTreeWidth' });
+    k.tree.replaceChildren(tree);
     this.drawDetail();
+  }
+  /** The window's frame: the header, the tree, the details; made once. */
+  skeleton() {
+    const head = h('div', { class: 'mvn-head' });
+    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0', onkeydown: (e) => { if (e.key === 'F4') { e.preventDefault(); this.jumpToSource(); } } });
+    const split = h('div', { class: 'mvn-split' });
+    const detail = h('div', { class: 'mvn-detail' });
+    const body = h('div', { class: 'mvn-body' }, tree, split, detail);
+    splitter(split, tree, { axis: 'x', min: 160, max: 1200, key: 'mvnTreeWidth' });
+    return { root: h('div', { class: 'mvn' }, head, body), head, tree, body, detail };
   }
   row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, tests = null, oncontextmenu }) {
     // a class or a test: ▶ runs it again, its menu copies the Maven command for it
@@ -354,7 +362,7 @@ export class Build {
       hint ? h('span', { class: 'hint' }, hint) : null,
       rerun && !this.running ? h('button', { class: 'mvn-rerun', title: 'Run again', onclick: (e) => { e.stopPropagation(); rerun(); } }, '▶') : null);
   }
-  select(sel) { this.sel = sel; this.treeFocused = true; this.draw(); this.view.querySelector('.mvn-tree')?.focus({ preventScroll: true }); }
+  select(sel) { this.sel = sel; this.draw(); this.skel?.tree.focus({ preventScroll: true }); }
 
   // ------------------------------------------------------------------ the menus: run again, copy the command
   jobMenu(e) {
@@ -409,13 +417,19 @@ export class Build {
     const c = this.classes().find((x) => x.className === s.className);
     if (!c) { this.sel = { kind: 'job' }; return this.drawOutput(); }
     const where = this.where.get(c.className);
+    // drawn again only when what it shows changed (a selection in it stays)
+    const tk = s.kind === 'test' ? c.tests.find((x) => x.name === s.name) : null;
+    const key = JSON.stringify([s, c.status, c.time, c.pending, c.log?.length, c.tests.map((x) => x.status), tk && [tk.status, tk.time, tk.message, tk.trace?.length, tk.out?.length, tk.err?.length], !!where]);
+    for (const b of d.querySelectorAll('.mvn-again')) b.disabled = this.running;
+    if (key === this.detailKey && d.firstChild) return;
+    this.detailKey = key;
     if (s.kind === 'class') {
       const failedTests = c.tests.filter((t) => bad(t.status));
       put(d, 
         h('div', { class: 'mvn-dhead' }, h('span', { class: `mvn-ico st-${c.status}` }, ICON[c.status]), h('b', {}, c.className),
           c.time ? h('span', { class: 'muted' }, ' ' + secs(c.time)) : null, h('span', { class: 'spacer' }),
           where ? h('button', { class: 'mvn-btn', onclick: () => this.openClass(c.className) }, 'Open') : null,
-          !this.running ? h('button', { class: 'mvn-btn', onclick: () => this.runTests([{ className: c.className, module: c.module }]) }, '▶ Run Again') : null),
+          h('button', { class: 'mvn-btn mvn-again', disabled: this.running, onclick: () => this.runTests([{ className: c.className, module: c.module }]) }, '▶ Run Again')),
         c.pending ? h('div', { class: 'mvn-note muted' }, c.status === 'running' ? 'Running…' : c.status === 'pending' ? 'Not run yet.' : 'Did not run.') : null,
         failedTests.length ? h('div', { class: 'mvn-sec' }, `${failedTests.length} failed`) : null,
         ...failedTests.map((t) => h('div', { class: 'mvn-fail' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); this.select({ kind: 'test', className: c.className, name: t.name }); } }, t.name), h('div', { class: 'mvn-msg' }, (t.message || '').split('\n')[0]))),
@@ -434,27 +448,42 @@ export class Build {
       h('div', { class: 'mvn-dhead' }, h('span', { class: `mvn-ico st-${t.status}` }, ICON[t.status] || '·'), h('b', {}, t.name),
         h('span', { class: 'muted' }, ` ${simple(c.className)}${t.time ? ' · ' + secs(t.time) : ''}`), h('span', { class: 'spacer' }),
         where ? h('button', { class: 'mvn-btn', onclick: () => this.openTest(c.className, t) }, 'Open') : null,
-        !this.running ? h('button', { class: 'mvn-btn', onclick: () => this.runTests([{ className: c.className, method: featureOf(t.name), module: c.module }]) }, '▶ Run Again') : null),
+        h('button', { class: 'mvn-btn mvn-again', disabled: this.running, onclick: () => this.runTests([{ className: c.className, method: featureOf(t.name), module: c.module }]) }, '▶ Run Again')),
       ...parts);
   }
+  /** Maven's output: new lines are appended to what is shown (a selection in it stays). */
   drawOutput() {
     const d = this.detailEl;
     if (!d || this.sel.kind !== 'job') return;
-    const pre = d.querySelector('pre.mvn-out');
-    const stick = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-    const out = this.pre(this.lines.join('\n'), 'mvn-out');
     const j = this.job;
-    put(d, 
-      j?.kind !== 'test' && this.problems.length ? h('div', { class: 'mvn-probs' }, ...this.problems.slice(0, 200).map((p) => h('div', { class: 'mvn-prob' },
-        h('span', { class: 'sev sev-' + p.severity }),
-        p.path ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); this.ide.editors.open(p.path, { line: p.line, col: p.col }); } }, `${basename(p.path)}:${p.line}`) : h('span', {}, `${basename(p.file)}:${p.line}`),
-        h('span', { class: 'mvn-msg' }, ' ' + p.message.split('\n')[0])))) : null,
-      out);
-    if (stick) out.scrollTop = out.scrollHeight;
+    this.detailKey = 'job';
+    let pre = d.querySelector('pre.mvn-out');
+    const stick = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    const end = this.firstLine + this.lines.length;
+    const probs = j?.kind !== 'test' ? this.problems.length : 0;
+    const o = this.out;
+    if (!pre || !o || o.job !== j?.id || o.first !== this.firstLine || o.probs !== probs || o.end > end) {
+      pre = this.pre(this.lines.join('\n'), 'mvn-out');
+      put(d,
+        probs ? h('div', { class: 'mvn-probs' }, ...this.problems.slice(0, 200).map((p) => h('div', { class: 'mvn-prob' },
+          h('span', { class: 'sev sev-' + p.severity }),
+          p.path ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); this.ide.editors.open(p.path, { line: p.line, col: p.col }); } }, `${basename(p.path)}:${p.line}`) : h('span', {}, `${basename(p.file)}:${p.line}`),
+          h('span', { class: 'mvn-msg' }, ' ' + p.message.split('\n')[0])))) : null,
+        pre);
+    } else if (o.end < end) {
+      this.fill(pre, (o.end > this.firstLine ? '\n' : '') + this.lines.slice(o.end - this.firstLine).join('\n'));
+    }
+    this.out = { job: j?.id, first: this.firstLine, end, probs };
+    if (stick) pre.scrollTop = pre.scrollHeight;
   }
   /** Text with its file names and stack frames linked to the code. */
   pre(text, cls = '') {
     const el = h('pre', { class: 'mvn-pre ' + cls });
+    this.fill(el, text);
+    return el;
+  }
+  /** Appends text to an element, its file names and stack frames as links. */
+  fill(el, text) {
     const root = this.ide.project.root;
     const frames = [];
     const re = /(\/[^\s:[\]()'"]+\.(?:java|groovy|kt))(?::\[(\d+),(\d+)\]|: (\d+):|:(\d+))?|\bat ([\w$.]+)\.([^(\s][^(\n]*)\(([\w$]+\.(?:java|groovy|kt)):(\d+)\)/g;

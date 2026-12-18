@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as M from '../server/maven.js';
-import { findTests, testAt } from '../public/js/test-finder.js';
+import { fromCafebabe, testAt } from '../public/js/test-finder.js';
+import { testClassesOf, indexOf } from '../server/tests.js';
 
 let root;
 const w = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
@@ -47,9 +48,13 @@ test('which Maven: the setting, the project’s wrapper, else not found', () => 
 test('what a run runs: a folder, a class, one test, a list, everything', () => {
   const tests = M.testsIn(root, path.join(root, 'core'));
   assert.deepEqual(tests.map((t) => t.className).sort(), ['shop.DiscountsSpec', 'shop.ItemIT', 'shop.ItemTest'], 'no abstract spec, no helper');
+  // a folder: the build finds its tests by their package (every class below it)
   let p = M.plan(root, { kind: 'test', path: 'core/src/test' });
-  assert.deepEqual(p.args.slice(0, 6), ['-B', '-ntp', 'test', '-pl', 'core', '-am'], 'core has no Failsafe: its ItemIT is Surefire’s');
-  assert.deepEqual(p.args.find((a) => a.startsWith('-Dtest=')).slice(7).split(',').sort(), ['shop.DiscountsSpec', 'shop.ItemIT', 'shop.ItemTest']);
+  assert.deepEqual(p.args.slice(0, 7), ['-B', '-ntp', 'test', '-pl', 'core', '-am', '-Dtest=**/*'], 'core has no Failsafe: its ItemIT is Surefire’s');
+  assert.deepEqual(p.planned.map((t) => t.className).sort(), ['shop.DiscountsSpec', 'shop.ItemIT', 'shop.ItemTest'], 'what the tool window shows before the results');
+  p = M.plan(root, { kind: 'test', path: 'core/src/test/java/shop' });
+  assert.ok(p.args.includes('-Dtest=shop/**/*'), p.args.join(' '));
+  assert.equal(p.label, 'Tests in core/src/test/java/shop');
   assert.ok(p.args.includes('-Dmaven.test.failure.ignore=true'));
   p = M.plan(root, { kind: 'test', path: 'core/src/test/groovy/shop/DiscountsSpec.groovy', method: 'describes #item.name' });
   assert.ok(p.args.includes('-Dtest=shop.DiscountsSpec#describes #item.name'));
@@ -88,10 +93,21 @@ test('integration tests: Failsafe’s by its includes in the module’s poms, ru
   assert.ok(p.args.includes('-Dtest=svc.RateSpec,shop.ItemIT'), p.args.join(' '));
   assert.ok(p.args.includes('-Dit.test=svc.LoanIT#approves a loan'));
   assert.deepEqual(p.runs, { unit: true, it: true });
-  // a folder with both
+  // a folder with both: Failsafe's includes as patterns, Surefire's filter without them
   p = M.plan(root, { kind: 'test', path: 'svc' });
-  assert.equal(p.args.find((a) => a.startsWith('-Dit.test=')).slice(10).split(',').sort().join(','), 'svc.LoanIT,svc.RepoSlice');
-  assert.ok(p.args.includes('-Dtest=svc.RateSpec'));
+  assert.ok(p.args.includes('-Dit.test=**/*Slice,**/*IT'), p.args.join(' '));
+  assert.ok(p.args.includes('-Dtest=**/*,!**/*Slice,!**/*IT'), p.args.join(' '));
+  assert.deepEqual(p.runs, { unit: true, it: true });
+  assert.deepEqual(p.planned.filter((t) => t.it).map((t) => t.className).sort(), ['svc.LoanIT', 'svc.RepoSlice']);
+  p = M.plan(root, { kind: 'test', path: 'svc/src/test/groovy/svc' });
+  assert.ok(p.args.includes('-Dit.test=svc/**/*Slice,svc/**/*IT'), 'under the package');
+  // Failsafe's includes as %regex: no pattern can say it, the classes found run by name
+  w('rx/pom.xml', '<project><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><includes><include>%regex[.*Check.*]</include></includes></configuration><executions><execution><goals><goal>integration-test</goal></goals></execution></executions></plugin></plugins></build></project>');
+  w('rx/src/test/java/rx/DbCheck.java', 'package rx;\nclass DbCheck { @org.junit.jupiter.api.Test void a() {} }\n');
+  w('rx/src/test/java/rx/UnitTest.java', 'package rx;\nclass UnitTest { @org.junit.jupiter.api.Test void a() {} }\n');
+  p = M.plan(root, { kind: 'test', path: 'rx' });
+  assert.ok(p.args.includes('-Dit.test=rx.DbCheck') && p.args.includes('-Dtest=rx.UnitTest'), p.args.join(' '));
+  fs.rmSync(path.join(root, 'rx'), { recursive: true });
   // everything, the integration tests too
   assert.deepEqual(M.plan(root, { kind: 'test', scope: 'all-it' }).args.slice(0, 3), ['-B', '-ntp', 'verify']);
   assert.equal(M.plan(root, { kind: 'test', scope: 'all' }).args[2], 'test', 'All tests stays mvn test');
@@ -224,22 +240,24 @@ exit 0
   assert.equal(evs.slice(evs2).filter((e) => e.kind === 'done').at(-1).job.status, 'stopped');
 });
 
-test('the editor’s tests in a file: Spock features, JUnit methods, the one at a line', () => {
-  const spec = fs.readFileSync(path.join(root, 'core/src/test/groovy/shop/DiscountsSpec.groovy'), 'utf8');
-  const f = findTests(spec, 'core/src/test/groovy/shop/DiscountsSpec.groovy');
-  assert.equal(f.className, 'shop.DiscountsSpec');
-  assert.deepEqual(f.methods, [{ name: 'applies a percentage', line: 6 }, { name: 'describes #item.name', line: 10 }]);
-  assert.equal(testAt(f, 8).name, 'applies a percentage');
-  assert.equal(testAt(f, 3), null, 'above the first: the class');
-  const j = findTests(fs.readFileSync(path.join(root, 'core/src/test/java/shop/ItemTest.java'), 'utf8'), 'core/src/test/java/shop/ItemTest.java');
-  assert.deepEqual(j.methods, [{ name: 'builds', line: 7 }, { name: 'broken', line: 10 }]);
-  assert.equal(findTests('class Item {}', 'core/src/main/java/shop/Item.java'), null, 'not under src/test');
-  assert.equal(findTests(fs.readFileSync(path.join(root, 'core/src/test/groovy/shop/BaseSpec.groovy'), 'utf8'), 'core/src/test/groovy/shop/BaseSpec.groovy'), null, 'abstract');
-  // integration tests: ▶ Run / Debug too (a Spock *IT spec, a JUnit *IT; Gradle's src/integrationTest)
-  const it = findTests(fs.readFileSync(path.join(root, 'svc/src/test/groovy/svc/LoanIT.groovy'), 'utf8'), 'svc/src/test/groovy/svc/LoanIT.groovy');
-  assert.deepEqual([it.className, it.spock, it.methods.map((m) => m.name)], ['svc.LoanIT', true, ['approves a loan', 'rejects #amount']]);
-  assert.deepEqual(findTests('package shop;\n\nclass StockIT {\n    @Test\n    void reserves() {}\n}\n', 'core/src/test/java/shop/StockIT.java').methods, [{ name: 'reserves', line: 5 }]);
-  assert.equal(findTests('package a\nclass PayIT extends spock.lang.Specification {\n  def "pays"() { expect: true }\n}\n', 'app/src/integrationTest/groovy/a/PayIT.groovy').methods[0].name, 'pays');
+test('the editor’s tests: cafebabe’s answer in the IDE’s shape, the test at a line', () => {
+  // cafebabe/tests: lines from 0, nested classes as children
+  const classes = fromCafebabe([{ name: 'DiscountsSpec', class: 'shop.DiscountsSpec', kind: 'class', line: 4, abstract: false, children: [
+    { name: 'applies a percentage', class: 'shop.DiscountsSpec', kind: 'method', line: 5, spock: true },
+    { name: 'describes #item.name', class: 'shop.DiscountsSpec', kind: 'method', line: 9, spock: true },
+    { name: 'Inner', class: 'shop.DiscountsSpec.Inner', kind: 'class', line: 14, children: [{ name: 'a', kind: 'method', line: 15 }] },
+  ] }]);
+  assert.deepEqual(classes[0].methods, [{ name: 'applies a percentage', line: 6 }, { name: 'describes #item.name', line: 10 }]);
+  assert.equal(classes[0].nested[0].className, 'shop.DiscountsSpec$Inner', 'a nested class by its binary name');
+  assert.equal(testAt(classes, 8).method.name, 'applies a percentage');
+  assert.equal(testAt(classes, 5).method, null, 'above the first: the class');
+  assert.equal(testAt(classes, 3), null, 'above the class: none');
+  const inner = testAt(classes, 17);
+  assert.deepEqual([inner.cls.className, inner.method.name, inner.cls.top.className], ['shop.DiscountsSpec$Inner', 'a', 'shop.DiscountsSpec']);
+  // the server's answer has the same shape (server/tests.js; test/tests.test.js)
+  const [it] = testClassesOf(indexOf(root), 'svc/src/test/groovy/svc/LoanIT.groovy');
+  assert.deepEqual([it.className, it.methods.map((m) => m.name)], ['svc.LoanIT', ['approves a loan', 'rejects #amount']]);
+  assert.deepEqual(testAt([it], 3).method.name, 'approves a loan');
 });
 
 test('the Maven panel: a pom’s project, modules and profiles; several projects without a top pom', () => {

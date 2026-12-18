@@ -71,6 +71,13 @@ test('Gradle commands: compile, tests, a project, one test, tasks in a project',
   assert.deepEqual(g({ kind: 'test', tests: [{ className: 'shop.ItemSpec', module: 'shop/core' }, { className: 'shop.app.AppTest', method: 'm', module: 'shop/app' }] }).args, [':core:test', '--tests', 'shop.ItemSpec', ':app:test', '--tests', 'shop.app.AppTest.m']);
   assert.deepEqual(g({ kind: 'goals', goals: 'clean build :app:run', module: 'shop/core', options: { offline: true, skipTests: true } }), { reactor: 'shop', args: ['--offline', ':core:clean', ':core:build', ':app:run', '-x', 'test'], label: 'gradle clean build :app:run · :core', modules: [] });
   assert.deepEqual(g({ kind: 'goals', goals: 'build', module: 'shop' }).args, ['build']); // the root: every project's
+  // a folder in the test sources: Gradle finds its tests, by the package; the source set's task
+  const pkg = plan(root, { kind: 'test', path: 'shop/core/src/test/groovy/shop', tool: 'gradle' });
+  assert.deepEqual(pkg.args.slice(pkg.args.indexOf(INIT_SCRIPT) + 1), [':core:test', '--tests', 'shop.*']);
+  assert.deepEqual(pkg.planned.map((t) => t.className), ['shop.ItemSpec'], 'the tool window shows the classes found');
+  assert.equal(pkg.label, 'Tests in shop/core/src/test/groovy/shop');
+  assert.deepEqual(g({ kind: 'test', path: 'shop/core/src/test' }).args, [':core:test'], 'above the packages: the task');
+  assert.deepEqual(g({ kind: 'test', path: 'shop/app/src/integrationTest/groovy/shop' }).args, [':app:integrationTest', '--tests', 'shop.*']);
   const debug = plan(root, { kind: 'test', path: 'shop/core', tool: 'gradle', debugPort: 5005 });
   assert.ok(debug.args.includes('-PideDebugPort=5005'));
   assert.throws(() => plan(root, { kind: 'goals', goals: ' ', module: 'shop', tool: 'gradle' }), /no tasks/);

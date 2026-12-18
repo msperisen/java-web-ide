@@ -14,6 +14,9 @@ const CONTINUATION_OPS = new Set([
   '==', '!=', '+=', '-=', '[', '::', '@',
 ]);
 
+/** A string literal's text: 'a', "a", '''a''', """a""". */
+const unquote = (v) => v.replace(/^('''|"""|'|")([\s\S]*)\1$/, '$2');
+
 export function parseSource(text, lang = 'java') {
   const toks = tokenize(text, lang);
   return new Parser(text, toks, lang).parse();
@@ -348,10 +351,12 @@ class Parser {
       if (tk.v === '(' && paren < 0) paren = j;
       if (tk.v === '<') { const g = this.skipGenerics(j); if (g > 0) { j = g - 1; continue; } }
     }
-    if (paren > i && (eq < 0 || paren < eq) && this.isId(paren - 1)) {
+    // Groovy: a method named by a string (Spock's features, def "adds two numbers"())
+    const quoted = this.groovy && paren > i && this.t(paren - 1)?.k === 'str' && /^(['"])/.test(this.t(paren - 1).v);
+    if (paren > i && (eq < 0 || paren < eq) && (this.isId(paren - 1) || quoted)) {
       const nameTok = paren - 1;
-      const name = this.t(nameTok).v;
-      if (this.keywords.has(name) && name !== 'it') return null;
+      const name = quoted ? unquote(this.t(nameTok).v) : this.t(nameTok).v;
+      if (!quoted && this.keywords.has(name) && name !== 'it') return null;
       const typeTokens = nameTok - i;
       const isCtor = owner && name === owner.name && typeTokens === 0;
       if (!isCtor) {
@@ -370,6 +375,7 @@ class Parser {
         name, kind: isCtor ? 'constructor' : 'method', tok: nameTok, owner, annotations, modifiers, doc,
         returnType, params, rangeStart: first.s, rangeEnd: this.t(end - 1).e,
       });
+      if (quoted) sym.quoted = true;
       this.methods.push(sym);
       for (const p of params) {
         this.varDecls.push({ name: p.name, type: p.type, tok: p.tok, param: true, method: sym });

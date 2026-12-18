@@ -21,6 +21,7 @@ import { WebSocketServer } from 'ws';
 import { Workspace, httpError } from './workspace.js';
 import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
+import { testClassesOf, runnersOf } from './tests.js';
 import { LspBridge, installCafebabe, findCafebabe, findJdtls, javaFor, pickServer } from './lsp.js';
 import { loadSettings, saveSettings, normalize, normalizeKeymap, settingsFile, installDir } from './settings.js';
 import * as G from './git.js';
@@ -102,7 +103,9 @@ function startMaven() {
   debug = new Debugger({ root: ws.root, send: (ev) => broadcast({ type: 'debug', ev }), resolve: sourceOf });
   debug.breakpoints = breakpoints;
   runner = new Runner({ root: ws.root, send: (ev) => broadcast({ type: 'run', ev }), settings: () => loadSettings().build, debugger: debug });
-  maven = new Maven({ root: ws.root, settings: () => loadSettings().build, send: (ev) => {
+  // the project index tells which classes are tests (server/tests.js); while it is still being
+  // built, a run makes its own
+  maven = new Maven({ root: ws.root, settings: () => loadSettings().build, index: () => (indexing.running ? null : index), send: (ev) => {
     // a test run with Debug: its debuggers go when the run ends (unit and integration tests: two)
     if (ev.kind === 'done' && ev.job?.debug) for (const id of ['test-' + ev.job.id, `test-${ev.job.id}-it`]) debug.stop(id);
     broadcast({ type: 'build', ev });
@@ -254,6 +257,10 @@ app.post('/api/index/hierarchy/prepare', route((req) => index.prepareHierarchy(.
 app.post('/api/index/hierarchy/incoming', route((req) => index.incomingCalls(String(req.body.id))));
 app.post('/api/index/hierarchy/outgoing', route((req) => index.outgoingCalls(String(req.body.id))));
 app.post('/api/index/type-hierarchy', route((req) => index.typeHierarchy(...q(req))));
+// the tests of a file, by the class hierarchy (server/tests.js): the editor's ▶ Run when the
+// language server cannot say; and the classes that run an abstract test class's tests
+app.post('/api/tests/file', route((req) => ({ classes: testClassesOf(index, String(req.body.path), req.body.text) })));
+app.post('/api/tests/runners', route((req) => ({ runners: runnersOf(index, String(req.body.className)) })));
 app.post('/api/index/implementations', route((req) => index.implementations(...q(req))));
 app.post('/api/index/revert', route(async (req) => {
   const rel = String(req.body.path);

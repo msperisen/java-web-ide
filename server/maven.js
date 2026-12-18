@@ -11,9 +11,12 @@
 // messages, and stay here for pages that come later.
 //
 // What a test run runs: the whole build (`mvn test`, the pom's own includes; `mvn verify` with the
-// integration tests) for the project, or the test classes found in the files (JUnit's @Test &
-// co., Spock specifications) as -Dtest=Class#method,… with -pl <their modules> -am, so a module's
-// tests run with the code of the modules it uses, and nothing else's tests. Integration tests
+// integration tests) for the project; a folder's tests by their package, as a pattern the build
+// matches its compiled classes against (-Dtest=com/shop/**/*; Gradle: --tests 'com.shop.*'), so
+// the build decides what is a test, also by base classes in jars; a file's or a list's test
+// classes (server/tests.js: by the class hierarchy) as -Dtest=Class#method,…. Always with -pl
+// <their modules> -am, so a module's tests run with the code of the modules it uses, and nothing
+// else's tests. Integration tests
 // (the classes Failsafe runs: its includes in the module's poms, else IT*, *IT, *ITCase) run in
 // `mvn verify` as -Dit.test=…; a selection of both kinds runs both filters in one verify.
 
@@ -22,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findGradle, gradleRootOf, gradlePlan, isGradleDir, gradleProjectOf, isGradleProject, projectPath, testTaskOf, hasIntegrationTests } from './gradle.js';
+import { testClassesOf, indexOf } from './tests.js';
 
 const MAX_LINES = 20000;
 const SRC_EXT = /\.(java|groovy|kt)$/;
@@ -107,44 +111,48 @@ export function toolFor(root, p = root, wanted = null) {
   return gradleRootOf(root, abs) ? 'gradle' : null;
 }
 
-/**
- * A test class in a source file: {className, abstract} or null. JUnit (4, 5: @Test,
- * @ParameterizedTest, …), TestNG, Spock (a Specification).
- */
-export function testClassOf(file, text) {
-  if (!SRC_EXT.test(file)) return null;
-  const base = path.basename(file).replace(SRC_EXT, '');
-  const isTest = /@(?:[\w.]+\.)?(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/.test(text) || /\bextends\s+[\w.]*(Specification|Spec)\b/.test(text);
-  if (!isTest) return null;
-  const pkg = /^\s*package\s+([\w.]+)/m.exec(text)?.[1];
-  const abstract = new RegExp(`\\babstract\\s+class\\s+${base}\\b`).test(text);
-  return { className: pkg ? `${pkg}.${base}` : base, abstract };
-}
-
 /** Where tests live: src/test (Maven's, Gradle's `test`), src/integrationTest (Gradle's `integrationTest`). */
 export const TEST_DIR = /[/\\]src[/\\](test|integrationTest)[/\\]/;
-/** The test classes in a folder or file: [{module, className, file}] (under src/test, not target). */
-export function testsIn(root, p, { max = 5000 } = {}) {
-  const out = [];
+/**
+ * Where a folder is in the test sources: {moduleDir, set ('test' | 'integrationTest'), lang (the
+ * folder below it: java, groovy, …), pkg ('com/shop', '' at the top)}, or null outside them.
+ */
+export function testRootOf(abs) {
+  const m = /^(.*?)[/\\]src[/\\](test|integrationTest)(?:[/\\]([^/\\]+)(?:[/\\](.*?))?)?[/\\]?$/.exec(abs);
+  return m ? { moduleDir: m[1], set: m[2], lang: m[3] || null, pkg: (m[4] || '').replace(/\\/g, '/') } : null;
+}
+const walkSources = (abs, onFile, max = 20000) => {
+  let n = 0;
   const walk = (d, depth) => {
-    if (out.length >= max || depth > 30) return;
+    if (n >= max || depth > 30) return;
     let ents;
     try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of ents) {
       if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'target' || e.name === 'build') continue;
       const f = path.join(d, e.name);
       if (e.isDirectory()) walk(f, depth + 1);
-      else if (SRC_EXT.test(e.name) && TEST_DIR.test(f)) add(f);
+      else if (SRC_EXT.test(e.name) && TEST_DIR.test(f)) { n++; onFile(f); }
     }
   };
-  const add = (f) => {
-    let text;
-    try { text = fs.readFileSync(f, 'utf8'); } catch { return; }
-    const t = testClassOf(f, text);
-    if (t && !t.abstract) out.push({ module: moduleOf(root, f), className: t.className, file: f });
-  };
-  const abs = path.resolve(p);
-  if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) walk(abs, 0); else add(abs);
+  if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) walk(abs, 0); else if (SRC_EXT.test(abs) && TEST_DIR.test(abs)) onFile(abs);
+};
+/** The test sources in a folder (or a file): their paths. */
+export function testSourcesIn(abs) { const out = []; walkSources(path.resolve(abs), (f) => out.push(f)); return out; }
+/** A test source's class, by its path: com.shop.ItemTest. */
+const classOfFile = (f) => (/[/\\]src[/\\](?:test|integrationTest)[/\\][^/\\]+[/\\](.+)\.\w+$/.exec(f)?.[1] || path.basename(f).replace(/\.\w+$/, '')).replace(/[/\\]/g, '.');
+/**
+ * The test classes in a folder or file: [{module, className, file}] (under src/test, not
+ * abstract), as server/tests.js finds them by the class hierarchy. `index`: the IDE's project
+ * index (its paths relative to `root`); without one, one is made of the project's files.
+ */
+export function testsIn(root, p, { index = null } = {}) {
+  const ix = index || indexOf(root);
+  const out = [];
+  walkSources(path.resolve(p), (f) => {
+    const rel = path.relative(root, f).split(path.sep).join('/');
+    if (!ix.files.has(rel)) { try { ix.update(rel, fs.readFileSync(f, 'utf8')); } catch { return; } }
+    for (const c of testClassesOf(ix, rel)) if (!c.abstract) out.push({ module: moduleOf(root, f), className: c.className, file: f });
+  });
   return out;
 }
 
@@ -343,8 +351,8 @@ export function testFilter(tests) {
  * {kind: 'test', scope: 'all'}, {kind: 'test', path} (a folder or a file: its tests),
  * {kind: 'test', path, method}, {kind: 'test', tests: [{className, method?, module?|file?}]}.
  */
-export function plan(root, job, extraArgs = '') {
-  if (job.tool === 'gradle') return planGradle(root, job, extraArgs);
+export function plan(root, job, extraArgs = '', ctx = {}) {
+  if (job.tool === 'gradle') return planGradle(root, job, extraArgs, ctx);
   const base = ['-B', '-ntp', ...splitArgs(extraArgs), ...optionArgs(job.options, job.kind)];
   if (job.kind === 'goals') {
     const goals = splitArgs(job.goals);
@@ -378,8 +386,11 @@ export function plan(root, job, extraArgs = '') {
     // with the integration tests: up to verify (Failsafe's goals run there)
     if (job.scope === 'all-it') return { reactor, args: [...base, 'verify', ...testArgs], modules: [], planned: [], label: 'All tests incl. integration', runs: { unit: true, it: true } };
     if (job.scope === 'all' || abs === reactor) return { reactor, args: [...base, 'test', ...testArgs], modules: [], planned: [], label: 'All tests', runs: { unit: true } };
-    const found = testsIn(root, abs);
-    if (!found.length) throw httpError(400, `no tests in ${path.relative(root, abs) || 'the project'} (JUnit @Test or Spock specifications under src/test)`);
+    const found = testsIn(root, abs, ctx);
+    // a folder: the build finds its tests (by their package)
+    const byPattern = !job.method && fs.statSync(abs).isDirectory() && folderPlan(root, abs, found, base, testArgs, job);
+    if (byPattern) return byPattern;
+    if (!found.length) throw httpError(400, `no tests in ${path.relative(root, abs) || 'the project'} (JUnit, TestNG or Spock tests under src/test)`);
     tests = found.map((t) => ({ ...t, method: job.method || null }));
     const rel = path.relative(root, abs);
     label = job.method ? `${simple(tests[0].className)}.${featureOf(job.method)}` : fs.statSync(abs).isDirectory() ? `Tests in ${rel}` : simple(tests[0].className);
@@ -406,8 +417,47 @@ export function plan(root, job, extraArgs = '') {
     args: [...base, 'verify', ...pl, `-Dtest=${units.length ? testFilter(units) : 'NoSuchTest'}`, `-Dit.test=${testFilter(its)}`, ...testArgs, '-Dfailsafe.failIfNoSpecifiedTests=false'],
   };
 }
-/** A job for Gradle: what plan() does for Maven (the tests found the same way). */
-function planGradle(root, job, extraArgs) {
+/**
+ * A folder's tests for Maven, by their package: -Dtest with the package's path and every class
+ * below it (com/shop, then **, then *: the comment cannot spell the pattern),
+ * with -pl its modules. Its integration tests (Failsafe's includes, by name, in modules that
+ * declare Failsafe): verify, -Dit.test with those includes under the package, and Surefire's
+ * filter leaves them out. null when that cannot be said as patterns (Failsafe's includes as
+ * %regex, modules with and without Failsafe together): then the classes found run by name.
+ */
+function folderPlan(root, abs, found, base, testArgs, job) {
+  const srcs = testSourcesIn(abs);
+  if (!srcs.length) return null;
+  const modules = [...new Set(srcs.map((f) => moduleOf(root, f)).filter(Boolean))];
+  const reactor = reactorOf(root, modules[0] || abs);
+  if (!reactor) return null;
+  const tr = testRootOf(abs);
+  const prefix = tr?.lang ? tr.pkg : '';
+  const all = prefix ? `${prefix}/**/*` : '**/*';
+  const fsOf = new Map(modules.map((m) => [m, failsafeOf(root, m, job.options?.profiles || [])]));
+  const isIt = (f, cls) => isIntegrationTest(fsOf.get(moduleOf(root, f)), cls);
+  const mods = modules.filter((m) => m !== reactor);
+  const pl = mods.length ? ['-pl', mods.map((m) => path.relative(reactor, m)).join(','), '-am'] : [];
+  const planned = found.map((t) => ({ className: t.className, method: null, module: t.module, ...(isIt(t.file, t.className) ? { it: true } : {}) }));
+  const label = `Tests in ${path.relative(root, abs)}`;
+  const its = srcs.filter((f) => isIt(f, classOfFile(f)));
+  if (!its.length) return { reactor, modules, label, planned, runs: { unit: true }, args: [...base, 'test', ...pl, `-Dtest=${all}`, ...testArgs] };
+  if (modules.some((m) => !fsOf.get(m).configured)) return null;
+  const pat = (x) => /^\*\*\/([^/%]+?)(?:\.java|\.class|\.groovy|\.kt)?$/.exec(x)?.[1] || null;
+  const uniq = (xs) => [...new Set(xs)];
+  const inc = uniq(modules.flatMap((m) => fsOf.get(m).includes)).map(pat);
+  const exc = uniq(modules.flatMap((m) => fsOf.get(m).excludes)).map(pat);
+  if (!inc.length || inc.some((x) => !x) || exc.some((x) => !x)) return null;
+  const units = srcs.length > its.length;
+  const unitFilter = units ? [all, ...inc.map((x) => `!**/${x}`)].join(',') : 'NoSuchTest';
+  const itFilter = [...inc.map((x) => (prefix ? `${prefix}/**/${x}` : `**/${x}`)), ...exc.map((x) => `!**/${x}`)].join(',');
+  return {
+    reactor, modules, label, planned, runs: { unit: units, it: true },
+    args: [...base, 'verify', ...pl, `-Dtest=${unitFilter}`, `-Dit.test=${itFilter}`, ...testArgs, '-Dfailsafe.failIfNoSpecifiedTests=false'],
+  };
+}
+/** A job for Gradle: what plan() does for Maven (a folder's tests by their package, the others found the same way). */
+function planGradle(root, job, extraArgs, ctx = {}) {
   const opts = { extraArgs: splitArgs(extraArgs) };
   const where = path.resolve(root, (job.kind === 'goals' ? job.module : job.path) || job.tests?.[0]?.module || (job.tests?.[0]?.file ? path.dirname(job.tests[0].file) : '.'));
   if (!inside(root, where)) throw httpError(400, 'outside the project');
@@ -434,8 +484,22 @@ function planGradle(root, job, extraArgs) {
       p.modules = [where];
       return p;
     }
-    const found = testsIn(root, where);
-    if (!found.length) throw httpError(400, `no tests in ${path.relative(root, where) || 'the project'} (JUnit @Test or Spock specifications under src/test)`);
+    const found = testsIn(root, where, ctx);
+    // a folder: the build finds its tests, by the package (--tests 'com.shop.*') in its source set's task
+    const tr = !job.method && fs.statSync(where).isDirectory() ? testRootOf(where) : null;
+    const project = tr && isGradleProject(root, tr.moduleDir) ? tr.moduleDir : null;
+    if (project) {
+      const pp = projectPath(buildRoot, project);
+      const task = tr.set === 'integrationTest' ? 'integrationTest' : 'test';
+      const lbl = `Tests in ${path.relative(root, where)}`;
+      const p = tr.lang && tr.pkg
+        ? gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, tests: [{ className: `${tr.pkg.replace(/\//g, '.')}.*`, module: project, task }], label: lbl })
+        : gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, tasks: [pp === ':' ? `:${task}` : `${pp}:${task}`], label: lbl });
+      p.modules = [project];
+      p.planned = found.map((t) => ({ className: t.className, method: null, module: t.module, ...(task === 'integrationTest' ? { it: true } : {}) }));
+      return p;
+    }
+    if (!found.length) throw httpError(400, `no tests in ${path.relative(root, where) || 'the project'} (JUnit, TestNG or Spock tests under src/test)`);
     tests = found.map((t) => ({ ...t, module: t.module || buildRoot, method: job.method ? featureOf(job.method) : null, task: testTaskOf(t.module || buildRoot, { file: t.file }) }));
     label = job.method ? `${simple(tests[0].className)}.${featureOf(job.method)}` : fs.statSync(where).isDirectory() ? `Tests in ${path.relative(root, where)}` : simple(tests[0].className);
   }
@@ -541,8 +605,9 @@ export function shellLine(cmd, cwd, javaHome = '') {
 // ------------------------------------------------------------------ a job
 export class Maven {
   /** `send(ev)`: to the pages. `settings()`: the Build settings now ({maven, javaHome, args}). */
-  constructor({ root, send, settings = () => ({}) }) {
+  constructor({ root, send, settings = () => ({}), index = () => null }) {
     this.root = root;
+    this.index = index;
     this.send = send;
     this.settings = settings;
     this.job = null;
@@ -570,14 +635,14 @@ export class Maven {
     request = { ...request, tool };
     const javaHome = s.javaHome ? s.javaHome.replace(/^~(?=\/|$)/, os.homedir()) : '';
     if (tool === 'gradle') {
-      const p = plan(this.root, request, s.gradleArgs);
+      const p = plan(this.root, request, s.gradleArgs, { index: this.index() });
       const g = findGradle(p.reactor, s.gradle);
       if (g.problem) throw httpError(400, g.problem);
       // --continue: the other projects' tests also run when one project's fail
       const cmd = [...g.cmd, ...(request.kind === 'test' ? ['--continue'] : []), ...p.args];
       return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn: g, debugPorts: p.debugPorts || [] };
     }
-    const p = plan(this.root, request, s.args);
+    const p = plan(this.root, request, s.args, { index: this.index() });
     const mvn = findMaven(p.reactor, s.maven);
     if (mvn.problem) throw httpError(400, mvn.problem);
     // Debug: the test JVM waits for the debugger on its port (server/debug.js attaches). Surefire's

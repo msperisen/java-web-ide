@@ -468,12 +468,32 @@ or JVM test suite of that name) run with the project's `integrationTest` task in
 - **Compile** (⌘F9, `mvn test-compile`): main and test code. Each compile error (javac in any
   language, Groovy) goes to *Problems* (tagged `maven`) and into the editor as a marker, linked to
   its line; they stay until the next build.
-- **Run tests**: ▶ *Run* above a test class and above each of its tests (JUnit `@Test`,
-  `@ParameterizedTest`, …; Spock features, `def "…"()`), ⌃⇧R for the test at the cursor (or the
-  file's, above the first), the project tree's menu for a folder or a module (*Maven: Run Tests
-  in '…'*) or a test file, *Run All Tests*. A folder runs the test classes in it, only in their
-  modules (`-pl <modules> -am -Dtest=…`), not the tests of the modules they need; one test runs
-  as `-Dtest=Class#method`. After a run, ▶ turns into ✓ or ✗.
+- **Run tests**: ▶ *Run* above a test class and above each of its tests, ⌃⇧R for the test at
+  the cursor (or the file's, above the first), the project tree's menu for a folder or a module
+  (*Maven: Run Tests in '…'*) or a test file, *Run All Tests*. One test runs as
+  `-Dtest=Class#method`. After a run, ▶ turns into ✓ or ✗.
+- **Which classes are tests**: by the class hierarchy, not by names. With
+  [cafebabe](#language-server-jdtls-or-cafebabe) as the language server (once it has imported the
+  project), cafebabe says (`cafebabe/tests`: it knows the classpath, so a base class in a jar
+  counts too). Otherwise (jdtls, no language server, cafebabe still importing) the IDE's own index
+  of the project's Java and Groovy files does:
+  - **Spock**: a class whose hierarchy reaches `spock.lang.Specification`, whatever its name and
+    its base class's (`LoanChecks extends IntegrationBase extends Specification`); its features
+    are the methods named by a string or with Spock's blocks (`def approves() { expect: … }`), not
+    `setup()` and the like.
+  - **JUnit, TestNG**: methods with `@Test`, `@ParameterizedTest`, `@RepeatedTest`,
+    `@TestFactory`, `@TestTemplate`, or with an annotation of the project that carries one;
+    test methods inherited from a class above it (`JpaRepoCheck extends AbstractRepoTest`);
+    `@Nested` classes (they run with their outer class); TestNG's `@Test` on the class; JUnit 3
+    (`extends TestCase`, `test…()`).
+  - **Abstract test classes** show *▶ Run … in…*: their tests run in the classes that extend
+    them (the only one, or pick one or all).
+  - Only under `src/test` (and Gradle's `src/integrationTest`). Without cafebabe, a class whose
+    tests all come from a jar's base class has no ▶ in the editor; a folder run still runs it.
+- **A folder's tests**: the build finds them, by the folder's package: `mvn test -pl <its modules>
+  -am -Dtest=com/shop/**/*` (above the packages `**/*`; Gradle: `--tests 'com.shop.*'` in the
+  source set's task, or the task itself), so what runs is what Surefire, Failsafe or Gradle take
+  for a test, by the compiled classes. Not the tests of the modules they need.
 - **Integration tests** (Failsafe) run and debug like the others, Spock specs too. A test class
   is Failsafe's when the module's build has maven-failsafe-plugin (its pom, a parent pom in the
   project, or a profile that is on in the Maven panel) and the class matches its `<includes>`
@@ -483,8 +503,10 @@ or JVM test suite of that name) run with the project's `integrationTest` task in
   build, an `*IT` class runs with Surefire. Integration tests run up to `verify`, with the same
   filter syntax as `-Dtest`: `mvn verify -Dit.test=svc.LoanIT#approves a loan -Dtest=NoSuchTest
   -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false
-  -Dmaven.test.failure.ignore=true`. A selection of both kinds (a folder, *Rerun Failed*) runs
-  both filters in one `verify` (`-Dtest=<the others>`). *Run All Tests* stays `mvn test`; *All
+  -Dmaven.test.failure.ignore=true`. A selection of both kinds (*Rerun Failed*) runs both
+  filters in one `verify` (`-Dtest=<the others>`); a folder with both turns Failsafe's includes
+  into patterns under its package (`-Dit.test=svc/**/*IT,…` and `-Dtest=svc/**/*,!**/*IT,…`), or,
+  when they are `%regex[…]` or only some of its modules have Failsafe, runs the classes found. *Run All Tests* stays `mvn test`; *All
   Tests incl. Integration* (the Build window's *+ Integration*, the project's menu, the commands)
   runs `mvn verify` (Gradle: `test integrationTest`).
 - **The results**: the run's test classes as a tree, each with its tests, green ✓, red ✗,

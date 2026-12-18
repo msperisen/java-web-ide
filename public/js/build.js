@@ -6,8 +6,8 @@
 // names in any output link to the code. In test files, ▶ Run above the class and each test.
 
 import { api } from './api.js';
-import { h, toast, debounce, basename, splitter, localGet, localSet, contextMenu, copyText } from './util.js';
-import { findTests, testAt } from './test-finder.js';
+import { h, toast, debounce, basename, splitter, localGet, localSet, contextMenu, copyText, esc } from './util.js';
+import { fromCafebabe, allClasses, testAt } from './test-finder.js';
 import { logFind } from './log-find.js';
 
 const ICON = { passed: '✓', failed: '✗', error: '✗', skipped: '⊘', running: '●', pending: '○', stopped: '■' };
@@ -30,6 +30,12 @@ export class Build {
     this.open = new Set(); // classes unfolded in the tree
     this.where = new Map(); // fqcn -> {path, line} | null
     this.lensChanged = new monaco.Emitter();
+    this.testsCache = new WeakMap(); // model -> {version, at, promise}: its tests (testsOf)
+    // what is a test may change when cafebabe has imported the project or the index is built
+    const fresh = () => { this.testsCache = new WeakMap(); this.lensChanged.fire(); };
+    ide.lsp?.on('ready', fresh);
+    ide.lsp?.on('reset', fresh);
+    ide.socket?.on('index', (m) => { if (m.stats) fresh(); });
     this.view = document.getElementById('bview-maven');
     this.redraw = debounce(() => this.draw(), 120);
     this.redrawOut = debounce(() => this.drawOutput(), 150);
@@ -181,18 +187,74 @@ export class Build {
     return this.runTests(failed);
   }
   stop() { return api.post('/api/build/stop').catch((e) => toast(e.message, 'error')); }
+  // ------------------------------------------------------------------ which classes are tests
+  /** Is cafebabe the language server, with the project imported, and has it this file? */
+  cafebabeHas(model) {
+    const lsp = this.ide.lsp;
+    return !!lsp?.ready && lsp.status?.server === 'cafebabe' && lsp.isSynced(model);
+  }
+  /**
+   * The tests of an editor's file (test-finder.js has their shape): cafebabe's (cafebabe/tests)
+   * when it can say, else the server's (by the class hierarchy in its index). Kept per version
+   * of the text, for a few seconds (other files change what is a test too).
+   */
+  testsOf(model) {
+    const rel = this.ide.editors.relOf(model.uri);
+    if (!rel || !/\.(java|groovy)$/.test(rel)) return Promise.resolve([]);
+    const v = model.getVersionId();
+    const hit = this.testsCache.get(model);
+    if (hit && hit.version === v && Date.now() - hit.at < 10000) return hit.promise;
+    const promise = (async () => {
+      if (this.cafebabeHas(model)) {
+        try { return fromCafebabe(await this.ide.lsp.request('cafebabe/tests', { uri: model.uri.toString() })); } catch { /* the server's then */ }
+      }
+      return (await api.post('/api/tests/file', { path: rel, text: model.getValue() })).classes || [];
+    })().catch(() => []);
+    this.testsCache.set(model, { version: v, at: Date.now(), promise });
+    return promise;
+  }
+  /**
+   * Runs (or debugs) the tests of an abstract test class (`cls`, its `method`: one of them) in
+   * the classes that extend it: the only one, else the user picks (or all of them).
+   */
+  async runAbstract(model, cls, method = null, debug = false) {
+    let runners = [];
+    try {
+      runners = this.cafebabeHas(model)
+        ? (await this.ide.lsp.request('cafebabe/testClasses', { uri: model.uri.toString(), type: cls.className })).map((r) => ({ name: r.name, className: r.class, file: r.file }))
+        : (await api.post('/api/tests/runners', { className: cls.className })).runners.map((r) => ({ name: r.name, className: r.className, file: r.path }));
+    } catch (e) { return toast(e.message, 'error'); }
+    if (!runners.length) return toast(`${cls.name} is abstract, and no test class extends it`);
+    const go = (list) => this.runTests(list.map((r) => ({ className: r.className, method, file: r.file })), debug);
+    if (runners.length === 1) return go(runners);
+    const what = method ? `${cls.name}.${method}` : cls.name;
+    const items = [
+      { label: esc(`All ${runners.length} classes`), hint: esc(`${debug ? 'Debug' : 'Run'} ${what} in each`), text: 'all', run: () => go(runners) },
+      ...runners.map((r) => ({ label: esc(r.name), hint: esc(r.className), text: r.className, run: () => go([r]) })),
+    ];
+    this.ide.dialogs.listPopup({
+      placeholder: `${debug ? 'Debug' : 'Run'} ${what} in…`,
+      tabs: [{ id: 'runners', title: `${cls.name} is abstract: run it in`, search: async (q) => items.filter((it) => !q || it.text.toLowerCase().includes(q.toLowerCase())) }],
+    });
+  }
+  /** Runs a class of testsOf() (or one of its methods); a nested class runs with its outer one, an abstract one in its subclasses. */
+  runClass(model, cls, method = null, debug = false) {
+    const top = cls.top || null;
+    if (top) return this.runTests([{ className: top.className, file: this.ide.editors.relOf(model.uri) }], debug);
+    if (cls.abstract) return this.runAbstract(model, cls, method, debug);
+    return this.runTests([{ className: cls.className, method, file: this.ide.editors.relOf(model.uri) }], debug);
+  }
   /** The test at the editor's cursor (or its class), or the file's tests. */
-  runAtCursor(debug = false) {
+  async runAtCursor(debug = false) {
     const ed = this.ide.editors;
-    const tab = ed.active;
     const model = ed.editor.getModel();
     const rel = model && ed.relOf(model.uri);
     if (!rel) return toast('Not a file of this project');
-    const found = findTests(model.getValue(), rel);
-    if (!found) return toast('No tests in this file (JUnit @Test or a Spock specification under src/test)');
-    const m = testAt(found, ed.editor.getPosition().lineNumber);
-    void tab;
-    return this.runPath(rel, m ? m.name : null, debug);
+    const classes = await this.testsOf(model);
+    if (!classes.length) return toast('No tests in this file (JUnit, TestNG or Spock tests under src/test)');
+    const at = testAt(classes, ed.editor.getPosition().lineNumber);
+    if (!at) return this.runPath(rel, null, debug);
+    return this.runClass(model, at.cls, at.method?.name || null, debug);
   }
   runFileTests() {
     const ed = this.ide.editors;
@@ -226,30 +288,34 @@ export class Build {
   // ------------------------------------------------------------------ the editor: ▶ Run, markers on new models
   registerEditor() {
     monaco.editor.onDidCreateModel((m) => { const l = this.byUri?.get(m.uri.toString()); if (l) this.markersFor(m, l); });
-    monaco.editor.registerCommand('ide.runTest', (_a, rel, method, debug) => this.runPath(rel, method || null, !!debug));
+    // ▶ Run / Debug on a class or a test (a class of testsOf(), the model it is in)
+    monaco.editor.registerCommand('ide.runTest', (_a, model, cls, method, debug) => this.runClass(model, cls, method || null, !!debug));
     const provider = {
       onDidChange: this.lensChanged.event,
-      provideCodeLenses: (model) => {
-        const rel = this.ide.editors.relOf(model.uri);
-        const found = rel && findTests(model.getValue(), rel);
-        if (!found) return { lenses: [], dispose() {} };
-        const res = [...this.results.values()].find((r) => r.className === found.className);
-        const st = (name) => {
-          if (this.running && this.runningClass === found.className) return 'running';
-          if (!res) return null;
-          if (!name) return classStatus(res.tests);
-          const ts = res.tests.filter((t) => featureOf(t.name) === name || t.name === name);
-          return ts.length ? classStatus(ts) : null;
-        };
+      provideCodeLenses: async (model) => {
+        const classes = await this.testsOf(model);
         const title = (s, label) => (s === 'running' ? '$(sync~spin) Running…' : s === 'passed' ? `$(pass) ${label}` : s === 'failed' || s === 'error' ? `$(error) ${label}` : `$(play) ${label}`);
         const at = (line) => ({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 });
-        const lenses = [
-          { range: at(found.classLine), command: { id: 'ide.runTest', title: title(st(null), `Run ${found.simpleName}`), arguments: [rel, null] } },
-          { range: at(found.classLine), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [rel, null, true] } },
-        ];
-        for (const m of found.methods) {
-          lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: title(st(m.name), 'Run'), arguments: [rel, m.name] } });
-          lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [rel, m.name, true] } });
+        const lenses = [];
+        for (const c of allClasses(classes)) {
+          const nested = !!c.top;
+          const runs = c.top || c; // a nested class runs with its outer one
+          const res = [...this.results.values()].find((r) => r.className === runs.className);
+          const st = (name) => {
+            if (this.running && this.runningClass === runs.className) return 'running';
+            if (!res) return null;
+            if (!name) return classStatus(res.tests);
+            const ts = res.tests.filter((t) => featureOf(t.name) === name || t.name === name);
+            return ts.length ? classStatus(ts) : null;
+          };
+          const label = c.abstract ? `Run ${c.name} in…` : nested ? `Run ${runs.name}` : `Run ${c.name}`;
+          lenses.push({ range: at(c.line), command: { id: 'ide.runTest', title: title(c.abstract ? null : st(null), label), tooltip: c.abstract ? 'Abstract: its tests run in the classes that extend it' : undefined, arguments: [model, c, null] } });
+          lenses.push({ range: at(c.line), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [model, c, null, true] } });
+          if (nested) continue;
+          for (const m of c.methods) {
+            lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: title(c.abstract ? null : st(m.name), c.abstract ? 'Run in…' : 'Run'), arguments: [model, c, m.name] } });
+            lenses.push({ range: at(m.line), command: { id: 'ide.runTest', title: '$(debug-alt) Debug', arguments: [model, c, m.name, true] } });
+          }
         }
         return { lenses, dispose() {} };
       },
@@ -540,8 +606,8 @@ export class Build {
     const frame = t.trace && new RegExp(`at ${className.replace(/[.$]/g, '\\$&')}\\.[^(\\n]*\\([\\w$]+\\.\\w+:(\\d+)\\)`).exec(t.trace);
     if (frame) return this.ide.editors.open(w.path, { line: Number(frame[1]) });
     try {
-      const { text } = await api.read(w.path);
-      const found = findTests(text, w.path);
+      const { classes } = await api.post('/api/tests/file', { path: w.path });
+      const found = allClasses(classes).find((c) => c.className === className) || allClasses(classes)[0];
       const name = featureOf(t.name);
       const m = found?.methods.find((x) => x.name === name) || found?.methods.find((x) => x.name.includes('#') && unrolled(x.name).test(name));
       this.ide.editors.open(w.path, { line: m?.line || w.line || 1 });

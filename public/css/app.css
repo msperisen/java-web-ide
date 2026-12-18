@@ -414,6 +414,21 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-who { color: var(--fg-dim); font-size: 11px; text-transform: lowercase; margin-top: 4px; }
 .ai-error { color: var(--err); white-space: pre-wrap; font-size: 12.5px; border-left: 2px solid var(--err); padding: 2px 8px; margin: 4px 0; }
 .ai-note { color: var(--fg-dim); font-style: italic; font-size: 12px; }
+/* a harness's question (a permission) */
+.ai-ask { border: 1px solid var(--warn, #c9a227); border-left-width: 3px; border-radius: 6px; padding: 6px 8px; margin: 6px 0; font-size: 12.5px; background: color-mix(in srgb, var(--warn, #c9a227) 8%, transparent); }
+.ai-ask-head { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.ai-ask-icon { font-weight: 700; color: var(--warn, #c9a227); width: 12px; text-align: center; flex: none; }
+.ai-ask-detail { margin: 5px 0 3px; padding: 4px 6px; max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 11.5px; background: var(--bg); border-radius: 4px; }
+.ai-ask-reason { font-size: 11.5px; margin-bottom: 3px; word-break: break-all; }
+.ai-ask-buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+.ai-ask-buttons button { font-size: 12px; padding: 2px 9px; border: 1px solid var(--border-soft); border-radius: 5px; }
+.ai-ask-buttons button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg, #fff); }
+.ai-ask.sent .ai-ask-buttons { opacity: .5; pointer-events: none; }
+.ai-ask.done { border: none; background: none; padding: 1px 0; margin: 3px 0; display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+.ai-ask.done code { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ai-ask.done.allowed .ai-ask-icon { color: var(--ok, #3fa34d); }
+.ai-ask.done.denied .ai-ask-icon { color: var(--err); }
+#toast .t.t-action { cursor: pointer; pointer-events: auto; }
 .ai-tool { font-size: 12px; margin: 3px 0; border-radius: 5px; }
 .ai-tool-head { display: flex; align-items: baseline; gap: 6px; color: var(--fg-muted); padding: 1px 4px; border-radius: 4px; overflow: hidden; white-space: nowrap; }
 .ai-tool-head.can-open { cursor: pointer; }

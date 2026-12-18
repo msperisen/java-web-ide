@@ -343,6 +343,7 @@ app.post('/api/ai/run', route(async (req) => {
   return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: b.mode, session: b.session || null, prompt, cwd }, (ev, run) => broadcast({ type: 'ai', run, ev }));
 }));
 app.post('/api/ai/stop', route((req) => ({ ok: AI.stop(String(req.body.run || '')) })));
+app.post('/api/ai/permission', route((req) => AI.answer(String(req.body.run || ''), String(req.body.question || ''), req.body.answer == null ? null : String(req.body.answer))));
 app.get('/api/ai/run', route((req) => AI.events(String(req.query.id || '')) || { gone: true }));
 app.get('/api/ai/plans', route(() => AI.plans(ws.root)));
 app.post('/api/ai/coordinator', route(async (req) => {
@@ -395,10 +396,10 @@ app.post('/api/mr/ai', gitRoute(async (repo, b) => {
     // what was reviewed: the MR as pushed (its head), or the working tree on top of it
     if (task === 'review') {
       const reviewed = { scope: local ? 'local' : 'pushed', head: code.failed ? mr.sha?.head || null : code.head, base: code.base || mr.sha?.base || null, viaApi: !!code.failed, local: ls };
-      return { ...(await AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }))), reviewed };
+      return { ...(await AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo, interactive: false }, (ev, run) => broadcast({ type: 'ai', run, ev }))), reviewed };
     }
   }
-  return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo }, (ev, run) => broadcast({ type: 'ai', run, ev }));
+  return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo, interactive: false }, (ev, run) => broadcast({ type: 'ai', run, ev }));
 }));
 app.post('/api/ai/extract', route((req) => {
   const v = AI.extractJson(String(req.body.text || ''));

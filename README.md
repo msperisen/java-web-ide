@@ -217,10 +217,25 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   `~/.config/atf/config.toml`), Codex's configured model, `opencode models` / `pi --list-models`
   and Copilot's `copilot help config` (the models listed under its `model` setting), and
   *Other…* to type any model id.
-- **Mode**: *Ask* only reads (Claude Code `--permission-mode plan`, Codex `read-only` sandbox,
-  opencode's `plan` agent, pi with read tools only, Copilot without write and shell); *Agent*
-  may edit files and run commands (`acceptEdits`, `workspace-write`, `build`, all tools). Files
-  it changes reload in the editor and the tree.
+- **Mode**: *Default* (new chats) passes no permission settings: the harness's own apply
+  (Claude Code's `settings.json` rules and default mode, Codex's `config.toml`, opencode's
+  agent and `permission` config, Copilot's rules, pi's tools). *Ask* only reads (Claude Code
+  `--permission-mode plan`, Codex `read-only` sandbox, opencode's `plan` agent, pi with read
+  tools only, Copilot without write and shell); *Agent* may edit files and run commands
+  (`acceptEdits`, `workspace-write`, `build`, Copilot's `--allow-all-tools`). Files it changes
+  reload in the editor and the tree.
+- **Permissions**: whatever the harness's settings say to ask about, it asks in the chat: what it
+  wants to do (the command, the file, the URL) with *Allow once*, *For this chat* (e.g. all
+  `npm` commands, or all file changes, for the rest of the chat; kept while the IDE's server
+  runs), *Always* where the harness can save a rule (Claude Code: a rule in the project's
+  `.claude/settings.local.json`; Codex: an exec-policy rule; ACP agents: their own) and
+  *Deny* (the harness is told, and goes on without it). The answer stays as one line in the
+  answer. A question that comes while the chat is not in view shows a message (click: the
+  chat). The harness waits for the answer; *Stop* ends the run. For this the IDE talks to
+  Claude Code (`--input-format stream-json --permission-prompt-tool stdio`), Codex
+  (`codex app-server`), opencode (`opencode acp`) and Copilot CLI (`copilot --acp`) while they
+  work; pi has no permission questions (it runs its tools without asking). AI reviews of merge
+  requests are not asked: what they would ask about is denied.
 - **Context**, chosen per chat with the chips over the input (or in ⚙): the current file and
   the cursor's line, the selection, the list of open files, the local changes (git diff).
   *AI: Add Selection to Chat* (editor menu) pins a selection to the next message. *Runs in*:
@@ -236,8 +251,8 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected
   lines in a box under them; the answer's code can *Replace selection* (⌘Z undoes it), and
   *Open in Chat* carries the conversation to the panel.
-- A chat stays with its harness (follow-ups resume the harness's session: `--resume`,
-  `exec resume`, `--session`) or its plan; another harness or plan starts a new chat. Chats are
+- A chat stays with its harness (follow-ups resume the harness's session: Claude Code
+  `--resume`, Codex `thread/resume`, ACP `session/load`, pi `--session`) or its plan; another harness or plan starts a new chat. Chats are
   kept in the browser, per folder (☰ lists them). A reload keeps a running answer coming.
 
 Your own harnesses, or changes to the built-in ones, in `~/.config/java-web-ide/ai.json`
@@ -252,15 +267,16 @@ Your own harnesses, or changes to the built-in ones, in `~/.config/java-web-ide/
     "pi": { "disabled": true } } }
 ```
 
-`args` placeholders: `{prompt}`, `{model}`, `{thinking}`, `{session}`, `{mode}` (`ask` |
-`agent`); one that is empty drops itself and the flag before it. `parse`: `claude`, `codex`,
+`args` placeholders: `{prompt}`, `{model}`, `{thinking}`, `{session}`, `{mode}` (`default` |
+`ask` | `agent`); one that is empty drops itself and the flag before it. A harness of your own
+(`args`) runs once per message with the prompt in its arguments, so it cannot ask; `extraArgs`
+on a built-in one keeps its protocol. `parse`: `claude`, `codex`,
 `opencode`, `pi` (their JSON output) or `text` (the output as it comes). The harness runs as the
 IDE's server user, in the chosen folder, with its own login, settings and permission rules,
-without ATF's agent variables (it is no plan's agent). pi and Copilot are wired as their
-documentation describes but were not tried here. Copilot's session id is chosen by the IDE
-(`--session-id`, then `--resume`): when a chat's first message fails before Copilot answers
-anything, the chat forgets that id, so the next message starts a new session instead of
-resuming one Copilot never saved.
+without ATF's agent variables (it is no plan's agent). A session that cannot be resumed
+(Codex, ACP) is replaced by a new one, and the chat says so. opencode's background server keeps
+the last model and mode chosen as the default of its next sessions: a model or mode the IDE
+sets for a message is put back when it ends.
 
 **Merge requests** – *Merge Requests*, the second button on the stripe at the right edge (beside *AI Chat*; one of
 the two is shown at a time): the merge requests of the repository's GitLab (gitlab.com or a
@@ -596,6 +612,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
+| `POST /api/ai/permission` | `{run, question, answer}` (an option's id, `chat`, or `null`: cancel) | `{ok}`; the answer as a `permission` event of the run (409: answered already) |
 | `GET /api/mr/changes` · `GET /api/mr/file` | `{repo, number}` · `{repo, sha, path}` | the MR's files and diff from the API (git could not fetch them) · a file at its base or head commit |
 | `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |
 | `POST /api/mr/fetch` · `GET /api/mr/draft` · `POST /api/mr/create` | `{repo, number}` · `{repo, target?}` · `{repo, source, target, title, description, draft}` | its code as `refs/ide/mr/<n>`: `{base, head, ref}` · what a new MR from the branch starts with · the new MR |
@@ -645,8 +662,10 @@ The server can read and **write** files, so by default it:
 With `IDE_TOKEN` set, every request (pages included) also needs the header `X-IDE-Token`: the
 mode the atf-web workspace starts it in, behind atf-web's sign-in.
 
-The AI chat starts agent harnesses as the server's user: in *Agent* mode they change files and
-run commands as their own permission rules allow. *Ask* mode asks them to only read.
+The AI chat starts agent harnesses as the server's user: in *Default* mode with their own
+permission rules, in *Agent* mode allowed to change files and run commands, in *Ask* mode to
+only read; whatever else they want to do, they ask in the chat, and anyone who can use the IDE
+can answer.
 Merge requests: what the IDE posts (comments, replies, a new MR) it posts with your login, and
 only when you click to; the AI's work on an MR is never posted by itself.
 

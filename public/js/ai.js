@@ -11,6 +11,7 @@ import { api } from './api.js';
 import { CopilotUsage } from './copilot-usage.js';
 import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac } from './util.js';
 import { renderMarkdown } from './markdown.js';
+import { InputHistory, sentMessages } from './chat-history.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -76,8 +77,24 @@ export class AI {
     this.head = h('div', { class: 'tw-header ai-head' });
     this.settingsEl = h('div', { class: 'ai-settings', hidden: true });
     this.msgs = h('div', { class: 'ai-msgs', tabindex: '-1' });
-    this.input = h('textarea', { class: 'ai-input', rows: 3, placeholder: 'Ask about the code, or what to change…  (⏎ send, ⇧⏎ new line)', spellcheck: 'false' });
+    this.input = h('textarea', { class: 'ai-input', rows: 3, placeholder: 'Ask about the code, or what to change…  (⏎ send, ⇧⏎ new line, ↑ your earlier messages)', spellcheck: 'false' });
+    // ↑ / ↓: your earlier messages, of every chat of this folder (chat-history.js)
+    this.inputHistory = new InputHistory(() => sentMessages(this.chats));
     this.input.addEventListener('keydown', (e) => {
+      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing) {
+        const v = this.input.value;
+        const next = e.key === 'ArrowUp'
+          ? this.inputHistory.up(v, !v.slice(0, this.input.selectionStart).includes('\n'))
+          : this.inputHistory.down(v, !v.slice(this.input.selectionEnd).includes('\n'));
+        if (next !== null) {
+          e.preventDefault();
+          this.input.value = next;
+          this.input.setSelectionRange(next.length, next.length);
+          this.autosize();
+          this.input.scrollTop = this.input.scrollHeight;
+        }
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.sendFromInput(); }
       if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.editor.focus(); }
     });
@@ -223,6 +240,7 @@ export class AI {
     let c = this.chat();
     if (!c || (c.messages.length && !this.sameTarget(c.target, target))) c = this.newChat({ show: false });
     this.input.value = '';
+    this.inputHistory.reset();
     this.autosize();
     const ctx = this.context();
     this.pinned = null;

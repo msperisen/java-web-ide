@@ -304,7 +304,11 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   folds each run of them into one line ("▸ 3 steps · Read, Grep, Edit", a click opens it), or
   hides them, leaving only the answers. Code blocks: *Copy*, *Insert* at the cursor.
 - **The input** grows with its text; drag the line above it to give it a height of its own
-  (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
+  (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line. ↑ in the
+  empty input shows your last message, ↑ again the one before, ↓ the next (past the newest the
+  input is empty again), as in a shell: to send one again, changed or not, or look back. Your
+  messages of every chat of this folder, by time. Changed, a message is yours (the arrows move
+  the cursor); in one of several lines ↑ goes on from its first line, ↓ from its last.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected
   lines in a box under them; the answer's code can *Replace selection* (⌘Z undoes it), and
   *Open in Chat* carries the conversation to the panel.

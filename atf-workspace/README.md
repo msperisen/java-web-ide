@@ -7,13 +7,13 @@ Groovy index, find in files) on **any folder on disk**: an ATF project, a plan's
 worktree, or any other project. Files are edited **in place**.
 
 ```
-┌ atf-web ─ [Cockpit] [Files] [Kubernetes] [Shells] [☕ IDE] ──────────────── ⌘K ─┐
-│ ● T1 · java-web-ide  ● demo-services  + Open folder        …/T1-…/java-web-ide >_ │
+┌ atf-web ─ [Cockpit] [Files] [Kubernetes] [Shells] [IDE] ──────────────────── ⌘K ─┐
+│ ● T1 · java-web-ide  ● demo-services  + Open folder       …/T1-…/java-web-ide >_ │
 │ ┌──────────────────────────────────────────────────────────────────────────────┐ │
 │ │  java-web-ide (iframe, /app/java-ide/i/<id>/)                                │ │
 │ │  project tree │ tabs │ Monaco editor  (jdtls through atf-web's proxy)        │ │
 │ └──────────────────────────────────────────────────────────────────────────────┘ │
-├ terminal panel: coordinators, agents, shells ───────────────────────────────────┤
+├ terminal panel: coordinators, agents, shells ────────────────────────────────────┤
 ```
 
 ## Install
@@ -120,16 +120,16 @@ how many idle minutes an IDE stops (default 30), how many IDEs run at most (defa
 ## How it works
 
 ```
-browser                         atf-web (one process)                     children
-───────                         ─────────────────────                     ────────
+browser                         atf-web (one process)                       children
+───────                         ─────────────────────                       ────────
 client.mjs ── atf.fetch ──────► /api/ws/java-ide/<route>  (server.mjs: default export)
   │                                   instances · open · stop · places · folders · home · symbols
-  │                                                                  fork ┌─────────────────────┐
-  └ iframe /app/java-ide/i/<id>/ ► /app/java-ide/… (server.mjs: export app)  │ node server/index.js │
+  │                                                                  fork   ┌──────────────────────┐
+  └ iframe /app/java-ide/i/<id>/ ► /app/java-ide/… (server.mjs: export app) │ node server/index.js │
        pages, /api/*, WebSocket ws    atf.proxy → 127.0.0.1:<port>  ──────► │ <dir> --port 0       │
-                                      + X-IDE-Token, without atf's cookie    │ --fixed-root          │
-                                                                             │ IDE_TOKEN=<random>    │
-                                                                             └── jdtls (per folder) ─┘
+                                      + X-IDE-Token, without atf's cookie   │ --fixed-root         │
+                                                                            │ IDE_TOKEN=<random>   │
+                                                                            └─ jdtls (per folder) ─┘
 ```
 
 1. **One IDE per folder.** `server.mjs` starts `../server/index.js <dir> --port 0

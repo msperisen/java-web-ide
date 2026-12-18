@@ -597,13 +597,13 @@ applies from the next run.
 │ editors.js   Monaco instance, models, tabs, history      │                │ workspace.js safe fs access,  │
 │ tree.js      project view                                │                │              tree, watcher ───┼──▶ fs.watch (recursive)
 │ panels.js    Find/Usages/Hierarchy/Problems/Structure/   │                │ search.js    ripgrep / JS     │
-│              Endpoints tool windows                       │                │ indexer/     Java+Groovy      │
+│              Endpoints tool windows                      │                │ indexer/     Java+Groovy      │
 │ dialogs.js   Search Everywhere, Find in Files, …         │                │              tokenizer,parser,│
 │ intel.js     code-intelligence facade + Monaco providers │                │              ProjectIndex     │
 │   ├─ jdtls available & ready for this file? ──▶ LSP      │   WebSocket    │ lsp.js       JdtlsBridge ─────┼──▶ jdtls (stdio, LSP)
 │   └─ otherwise ──────────────────────────────▶ /api/index│ ◀────────────▶ │              (one process,    │
 │ lsp-client.js JSON-RPC over the socket, doc sync,        │   /ws          │               shared by tabs) │
-│               LSP⇄Monaco conversions                      │                └───────────────────────────────┘
+│               LSP⇄Monaco conversions                     │                └───────────────────────────────┘
 │ languages.js Groovy grammar, themes                      │
 └──────────────────────────────────────────────────────────┘
 ```

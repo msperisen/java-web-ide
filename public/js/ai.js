@@ -18,12 +18,19 @@ const DEFAULTS = {
   harness: null, // the first installed one
   models: {}, // per harness
   thinking: {}, // per harness
-  mode: 'ask',
+  mode: 'default', // MODES
   ctx: { file: true, selection: true, open: false, changes: false },
   cwd: 'root', // 'root' | 'repo' | 'project'
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
 };
+// what the harness may do; whatever its settings say to ask about, it asks in the chat
+export const MODES = [
+  { id: 'default', label: 'Default', title: 'The harness’s own permission settings (yours: e.g. Claude Code’s settings.json, Codex’s config.toml); it asks here for anything they do not allow' },
+  { id: 'ask', label: 'Ask', title: 'Reads only; it asks here for anything more' },
+  { id: 'agent', label: 'Agent', title: 'May change files and run commands; it asks here for anything more' },
+];
+const modeLabel = (id) => (MODES.find((x) => x.id === id) || MODES[0]).label;
 const MAX_CHATS = 40;
 const POLL_MS = 4000;
 const SPARK = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M10 2.5l1.7 4.6 4.6 1.7-4.6 1.7L10 15.1l-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M15.5 13l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>';
@@ -34,6 +41,8 @@ export class AI {
     this.ide = ide;
     this.root = ide.project.root;
     this.settings = { ...DEFAULTS, ...localGet('ai.settings', {}) };
+    // chats start with the harness's own permission settings (Ask was the default before)
+    if (!this.settings.modes2) { this.settings.mode = 'default'; this.settings.modes2 = true; }
     this.settings.ctx = { ...DEFAULTS.ctx, ...(this.settings.ctx || {}) };
     this.chats = localGet('ai.chats:' + this.root, []);
     this.chatId = localGet('ai.chat:' + this.root, null);
@@ -231,7 +240,7 @@ export class AI {
     const model = t.kind === 'harness' ? s.models[t.harness] || '' : '';
     const thinking = t.kind === 'harness' ? s.thinking[t.harness] || '' : '';
     const md = mode || s.mode;
-    const reply = { id: uid(), role: 'assistant', blocks: [], done: false, ts: Date.now(), meta: t.kind === 'harness' ? [hh?.title, model || 'default model', thinking, md === 'agent' ? 'Agent' : 'Ask'].filter(Boolean).join(' · ') : `${t.title} · coordinator` };
+    const reply = { id: uid(), role: 'assistant', blocks: [], done: false, ts: Date.now(), meta: t.kind === 'harness' ? [hh?.title, model || 'default model', thinking, modeLabel(md)].filter(Boolean).join(' · ') : `${t.title} · coordinator` };
     c.messages.push(user, reply);
     this.save();
     this.draw();
@@ -283,6 +292,8 @@ export class AI {
   }
   apply(c, m, ev) {
     applyEvent(m, ev, c);
+    if (ev.type === 'permission' && ev.options?.length && (!this.isOpen() || c.id !== this.chatId || document.hidden))
+      toast(`AI Chat asks: ${ev.tool ? ev.tool + ' — ' : ''}${ev.title || 'a permission'}`, 'info', 8000, { label: 'Show', run: () => { this.chatId = c.id; this.toggle(true); this.draw(); } });
     if (ev.type === 'done' && ev.code === 0 && m.blocks.some((b) => b.kind === 'tool' && /edit|write|patch|apply|file/i.test(b.name || ''))) this.ide.git?.refresh?.();
     this.save();
     if (this.isOpen() && c.id === this.chatId) this.drawMessage(c, m);
@@ -389,8 +400,12 @@ export class AI {
   open(ref) { this.ide.editors.open(ref.rel, ref.line ? { line: ref.line, endLine: ref.endLine || ref.line } : {}); }
   mdOpts(extra = {}) {
     const mr = this.chat()?.mr;
-    return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code),
+    return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), answer: (run, q, a) => this.answer(run, q, a), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code),
       fence: (lang, code) => (lang === 'mr-actions' && mr && this.ide.mr ? this.ide.mr.actionsEl(code, mr) : null), ...extra };
+  }
+  /** The person's answer to a harness's question (the server tells every page). */
+  answer(run, question, answer) {
+    api.post('/api/ai/permission', { run, question, answer }).catch((e) => toast(e.message, 'error'));
   }
   codeActions(code) {
     return [
@@ -456,7 +471,7 @@ export class AI {
     else if (t.kind === 'harness' && !hh?.available) lines.push(h('p', {}, `${hh ? hh.title + ' is' : 'No harness is'} not installed here. Pick another in ⚙.`));
     lines.push(h('p', {}, t.kind === 'coordinator'
       ? `Messages go to the coordinator of “${t.title || 'no plan'}” as your plan notes; its replies show here.`
-      : `Ask ${t.title || 'an agent'} about this code${this.settings.mode === 'agent' ? ', or tell it what to change: Agent mode lets it edit files and run commands' : ': Ask mode only reads'}.`));
+      : `Ask ${t.title || 'an agent'} about this code${this.settings.mode === 'agent' ? ', or tell it what to change: Agent mode lets it edit files and run commands' : this.settings.mode === 'ask' ? ': Ask mode only reads' : ', or tell it what to change: it may do what its own permission settings allow'}. Whatever needs your permission, it asks here.`));
     lines.push(h('p', { class: 'muted' }, `In the editor: ${isMac ? '⌘I' : 'Ctrl+I'} asks about the selection in place; the editor’s menu adds a selection to this chat.`));
     return h('div', { class: 'ai-empty' }, ...lines);
   }
@@ -481,8 +496,8 @@ export class AI {
     const busy = this.busy();
     const s = this.settings;
     const coord = this.targetNow().kind === 'coordinator';
-    const mode = h('select', { class: 'ai-mode', title: 'Ask: the agent only reads. Agent: it may change files and run commands.', disabled: coord, onchange: (e) => { s.mode = e.target.value; this.save(); this.drawHead(); } },
-      h('option', { value: 'ask', selected: s.mode === 'ask' }, 'Ask'), h('option', { value: 'agent', selected: s.mode === 'agent' }, 'Agent'));
+    const mode = h('select', { class: 'ai-mode', title: MODES.map((x) => `${x.label}: ${x.title}`).join('\n'), disabled: coord, onchange: (e) => { s.mode = e.target.value; this.save(); this.drawHead(); } },
+      ...MODES.map((x) => h('option', { value: x.id, selected: s.mode === x.id, title: x.title }, x.label)));
     const hh = this.harness();
     const model = coord ? h('span', { class: 'muted ai-model' }, 'the plan’s coordinator') : h('button', { class: 'ai-model', title: 'Model (⚙ for all settings)', onclick: (e) => this.modelMenu(e) }, (s.models[s.harness] || 'default model') + (s.thinking[s.harness] ? ` · ${s.thinking[s.harness]}` : ''), ' ▾');
     const send = busy
@@ -547,7 +562,7 @@ export class AI {
         levels.length
           ? row('Thinking', h('select', { onchange: (e) => { s.thinking[s.harness] = e.target.value; changed(); } }, h('option', { value: '' }, 'default'), ...levels.map((l) => h('option', { value: l, selected: s.thinking[s.harness] === l }, l))))
           : row('Thinking', h('span', { class: 'muted' }, s.harness === 'opencode' ? 'a model’s variant: provider/model#high' : 'not a setting of this harness')),
-        row('Mode', h('div', { class: 'ai-radios' }, radio('mode', 'ask', 'Ask', 'Reads only'), radio('mode', 'agent', 'Agent', 'May change files and run commands'))),
+        row('Mode', h('div', { class: 'ai-radios' }, ...MODES.map((x) => radio('mode', x.id, x.label, x.title)))),
       );
     } else {
       fields.push(row('Plan', plans.length
@@ -593,7 +608,7 @@ export class AI {
       return;
     }
     el.append(...renderBlocks(m, this.mdOpts()));
-    const status = !m.done ? (m.waiting ? `waiting for the coordinator${m.coordinator ? ' (' + m.coordinator + ')' : ''}…` : 'working…') : '';
+    const status = !m.done ? (m.waiting ? `waiting for the coordinator${m.coordinator ? ' (' + m.coordinator + ')' : ''}…` : m.blocks.some((b) => b.kind === 'ask' && !b.answered) ? 'waiting for your answer…' : 'working…') : '';
     el.append(h('div', { class: 'ai-meta' }, m.meta || '', status ? h('span', { class: 'ai-working' }, ' · ' + status) : '', m.usage?.cost ? ` · $${m.usage.cost.toFixed(3)}` : ''));
   }
   nearBottom() { return this.msgs.scrollHeight - this.msgs.scrollTop - this.msgs.clientHeight < 60; }
@@ -633,7 +648,15 @@ export function applyEvent(m, ev, c) {
     return;
   }
   if (ev.type === 'error') { m.blocks.push({ kind: 'error', text: ev.message }); return; }
-  if (ev.type === 'done') { m.done = true; m.usage = ev.usage || null; for (const b of m.blocks) if (b.kind === 'tool' && b.status === 'running') b.status = 'done'; }
+  if (ev.type === 'note') { m.blocks.push({ kind: 'note', text: ev.text }); return; }
+  if (ev.type === 'permission') {
+    let b = m.blocks.find((x) => x.kind === 'ask' && x.id === ev.id);
+    if (!b) m.blocks.push((b = { kind: 'ask', id: ev.id, run: m.run }));
+    for (const k of ['tool', 'title', 'detail', 'reason', 'keyLabel', 'options']) if (ev[k] !== undefined) b[k] = ev[k];
+    if ('answer' in ev) { b.answered = true; b.answer = ev.answer; b.by = ev.by; }
+    return;
+  }
+  if (ev.type === 'done') { m.done = true; m.usage = ev.usage || null; for (const b of m.blocks) { if (b.kind === 'tool' && b.status === 'running') b.status = 'done'; if (b.kind === 'ask' && !b.answered) { b.answered = true; b.answer = null; b.by = 'ended'; } } }
 }
 
 /** The blocks of an answer: its text (Markdown), its tool calls (one line each, opened on a click), errors. */
@@ -656,12 +679,44 @@ export function renderBlocks(m, opts) {
       if (b.who || b.label) out.push(h('div', { class: 'ai-who' }, [b.who, b.label].filter(Boolean).join(' · ')));
       out.push(renderMarkdown(b.text, opts));
     } else if (b.kind === 'tool') out.push(toolEl(b, opts));
+    else if (b.kind === 'ask') out.push(askEl(b, m, opts));
     else if (b.kind === 'error') out.push(h('div', { class: 'ai-error' }, b.text));
     else if (b.kind === 'note') out.push(h('div', { class: 'ai-note' }, b.text));
   }
   // nothing to show yet (or only hidden steps): it is working
   if (!m.done && (!m.blocks.length || (steps === 'hide' && m.blocks.every((b) => b.kind === 'tool')))) out.push(h('div', { class: 'ai-dots' }, h('span'), h('span'), h('span')));
   return out;
+}
+
+/** A harness's question: what it wants to do and the answers it takes; once answered, one line. */
+function askEl(b, m, opts) {
+  const run = b.run || m.run;
+  if (b.answered) {
+    const opt = (b.options || []).find((o) => o.id === b.answer);
+    const allowed = b.answer === 'chat' || (opt && opt.kind !== 'deny');
+    const how = b.by === 'chat' ? `allowed: this chat allows ${b.keyLabel || 'it'}`
+      : b.by === 'review' ? 'denied: a review is not asked'
+      : b.by === 'ended' ? 'not answered: the run ended'
+      : b.by === 'harness' ? 'withdrawn by the harness'
+      : b.answer === 'chat' ? `allowed for this chat (${b.keyLabel})`
+      : !opt ? 'cancelled'
+      : opt.kind === 'deny' ? 'denied'
+      : opt.kind === 'allow_always' ? `allowed always (${opt.label.replace(/^Always:\s*/, '')})`
+      : 'allowed once';
+    return h('div', { class: `ai-ask done ${allowed ? 'allowed' : 'denied'}`, title: b.detail || '' },
+      h('span', { class: 'ai-ask-icon' }, allowed ? '✓' : '✕'), h('span', { class: 'ai-tool-name' }, b.tool || 'permission'),
+      h('code', {}, (opts.short ? opts.short(String(b.detail || b.title || '')) : String(b.detail || b.title || '')).split('\n')[0].slice(0, 160)), h('span', { class: 'muted' }, ' · ' + how));
+  }
+  const buttons = (b.options || []).map((o) => h('button', {
+    class: o.kind === 'deny' ? 'secondary' : o.kind === 'allow_once' ? 'primary' : '',
+    title: o.hint || '',
+    onclick: (e) => { e.currentTarget.closest('.ai-ask')?.classList.add('sent'); opts.answer?.(run, b.id, o.id); },
+  }, o.label));
+  return h('div', { class: 'ai-ask' },
+    h('div', { class: 'ai-ask-head' }, h('span', { class: 'ai-ask-icon' }, '?'), h('b', {}, b.tool || 'Permission'), b.title && b.title !== b.detail ? h('span', {}, ' — ' + b.title) : null),
+    b.detail ? h('pre', { class: 'ai-ask-detail' }, opts.short ? opts.short(String(b.detail)) : String(b.detail)) : null,
+    b.reason ? h('div', { class: 'muted ai-ask-reason' }, opts.short ? opts.short(b.reason) : b.reason) : null,
+    h('div', { class: 'ai-ask-buttons' }, ...buttons));
 }
 
 /** Tool calls in a row as one line ("▸ 3 steps · Read, Edit"); a click shows them (kept while the page is open). */

@@ -614,7 +614,8 @@ function settingsView() {
     choice: { server: pick.kind, why: pick.why },
     found: {
       jdtls: jd ? { ok: true, via: jd.via, cmd: jd.cmd } : { ok: false, problem: s.lsp.jdtls.path ? `not found at ${s.lsp.jdtls.path}` : 'not found: brew install jdtls, or set JDTLS_HOME' },
-      cafebabe: { ...cafe, java: cafe.java || javaFor(s.lsp.cafebabe.javaHome), installDir: installDir(), installing: !!cafeInstall?.running },
+      // remote: the repository its checkout follows (a link in Settings; none: not a checkout)
+      cafebabe: { ...cafe, java: cafe.java || javaFor(s.lsp.cafebabe.javaHome), installDir: installDir(), installing: !!cafeInstall?.running, remote: fs.existsSync(path.join(cafe.dir, '.git')) ? Self.remoteLink(cafe.dir) : null },
       maven: reactorOf(ws.root) ? mavenFound(s.build) : { ok: false, problem: 'no pom.xml in this project' },
       gradle: gradleRootOf(ws.root) ? gradleFound(s.build) : { ok: false, problem: 'no build.gradle in this project' },
     },

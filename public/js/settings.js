@@ -4,6 +4,10 @@
 
 import { api } from './api.js';
 import { h, toast } from './util.js';
+import { repoLink } from './self-update.js';
+
+// where Settings › cafebabe › Install clones it from (the link until there is a checkout)
+const CAFEBABE_REPO = { url: 'https://github.com/pnirvana/nvim-cafebabe', label: 'github.com/pnirvana/nvim-cafebabe' };
 
 const SERVERS = [
   ['auto', 'Automatic', 'cafebabe when it is set up (it also does Groovy), else jdtls'],
@@ -87,12 +91,11 @@ export class Settings {
     this.el.replaceChildren(
       h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Settings'), h('span', { class: 'spacer' }), h('button', { class: 'x', title: 'Close (esc)', onclick: () => this.ide.dialogs.close() }, '×')),
       h('div', { class: 'dlg-body st-body' },
-        h('div', { class: 'st-section' }, 'Java Web IDE'),
         this.ide.version.section(),
         h('div', { class: 'st-section' }, 'Language server'),
         this.runningEl,
         servers,
-        h('div', { class: 'st-section' }, 'cafebabe', h('a', { href: 'https://github.com/pnirvana/nvim-cafebabe', target: '_blank', rel: 'noopener noreferrer', class: 'st-link' }, 'github.com/pnirvana/nvim-cafebabe ↗')),
+        h('div', { class: 'st-section' }, 'cafebabe', repoLink(cafe.remote, CAFEBABE_REPO)),
         h('div', { class: 'st-row' }, h('label', {}, 'Found'), h('div', { class: 'st-ctl' }, cafeState,
           h('div', { class: 'st-btns' }, h('button', { class: 'secondary', disabled: building, title: `git clone or pull, then build it with Maven (into ${c.dir || cafe.installDir}); needs Java 21+`, onclick: () => this.install() }, building ? 'Building…' : action)),
           this.logEl)),

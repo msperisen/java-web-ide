@@ -17,6 +17,17 @@ const MODES = {
   off: 'JAVA_IDE_RESTART=off: you restart it yourself',
 };
 
+/**
+ * The link to a checkout's repository ({url, label} from the server), for a section's header;
+ * `fallback` when there is none (no checkout yet). A remote that is a local path: its text.
+ */
+export function repoLink(remote, fallback = null) {
+  const r = remote || fallback;
+  if (!r) return null;
+  if (!r.url) return h('span', { class: 'st-link', title: 'its git remote' }, r.label);
+  return h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', class: 'st-link', title: remote ? 'its git remote' : '' }, `${r.label} ↗`);
+}
+
 export class IdeVersion {
   constructor(ide) {
     this.ide = ide;
@@ -42,6 +53,7 @@ export class IdeVersion {
     try { this.v = await api.get('/api/ide/version' + (fetch ? '?fetch=1' : '')); } catch { return; }
     if (this.v.updating) { this.busy = true; if (!this.log.length) this.log = this.v.updating.log || []; }
     this.drawStatus();
+    this.drawHead();
     this.drawSection();
   }
 
@@ -58,11 +70,16 @@ export class IdeVersion {
       g?.restartNeeded ? 'its code changed since it started: restart it' : '', '(click: Settings)'].filter(Boolean).join('\n');
   }
 
-  /** The section of the Settings dialog (redrawn in place when something changes). */
+  /** The section of the Settings dialog, its header included (redrawn in place when something changes). */
   section() {
+    this.headEl = h('div', { class: 'st-section' }, 'Java Web IDE');
     this.sectionEl = h('div', { class: 'st-ide' });
+    this.drawHead();
     this.drawSection();
-    return this.sectionEl;
+    return h('div', {}, this.headEl, this.sectionEl);
+  }
+  drawHead() {
+    if (this.headEl) this.headEl.replaceChildren('Java Web IDE', repoLink(this.v?.git?.remote));
   }
   drawSection() {
     const el = this.sectionEl;

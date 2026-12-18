@@ -8,7 +8,7 @@
 //   exit     (a service manager that restarts it: systemd, Docker): it exits
 //   off      it does not restart: you do
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,31 @@ export function restartMode(env = process.env, forked = !!process.send) {
   const want = (env.JAVA_IDE_RESTART || '').toLowerCase();
   if (['self', 'exit', 'off'].includes(want)) return want;
   return forked ? 'atf-web' : 'self';
+}
+
+/**
+ * A git remote's address as {url, label} for a link: `git@host:o/r.git`, `ssh://…`, `https://…`
+ * become https://host/o/r (a user name or token in it is left out); a local path or file:// has
+ * no url, only its label.
+ */
+export function webUrl(remote) {
+  if (!remote) return null;
+  let host, repo;
+  let m = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(remote); // scp-like: git@github.com:o/r.git
+  if (m && !/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) [, host, repo] = m;
+  else if ((m = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(remote))) [, host, repo] = m;
+  else return { url: null, label: remote.replace(/^file:\/\//, '') };
+  repo = repo.replace(/\.git\/?$/, '').replace(/\/$/, '');
+  return { url: `https://${host}/${repo}`, label: `${host}/${repo}` };
+}
+
+/** The remote a checkout follows (its branch's remote, else origin, else the first) as webUrl gives it. */
+export function remoteLink(dir) {
+  const run = (...a) => { try { return execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const branch = run('symbolic-ref', '--short', '-q', 'HEAD');
+  const remotes = run('remote').split('\n').filter(Boolean);
+  const name = (branch && run('config', `branch.${branch}.remote`)) || (remotes.includes('origin') ? 'origin' : remotes[0]);
+  return name && name !== '.' ? webUrl(run('remote', 'get-url', name)) : null;
 }
 
 function packageVersion(dir = APP_ROOT) {
@@ -63,7 +88,7 @@ export async function info({ fetch = false, dir = APP_ROOT } = {}) {
   const [short, date, ...subject] = last.out.split('\t');
   const g = out.git = {
     branch: branch.ok && branch.out ? branch.out : null, commit: short, head, date, subject: subject.join('\t'),
-    upstream: upstream.ok ? upstream.out : null, ahead: 0, behind: 0, incoming: [],
+    upstream: upstream.ok ? upstream.out : null, remote: remoteLink(dir), ahead: 0, behind: 0, incoming: [],
     changed: status.out ? status.out.split('\n').map((l) => l.replace(/^\s*\S+\s+/, '')) : [], // (trimmed: ' M a' is 'M a')
     restartNeeded: !!started && started !== head,
     fetchedAt: lastFetch.at || null, fetchError: lastFetch.error,

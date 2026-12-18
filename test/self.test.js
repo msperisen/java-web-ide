@@ -109,3 +109,19 @@ test('restart: how, and with which arguments', () => {
   assert.deepEqual(Self.restartArgs(['/a', '--port', '0', '--no-lsp'], { root: '/b', port: 8123 }), ['/b', '--port', '8123', '--no-lsp']);
   assert.deepEqual(Self.restartArgs(['--host', '0.0.0.0'], { root: '/b', port: 8090 }), ['/b', '--host', '0.0.0.0', '--port', '8090']);
 });
+
+test('the link to a remote: https, without a user or token; a local path as text', () => {
+  const u = (r) => Self.webUrl(r);
+  assert.deepEqual(u('git@github.com:o/r.git'), { url: 'https://github.com/o/r', label: 'github.com/o/r' });
+  assert.deepEqual(u('https://me:secret-token@github.com/o/r.git'), { url: 'https://github.com/o/r', label: 'github.com/o/r' });
+  assert.equal(u('ssh://git@gitlab.example.com:2222/g/sub/r.git').url, 'https://gitlab.example.com/g/sub/r');
+  assert.equal(u('https://gitlab.com/g/r/').url, 'https://gitlab.com/g/r');
+  assert.deepEqual(u('/srv/git/ide.git'), { url: null, label: '/srv/git/ide.git' });
+  assert.deepEqual(u('file:///srv/x.git'), { url: null, label: '/srv/x.git' });
+  assert.equal(u(''), null);
+});
+
+test('the version tells the remote its checkout follows', async () => {
+  const i = await Self.info({ dir: other });
+  assert.deepEqual(i.git.remote, { url: null, label: remote });
+});

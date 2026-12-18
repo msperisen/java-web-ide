@@ -325,7 +325,11 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
     by the answer's language (Premium, Enhanced first) or one of your choice. Better ones on a
     Mac: System Settings › Accessibility › Spoken Content › System voice › Manage Voices.
 - **The input** grows with its text; drag the line above it to give it a height of its own
-  (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
+  (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line. ↑ in the
+  empty input shows your last message, ↑ again the one before, ↓ the next (past the newest the
+  input is empty again), as in a shell: to send one again, changed or not, or look back. Your
+  messages of every chat of this folder, by time. Changed, a message is yours (the arrows move
+  the cursor); in one of several lines ↑ goes on from its first line, ↓ from its last.
 - **Auto-send** (⚙ › *Auto-send › On*), for dictating: a message that ends with one of your
   phrases (default "send it"; several with commas, e.g. `send it, abschicken`) is sent once
   nothing was typed for the seconds set (default 5); the phrase itself is not sent. Case,

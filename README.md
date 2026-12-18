@@ -445,7 +445,8 @@ the test classes as they run, shows what tests print, always runs the tests aske
 date*), makes the test JVM wait for the debugger with *Debug*, and adds the task `ideClasspath`
 that *Run* uses. The descriptions below say Maven; with Gradle the commands are `gradle classes
 testClasses`, `gradle :core:test --tests 'shop.DiscountsSpec.a feature'` (with `--continue`), and
-the results come from `build/test-results`.
+the results come from `build/test-results`. Test classes under `src/integrationTest` (a source set
+or JVM test suite of that name) run with the project's `integrationTest` task instead of `test`.
 
 - **Compile** (⌘F9, `mvn test-compile`): main and test code. Each compile error (javac in any
   language, Groovy) goes to *Problems* (tagged `maven`) and into the editor as a marker, linked to
@@ -456,6 +457,19 @@ the results come from `build/test-results`.
   in '…'*) or a test file, *Run All Tests*. A folder runs the test classes in it, only in their
   modules (`-pl <modules> -am -Dtest=…`), not the tests of the modules they need; one test runs
   as `-Dtest=Class#method`. After a run, ▶ turns into ✓ or ✗.
+- **Integration tests** (Failsafe) run and debug like the others, Spock specs too. A test class
+  is Failsafe's when the module's build has maven-failsafe-plugin (its pom, a parent pom in the
+  project, or a profile that is on in the Maven panel) and the class matches its `<includes>`
+  and not its `<excludes>` (the module's own lists first, then its parents'; none: Failsafe's
+  defaults `**/IT*`, `**/*IT`, `**/*ITCase`). With includes such as `**/*Slice.java` and
+  `**/*IT.java`, `RepoSlice` and `LoanIT.groovy` are integration tests; without Failsafe in the
+  build, an `*IT` class runs with Surefire. Integration tests run up to `verify`, with the same
+  filter syntax as `-Dtest`: `mvn verify -Dit.test=svc.LoanIT#approves a loan -Dtest=NoSuchTest
+  -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false
+  -Dmaven.test.failure.ignore=true`. A selection of both kinds (a folder, *Rerun Failed*) runs
+  both filters in one `verify` (`-Dtest=<the others>`). *Run All Tests* stays `mvn test`; *All
+  Tests incl. Integration* (the Build window's *+ Integration*, the project's menu, the commands)
+  runs `mvn verify` (Gradle: `test integrationTest`).
 - **The results**: the run's test classes as a tree, each with its tests, green ✓, red ✗,
   skipped ⊘, live while Maven runs (● the class running now, ○ the ones still to come); Spock's
   iterations (`[a: 1, #0]`) and unrolled names (`describes tea`) under their feature. Failed
@@ -499,8 +513,11 @@ configuration started again stops its earlier run first.
 **Debug** – *Debug* (on a run configuration, above a `main`, above a test or a test class, in a
 test's menu in the Build window) starts the program with the JVM waiting for the debugger; the
 IDE's debugger attaches, places the breakpoints and lets it go. For tests Maven runs as usual and
-the test JVM waits (`-Dmaven.surefire.debug`; with Gradle `-PideDebugPort`, read by the IDE's init
-script); the debugger attaches once the build has compiled.
+the test JVM waits (`-Dmaven.surefire.debug`, for integration tests `-Dmaven.failsafe.debug`;
+with Gradle `-PideDebugPort`, read by the IDE's init script); the debugger attaches once the build
+has compiled. A selection of unit and integration tests runs in two JVMs, one after the other:
+each waits on a port of its own and gets a debug session of its own (Gradle:
+`-PideDebugPort_integrationTest` for the `integrationTest` task).
 - **Breakpoints**: click in the narrow strip right of the line numbers (or ⌘F8). They move with the
   lines while you edit, are kept for the project (also in this browser, so they survive a restart
   of the IDE), and every debug session gets them, also ones set while it runs. Grey: not placed

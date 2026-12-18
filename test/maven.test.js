@@ -13,7 +13,8 @@ const w = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { re
 
 before(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ide-mvn-')));
-  w('pom.xml', '<project><modules><module>core</module><module>app</module></modules></project>');
+  // the parent configures Failsafe (its includes: *Slice and *IT); svc uses it, core does not
+  w('pom.xml', '<project><modules><module>core</module><module>app</module><module>svc</module></modules><build><pluginManagement><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><includes><include>**/*Slice.java</include><include>**/*IT.java</include></includes></configuration></plugin></plugins></pluginManagement></build></project>');
   w('core/pom.xml', '<project/>');
   w('app/pom.xml', '<project/>');
   w('core/src/main/java/shop/Item.java', 'package shop;\nclass Item {}\n');
@@ -22,6 +23,10 @@ before(() => {
   w('core/src/test/java/shop/ItemTest.java', 'package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass ItemTest {\n    @Test\n    void builds() {}\n\n    @Test @DisplayName("x")\n    public void broken() {}\n}\n');
   w('core/src/test/java/shop/ItemIT.java', 'package shop;\nclass ItemIT { @org.junit.jupiter.api.Test void it() {} }\n');
   w('core/src/test/java/shop/Helper.java', 'package shop;\nclass Helper {}\n');
+  w('svc/pom.xml', '<project><parent><artifactId>shop</artifactId></parent><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions></plugin></plugins></build></project>');
+  w('svc/src/test/groovy/svc/LoanIT.groovy', 'package svc\nclass LoanIT extends spock.lang.Specification {\n  def "approves a loan"() { expect: true }\n  def "rejects #amount"() { expect: true }\n}\n');
+  w('svc/src/test/java/svc/RepoSlice.java', 'package svc;\nclass RepoSlice { @org.junit.jupiter.api.Test void saves() {} }\n');
+  w('svc/src/test/groovy/svc/RateSpec.groovy', 'package svc\nclass RateSpec extends spock.lang.Specification {\n  def "a rate"() { expect: true }\n}\n');
   w('app/src/test/groovy/shop/app/CheckoutSpec.groovy', 'package shop.app\nclass CheckoutSpec extends spock.lang.Specification {\n  def "a, b"() { expect: true }\n}\n');
 });
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -41,10 +46,10 @@ test('which Maven: the setting, the project’s wrapper, else not found', () => 
 
 test('what a run runs: a folder, a class, one test, a list, everything', () => {
   const tests = M.testsIn(root, path.join(root, 'core'));
-  assert.deepEqual(tests.map((t) => t.className).sort(), ['shop.DiscountsSpec', 'shop.ItemTest'], 'no abstract spec, no IT, no helper');
+  assert.deepEqual(tests.map((t) => t.className).sort(), ['shop.DiscountsSpec', 'shop.ItemIT', 'shop.ItemTest'], 'no abstract spec, no helper');
   let p = M.plan(root, { kind: 'test', path: 'core/src/test' });
-  assert.deepEqual(p.args.slice(0, 6), ['-B', '-ntp', 'test', '-pl', 'core', '-am']);
-  assert.match(p.args.find((a) => a.startsWith('-Dtest=')), /^-Dtest=(shop\.DiscountsSpec,shop\.ItemTest|shop\.ItemTest,shop\.DiscountsSpec)$/);
+  assert.deepEqual(p.args.slice(0, 6), ['-B', '-ntp', 'test', '-pl', 'core', '-am'], 'core has no Failsafe: its ItemIT is Surefire’s');
+  assert.deepEqual(p.args.find((a) => a.startsWith('-Dtest=')).slice(7).split(',').sort(), ['shop.DiscountsSpec', 'shop.ItemIT', 'shop.ItemTest']);
   assert.ok(p.args.includes('-Dmaven.test.failure.ignore=true'));
   p = M.plan(root, { kind: 'test', path: 'core/src/test/groovy/shop/DiscountsSpec.groovy', method: 'describes #item.name' });
   assert.ok(p.args.includes('-Dtest=shop.DiscountsSpec#describes #item.name'));
@@ -62,6 +67,72 @@ test('what a run runs: a folder, a class, one test, a list, everything', () => {
   assert.deepEqual(M.plan(root, { kind: 'compile' }, '-o -Pdev').args, ['-B', '-ntp', '-o', '-Pdev', 'test-compile']);
   assert.throws(() => M.plan(root, { kind: 'test', path: '../..' }), /outside the project/);
   assert.throws(() => M.plan(root, { kind: 'test', path: 'core/src/main' }), /no tests in core\/src\/main/);
+});
+
+test('integration tests: Failsafe’s by its includes in the module’s poms, run in verify with -Dit.test', () => {
+  // a Spock *IT spec, one feature: Failsafe (the parent's includes, the plugin declared in svc)
+  let p = M.plan(root, { kind: 'test', path: 'svc/src/test/groovy/svc/LoanIT.groovy', method: 'rejects #amount' });
+  assert.deepEqual(p.args, ['-B', '-ntp', 'verify', '-pl', 'svc', '-am', '-Dtest=NoSuchTest', '-Dit.test=svc.LoanIT#rejects #amount', '-Dmaven.test.failure.ignore=true', '-Dsurefire.failIfNoSpecifiedTests=false', '-DfailIfNoTests=false', '-DtrimStackTrace=false', '-Dfailsafe.failIfNoSpecifiedTests=false']);
+  assert.deepEqual(p.planned, [{ className: 'svc.LoanIT', method: 'rejects #amount', module: path.join(root, 'svc'), it: true }]);
+  assert.equal(p.label, 'LoanIT.rejects #amount');
+  // *Slice: only by the custom includes
+  p = M.plan(root, { kind: 'test', path: 'svc/src/test/java/svc/RepoSlice.java' });
+  assert.ok(p.args.includes('-Dit.test=svc.RepoSlice') && p.args.includes('verify'));
+  // a plain spec: Surefire, as before
+  p = M.plan(root, { kind: 'test', path: 'svc/src/test/groovy/svc/RateSpec.groovy' });
+  assert.deepEqual(p.args.slice(2, 7), ['test', '-pl', 'svc', '-am', '-Dtest=svc.RateSpec']);
+  assert.ok(!p.args.some((a) => a.startsWith('-Dit.test')));
+  // both kinds: one verify, both filters
+  p = M.plan(root, { kind: 'test', tests: [{ className: 'svc.LoanIT', method: 'approves a loan', module: 'svc' }, { className: 'svc.RateSpec', module: 'svc' }, { className: 'shop.ItemIT', module: 'core' }] });
+  assert.equal(p.args[2], 'verify');
+  assert.ok(p.args.includes('-Dtest=svc.RateSpec,shop.ItemIT'), p.args.join(' '));
+  assert.ok(p.args.includes('-Dit.test=svc.LoanIT#approves a loan'));
+  assert.deepEqual(p.runs, { unit: true, it: true });
+  // a folder with both
+  p = M.plan(root, { kind: 'test', path: 'svc' });
+  assert.equal(p.args.find((a) => a.startsWith('-Dit.test=')).slice(10).split(',').sort().join(','), 'svc.LoanIT,svc.RepoSlice');
+  assert.ok(p.args.includes('-Dtest=svc.RateSpec'));
+  // everything, the integration tests too
+  assert.deepEqual(M.plan(root, { kind: 'test', scope: 'all-it' }).args.slice(0, 3), ['-B', '-ntp', 'verify']);
+  assert.equal(M.plan(root, { kind: 'test', scope: 'all' }).args[2], 'test', 'All tests stays mvn test');
+});
+
+test('Failsafe’s configuration: defaults, its own includes and excludes, profiles, patterns', () => {
+  const dflt = { configured: true, includes: M.FAILSAFE_INCLUDES, excludes: [] };
+  assert.deepEqual(['a.FooIT', 'a.ITFoo', 'a.b.FooITCase', 'a.FooSlice', 'a.FooTest'].map((c) => M.isIntegrationTest(dflt, c)), [true, true, true, false, false]);
+  assert.equal(M.isIntegrationTest({ ...dflt, configured: false }, 'a.FooIT'), false, 'no Failsafe in the build: Surefire runs it');
+  assert.deepEqual(M.failsafeOf(root, path.join(root, 'svc')), { configured: true, includes: ['**/*Slice.java', '**/*IT.java'], excludes: [] });
+  assert.equal(M.failsafeOf(root, path.join(root, 'core')).configured, false);
+  // a module's own list wins over its parent's; a profile's Failsafe only when the profile is on
+  w('prof/pom.xml', '<project><parent><relativePath>../pom.xml</relativePath></parent><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><excludes><exclude>**/Slow*</exclude></excludes></configuration></plugin></plugins></build><profiles><profile><id>it</id><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><includes><include>%regex[.*Check.*]</include></includes></configuration></plugin></plugins></build></profile></profiles></project>');
+  let f = M.failsafeOf(root, path.join(root, 'prof'));
+  assert.deepEqual([f.includes, f.excludes], [['**/*Slice.java', '**/*IT.java'], ['**/Slow*']]);
+  assert.equal(M.isIntegrationTest(f, 'x.SlowIT'), false);
+  f = M.failsafeOf(root, path.join(root, 'prof'), ['it']);
+  assert.deepEqual(f.includes, ['%regex[.*Check.*]']);
+  assert.equal(M.isIntegrationTest(f, 'x.HealthCheck'), true);
+  w('alone/pom.xml', '<project><profiles><profile><id>it</id><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId></plugin></plugins></build></profile></profiles></project>');
+  assert.equal(M.failsafeOf(root, path.join(root, 'alone')).configured, false, 'its profile is off');
+  assert.equal(M.failsafeOf(root, path.join(root, 'alone'), ['it']).configured, true);
+  // patterns: a file's extension means the class (Groovy's too), no folder: any package
+  assert.deepEqual([['**/*IT.java', 'a.b.LoanIT'], ['*Slice', 'a.RepoSlice'], ['com/acme/**/*IT.java', 'org.FooIT'], ['**/*$*', 'a.Foo$Bar'], ['${it.includes}', 'a.FooIT']].map(([p, c]) => M.matchesPattern(p, c)), [true, true, false, true, false]);
+});
+
+test('Debug: Surefire’s and Failsafe’s JVMs each wait on a port of their own', () => {
+  const fake = path.join(root, 'mvn-for-debug');
+  fs.writeFileSync(fake, '#!/bin/sh\n');
+  fs.chmodSync(fake, 0o755);
+  const mvn = new M.Maven({ root, send: () => {}, settings: () => ({ maven: fake }) });
+  const flags = (c) => c.cmd.filter((a) => /^-Dmaven\.(surefire|failsafe)\.debug=/.test(a)).map((a) => a.replace(/=-agentlib.*address=127\.0\.0\.1:/, ':'));
+  let c = mvn.command({ kind: 'test', path: 'svc/src/test/groovy/svc/LoanIT.groovy', debugPort: 5005, debugPortIt: 5006 });
+  assert.deepEqual(flags(c), ['-Dmaven.failsafe.debug:5005']);
+  assert.deepEqual(c.debugPorts, [{ port: 5005, which: 'it' }]);
+  c = mvn.command({ kind: 'test', path: 'svc/src/test/groovy/svc/RateSpec.groovy', debugPort: 5005, debugPortIt: 5006 });
+  assert.deepEqual(flags(c), ['-Dmaven.surefire.debug:5005']);
+  c = mvn.command({ kind: 'test', path: 'svc', debugPort: 5005, debugPortIt: 5006 });
+  assert.deepEqual(flags(c), ['-Dmaven.surefire.debug:5005', '-Dmaven.failsafe.debug:5006']);
+  assert.deepEqual(c.debugPorts.map((d) => d.which), ['unit', 'it']);
+  assert.deepEqual(mvn.command({ kind: 'test', path: 'svc' }).debugPorts, [], 'not debugging');
 });
 
 test('compile errors in Maven’s output: javac (any language, each once) and Groovy', () => {
@@ -164,6 +235,11 @@ test('the editor’s tests in a file: Spock features, JUnit methods, the one at 
   assert.deepEqual(j.methods, [{ name: 'builds', line: 7 }, { name: 'broken', line: 10 }]);
   assert.equal(findTests('class Item {}', 'core/src/main/java/shop/Item.java'), null, 'not under src/test');
   assert.equal(findTests(fs.readFileSync(path.join(root, 'core/src/test/groovy/shop/BaseSpec.groovy'), 'utf8'), 'core/src/test/groovy/shop/BaseSpec.groovy'), null, 'abstract');
+  // integration tests: ▶ Run / Debug too (a Spock *IT spec, a JUnit *IT; Gradle's src/integrationTest)
+  const it = findTests(fs.readFileSync(path.join(root, 'svc/src/test/groovy/svc/LoanIT.groovy'), 'utf8'), 'svc/src/test/groovy/svc/LoanIT.groovy');
+  assert.deepEqual([it.className, it.spock, it.methods.map((m) => m.name)], ['svc.LoanIT', true, ['approves a loan', 'rejects #amount']]);
+  assert.deepEqual(findTests('package shop;\n\nclass StockIT {\n    @Test\n    void reserves() {}\n}\n', 'core/src/test/java/shop/StockIT.java').methods, [{ name: 'reserves', line: 5 }]);
+  assert.equal(findTests('package a\nclass PayIT extends spock.lang.Specification {\n  def "pays"() { expect: true }\n}\n', 'app/src/integrationTest/groovy/a/PayIT.groovy').methods[0].name, 'pays');
 });
 
 test('the Maven panel: a pom’s project, modules and profiles; several projects without a top pom', () => {

@@ -355,6 +355,7 @@ function createActions(ide) {
     // Maven (build.js)
     { id: 'mavenCompile', label: 'Build: Compile (Check Main and Test Code)', key: `${C}F9`, global: { mod: true, code: 'F9' }, run: () => ide.build.compile() },
     { id: 'mavenTestAll', label: 'Build: Run All Tests', run: () => ide.build.runAll() },
+    { id: 'mavenTestAllIt', label: 'Build: Run All Tests incl. Integration Tests', run: () => ide.build.runAllWithIntegration() },
     { id: 'runTestAtCursor', label: 'Maven: Run Test at Cursor', key: `${Ct}${S}R`, editor: [KM.WinCtrl | KM.Shift | KC.KeyR], run: () => ide.build.runAtCursor() },
     { id: 'runFileTests', label: 'Maven: Run Tests in This File', run: () => ide.build.runFileTests() },
     { id: 'mavenRerun', label: 'Build: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },

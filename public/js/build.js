@@ -168,6 +168,8 @@ export class Build {
   /** Goals (`clean install`), in a module (its folder; null: the project), -am. */
   runGoals(goals, module = null, alsoMake = false, tool = 'maven') { return this.run({ kind: 'goals', tool, goals, module, alsoMake }); }
   runAll() { return this.run({ kind: 'test', scope: 'all' }); }
+  /** Every test, the integration tests too (mvn verify; Gradle: test and integrationTest). */
+  runAllWithIntegration() { return this.run({ kind: 'test', scope: 'all-it' }); }
   /** A folder's or a file's tests; with `method`, one test of the file. */
   runPath(rel, method = null, debug = false) { return this.run({ kind: 'test', path: rel, method, debug }); }
   runTests(tests, debug = false) { return this.run({ kind: 'test', tests, debug }); }
@@ -283,7 +285,8 @@ export class Build {
     if (!j) {
       v.replaceChildren(h('div', { class: 'mvn-empty' },
         h('div', {}, 'Maven or Gradle: compile the project or run its tests. Test files have ▶ Run above the class and each test; the project tree’s menu runs a folder’s tests.'),
-        h('div', { class: 'mvn-empty-btns' }, h('button', { class: 'btn-primary', onclick: () => this.compile() }, 'Compile'), h('button', { onclick: () => this.runAll() }, 'Run All Tests'))));
+        h('div', { class: 'mvn-empty-btns' }, h('button', { class: 'btn-primary', onclick: () => this.compile() }, 'Compile'), h('button', { onclick: () => this.runAll() }, 'Run All Tests'),
+          h('button', { title: 'mvn verify (Failsafe’s integration tests too); Gradle: test and integrationTest', onclick: () => this.runAllWithIntegration() }, 'All Tests incl. Integration'))));
       return;
     }
     const s = j.summary || {};
@@ -308,7 +311,8 @@ export class Build {
       tests ? h('button', { class: 'mvn-btn', title: 'Run the failed tests again', disabled: this.running || !failed, onclick: () => this.rerunFailed() }, '▶ Rerun Failed') : null,
       tests ? h('label', { class: 'mvn-chk', title: 'Show only the failed tests' }, h('input', { type: 'checkbox', checked: this.onlyFailed, onchange: (e) => { this.onlyFailed = e.target.checked; this.draw(); } }), 'Failed only') : null,
       h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle classes testClasses: compile errors in Problems' : 'mvn test-compile: compile errors in Problems', disabled: this.running, onclick: () => this.compile() }, 'Compile'),
-      h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle test: every test of the build' : 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests')];
+      h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle test: every test of the build' : 'mvn test: every test of the project', disabled: this.running, onclick: () => this.runAll() }, 'All Tests'),
+      h('button', { class: 'mvn-btn', title: j.tool === 'gradle' ? 'gradle test integrationTest: the integration tests too' : 'mvn verify: the integration tests too (Failsafe)', disabled: this.running, onclick: () => this.runAllWithIntegration() }, '+ Integration')];
     // the frame stays, only its parts are drawn again: a selection in the details, the tree's
     // focus and scroll survive the output and results that come in
     const k = (this.skel ||= this.skeleton());
@@ -554,7 +558,7 @@ function shortArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '-I' && /ide-init\.gradle$/.test(args[i + 1] || '')) { i++; continue; }
-    if (a === '-B' || a === '-ntp' || a === '--console=plain' || a === '--continue' || /^-D(maven\.test\.failure|surefire\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) || /^-PideDebugPort=/.test(a)) continue;
+    if (a === '-B' || a === '-ntp' || a === '--console=plain' || a === '--continue' || /^-D(maven\.test\.failure|surefire\.failIfNo|failsafe\.failIfNo|failIfNoTests|trimStackTrace)/.test(a) || a === '-Dtest=NoSuchTest' || /^-PideDebugPort=/.test(a)) continue;
     out.push(a);
   }
   return out;

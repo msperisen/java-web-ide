@@ -6,7 +6,8 @@
 // init script (ide-init.gradle): test classes are announced as they run, tests always run, Debug
 // makes the test JVM wait for the debugger, and `ideClasspath` gives Run its classpath.
 // Test results are Gradle's JUnit XML reports (build/test-results/<task>/TEST-*.xml), the same
-// format as Surefire's.
+// format as Surefire's. Test classes under src/integrationTest run with the project's
+// `integrationTest` task (a source set or JVM test suite of that name), the others with `test`.
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -230,13 +231,50 @@ export function listTasks({ cmd, cwd, pp, env, timeout = 180000 }) {
   });
 }
 
+// ------------------------------------------------------------------ integration tests
+const SRC_EXTS = ['java', 'groovy', 'kt'];
+/** Does a project have integration tests of their own (src/integrationTest)? */
+export const hasIntegrationTests = (projectDir) => fs.existsSync(path.join(projectDir, 'src', 'integrationTest'));
+/**
+ * The test task of a test class in a project: `integrationTest` for a class under
+ * src/integrationTest (its file, else found there by its name), else `test`.
+ */
+export function testTaskOf(projectDir, { file = null, className = '' } = {}) {
+  if (file) return /[/\\]src[/\\]integrationTest[/\\]/.test(file) ? 'integrationTest' : 'test';
+  if (!hasIntegrationTests(projectDir)) return 'test';
+  const rel = String(className).replace(/\$.*$/, '').replace(/\./g, path.sep);
+  const base = path.join(projectDir, 'src', 'integrationTest');
+  let langs; try { langs = fs.readdirSync(base); } catch { return 'test'; }
+  for (const l of langs) for (const x of SRC_EXTS) if (fs.existsSync(path.join(base, l, `${rel}.${x}`))) return 'integrationTest';
+  return 'test';
+}
+/** The projects of a build with integration tests (src/integrationTest), by their folders. */
+function integrationProjects(buildRoot) {
+  const dirs = [buildRoot, ...settingsOf(buildRoot).projects.map((p) => p.dir)];
+  return dirs.filter(hasIntegrationTests);
+}
+
 /**
  * The Gradle arguments for a job (the same jobs as Maven's plan()): {reactor (the build's folder),
- * args, modules, planned, label}. `tests` come found already ([{className, method, module}]).
+ * args, modules, planned, label, debugPorts}. `tests` come found already ([{className, method,
+ * module, task?}]; task: `test` or `integrationTest`).
  */
-export function gradlePlan(buildRoot, job, { extraArgs = [], tests = null, label = '' } = {}) {
+export function gradlePlan(buildRoot, job, { extraArgs = [], tests = null, label = '', tasks = null } = {}) {
   const o = job.options || {};
-  const base = ['--console=plain', '-I', INIT_SCRIPT, ...extraArgs, ...(o.offline ? ['--offline'] : []), ...(job.debugPort ? [`-PideDebugPort=${job.debugPort}`] : [])];
+  // Debug: the first test task's JVM waits on -PideDebugPort; with integration tests too, theirs
+  // on a port of its own (-PideDebugPort_integrationTest: a session each, ide-init.gradle)
+  // every project's test tasks (a task name alone runs it in every project that has it): with
+  // the integration tests where there are, when asked
+  const all = tasks || (job.scope === 'all-it' && integrationProjects(buildRoot).length ? ['test', 'integrationTest'] : ['test']);
+  const named = (t) => (x) => x === t || x.endsWith(`:${t}`);
+  const runs = tests ? { unit: tests.some((t) => (t.task || 'test') === 'test'), it: tests.some((t) => t.task === 'integrationTest') } : { unit: all.some(named('test')), it: all.some(named('integrationTest')) };
+  const debugPorts = [];
+  if (job.debugPort) {
+    if (runs.unit) debugPorts.push({ port: job.debugPort, which: 'unit' });
+    if (runs.it) debugPorts.push({ port: runs.unit ? job.debugPortIt || job.debugPort + 1 : job.debugPort, which: 'it' });
+  }
+  const debugArgs = debugPorts.map((d, i) => (i === 0 ? `-PideDebugPort=${d.port}` : `-PideDebugPort_integrationTest=${d.port}`));
+  const base = ['--console=plain', '-I', INIT_SCRIPT, ...extraArgs, ...(o.offline ? ['--offline'] : []), ...debugArgs];
   const rel = (d) => projectPath(buildRoot, d);
   if (job.kind === 'goals') {
     const mod = job.moduleDir && job.moduleDir !== buildRoot ? rel(job.moduleDir) : null;
@@ -247,16 +285,22 @@ export function gradlePlan(buildRoot, job, { extraArgs = [], tests = null, label
     return { reactor: buildRoot, args: [...base, ...tasks, ...(o.skipTests ? ['-x', 'test'] : [])], modules: [], planned: [], label: `gradle ${words.join(' ')}${mod ? ` · ${mod}` : ''}` };
   }
   if (job.kind === 'compile') return { reactor: buildRoot, args: [...base, 'classes', 'testClasses'], modules: [], planned: [], label: 'Compile (main and test code)' };
-  if (!tests) return { reactor: buildRoot, args: [...base, 'test'], modules: [], planned: [], label: label || 'All tests' };
-  // per project: its test task with --tests filters (Class, Class.method; a Spock feature as named)
+  if (!tests) return { reactor: buildRoot, args: [...base, ...all], modules: [], planned: [], label: label || (runs.it ? 'All tests incl. integration' : 'All tests'), debugPorts };
+  // per project and test task: --tests filters (Class, Class.method; a Spock feature as named)
   const by = new Map();
-  for (const t of tests) { const m = t.module || buildRoot; if (!by.has(m)) by.set(m, []); by.get(m).push(t); }
+  for (const t of tests) {
+    const m = t.module || buildRoot;
+    const k = `${m}\n${t.task || 'test'}`;
+    if (!by.has(k)) by.set(k, { m, task: t.task || 'test', ts: [] });
+    by.get(k).ts.push(t);
+  }
   const args = [...base];
-  for (const [m, ts] of by) {
-    args.push(taskOf(rel(m), 'test'));
+  for (const { m, task, ts } of by.values()) {
+    args.push(taskOf(rel(m), task));
     for (const t of ts) args.push('--tests', t.method ? `${t.className}.${t.method}` : t.className);
   }
-  return { reactor: buildRoot, args, modules: [...by.keys()].filter((m) => m !== buildRoot || by.size === 1), planned: tests.map((t) => ({ className: t.className, method: t.method || null, module: t.module })), label };
+  const mods = [...new Set([...by.values()].map((x) => x.m))];
+  return { reactor: buildRoot, args, modules: mods.filter((m) => m !== buildRoot || mods.length === 1), planned: tests.map((t) => ({ className: t.className, method: t.method || null, module: t.module, ...(t.task === 'integrationTest' ? { it: true } : {}) })), label, debugPorts };
 }
 
 /** The Gradle version line (`Gradle 9.7.1`), for Settings; resolves with null when it does not run. */

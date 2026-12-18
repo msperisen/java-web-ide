@@ -103,8 +103,8 @@ function startMaven() {
   debug.breakpoints = breakpoints;
   runner = new Runner({ root: ws.root, send: (ev) => broadcast({ type: 'run', ev }), settings: () => loadSettings().build, debugger: debug });
   maven = new Maven({ root: ws.root, settings: () => loadSettings().build, send: (ev) => {
-    // a test run with Debug: its debugger goes when the run ends
-    if (ev.kind === 'done' && ev.job?.debug) debug.stop('test-' + ev.job.id);
+    // a test run with Debug: its debuggers go when the run ends (unit and integration tests: two)
+    if (ev.kind === 'done' && ev.job?.debug) for (const id of ['test-' + ev.job.id, `test-${ev.job.id}-it`]) debug.stop(id);
     broadcast({ type: 'build', ev });
   } });
 }
@@ -468,10 +468,18 @@ function buildJob(b) {
 }
 app.post('/api/build/run', route(async (req) => {
   const job = buildJob(req.body || {});
-  // Debug (tests): the test JVM waits for the debugger, which tries to attach until it is there
-  if (req.body?.debug && job.kind === 'test') job.debugPort = await freePort();
+  // Debug (tests): the test JVM waits for the debugger, which tries to attach until it is there.
+  // Unit and integration tests run in two JVMs, one after the other: a port and a session each
+  if (req.body?.debug && job.kind === 'test') {
+    job.debugPort = await freePort();
+    do job.debugPortIt = await freePort(); while (job.debugPortIt === job.debugPort);
+  }
   const meta = await maven.run(job, { replace: !!req.body?.replace });
-  if (job.debugPort) debug.start({ id: 'test-' + meta.id, label: `Debug ${meta.label}`, port: job.debugPort, javaHome: loadSettings().build?.javaHome, timeout: 30 * 60000 });
+  const two = meta.debugPorts.length > 1;
+  for (const d of meta.debugPorts) {
+    const suffix = two ? (d.which === 'it' ? ' (integration tests)' : ' (unit tests)') : '';
+    debug.start({ id: `test-${meta.id}${d.which === 'it' && two ? '-it' : ''}`, label: `Debug ${meta.label}${suffix}`, port: d.port, javaHome: loadSettings().build?.javaHome, timeout: 30 * 60000 });
+  }
   return meta;
 }));
 // what a run would run, as a line for a terminal (Copy Maven Command)

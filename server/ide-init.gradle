@@ -4,6 +4,8 @@
 //   and what tests print shows (as with Maven);
 // - test tasks always run (the IDE asked for them: not "up to date");
 // - -PideDebugPort=<port>: the test JVM waits for the IDE's debugger on that port (one at a time);
+//   -PideDebugPort_<task>=<port>: that test task's JVM on its own (integrationTest after test:
+//   the IDE debugs each in a session of its own);
 // - ideClasspath (a task in every Java / Groovy project; with -PideClasspathFor=<folder> only in
 //   the project in that folder): builds the project's main code and prints its runtime classpath
 //   ("IDE-CLASSPATH=…"), which the IDE runs applications with.
@@ -20,8 +22,9 @@ allprojects {
             void beforeTest(TestDescriptor d) {}
             void afterTest(TestDescriptor d, TestResult r) {}
         })
-        if (project.hasProperty('ideDebugPort')) {
-            t.jvmArgs "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${project.property('ideDebugPort')}"
+        def debugPort = project.findProperty("ideDebugPort_${t.name}") ?: project.findProperty('ideDebugPort')
+        if (debugPort) {
+            t.jvmArgs "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${debugPort}"
             t.maxParallelForks = 1
             t.forkEvery = 0
         }

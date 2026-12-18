@@ -1,18 +1,21 @@
 // The tests in a source file, from its text: the test class and its test methods with their
 // lines, for the editor's ▶ Run links and "Run Test at Cursor". JUnit 4/5 and TestNG (@Test,
 // @ParameterizedTest, …), Spock (a Specification: its feature methods, named by strings).
+// Integration tests too (*IT, *Slice, …: the server decides whether Surefire or Failsafe runs
+// them, or Gradle's integrationTest task for those under src/integrationTest).
 // No imports: the tests load it.
 
 const TEST_ANNOTATION = /^\s*@(?:org\.junit(?:\.jupiter\.api|\.jupiter\.params)?\.)?(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/;
 
+/** Where tests live: src/test, and Gradle's src/integrationTest. */
+export const TEST_PATH = /(^|\/)src\/(test|integrationTest)\//;
 /**
  * {className, simpleName, classLine, spock, methods: [{name, line}]} or null when the file has
  * no tests. `path`: the file's path (tests live under src/test; the class is named after the file).
  */
 export function findTests(text, path = '') {
-  if (!/\.(java|groovy)$/.test(path) || !/(^|\/)src\/test\//.test(path)) return null;
+  if (!/\.(java|groovy)$/.test(path) || !TEST_PATH.test(path)) return null;
   const base = path.split('/').pop().replace(/\.(java|groovy)$/, '');
-  if (/IT$/.test(base)) return null;
   const lines = String(text).split('\n');
   const pkg = /^\s*package\s+([\w.]+)/m.exec(text)?.[1] || '';
   let classLine = 0;

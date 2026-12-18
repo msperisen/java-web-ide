@@ -10,16 +10,18 @@
 // (Surefire's / Failsafe's XML reports, read while the run goes on) go to the pages as `build`
 // messages, and stay here for pages that come later.
 //
-// What a test run runs: the whole build (`mvn test`, the pom's own includes) for the project, or
-// the test classes found in the files (JUnit's @Test & co., Spock specifications) as
-// -Dtest=Class#method,… with -pl <their modules> -am, so a module's tests run with the code of
-// the modules it uses, and nothing else's tests.
+// What a test run runs: the whole build (`mvn test`, the pom's own includes; `mvn verify` with the
+// integration tests) for the project, or the test classes found in the files (JUnit's @Test &
+// co., Spock specifications) as -Dtest=Class#method,… with -pl <their modules> -am, so a module's
+// tests run with the code of the modules it uses, and nothing else's tests. Integration tests
+// (the classes Failsafe runs: its includes in the module's poms, else IT*, *IT, *ITCase) run in
+// `mvn verify` as -Dit.test=…; a selection of both kinds runs both filters in one verify.
 
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findGradle, gradleRootOf, gradlePlan, isGradleDir, gradleProjectOf, isGradleProject, projectPath } from './gradle.js';
+import { findGradle, gradleRootOf, gradlePlan, isGradleDir, gradleProjectOf, isGradleProject, projectPath, testTaskOf, hasIntegrationTests } from './gradle.js';
 
 const MAX_LINES = 20000;
 const SRC_EXT = /\.(java|groovy|kt)$/;
@@ -112,14 +114,15 @@ export function toolFor(root, p = root, wanted = null) {
 export function testClassOf(file, text) {
   if (!SRC_EXT.test(file)) return null;
   const base = path.basename(file).replace(SRC_EXT, '');
-  if (/IT$/.test(base)) return null; // Failsafe's (integration tests): not `mvn test`
-  const isTest = /@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/.test(text) || /\bextends\s+[\w.]*(Specification|Spec)\b/.test(text);
+  const isTest = /@(?:[\w.]+\.)?(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/.test(text) || /\bextends\s+[\w.]*(Specification|Spec)\b/.test(text);
   if (!isTest) return null;
   const pkg = /^\s*package\s+([\w.]+)/m.exec(text)?.[1];
   const abstract = new RegExp(`\\babstract\\s+class\\s+${base}\\b`).test(text);
   return { className: pkg ? `${pkg}.${base}` : base, abstract };
 }
 
+/** Where tests live: src/test (Maven's, Gradle's `test`), src/integrationTest (Gradle's `integrationTest`). */
+export const TEST_DIR = /[/\\]src[/\\](test|integrationTest)[/\\]/;
 /** The test classes in a folder or file: [{module, className, file}] (under src/test, not target). */
 export function testsIn(root, p, { max = 5000 } = {}) {
   const out = [];
@@ -131,7 +134,7 @@ export function testsIn(root, p, { max = 5000 } = {}) {
       if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'target' || e.name === 'build') continue;
       const f = path.join(d, e.name);
       if (e.isDirectory()) walk(f, depth + 1);
-      else if (SRC_EXT.test(e.name) && /[/\\]src[/\\]test[/\\]/.test(f)) add(f);
+      else if (SRC_EXT.test(e.name) && TEST_DIR.test(f)) add(f);
     }
   };
   const add = (f) => {
@@ -209,6 +212,96 @@ export function mavenProjects(root) {
   return out;
 }
 
+// ------------------------------------------------------------------ Surefire or Failsafe
+// Which plugin runs a test class: Failsafe when the module's build has it (its pom, a parent
+// pom in the project, a profile that is on) and the class matches its includes and not its
+// excludes; else Surefire. Surefire's own includes and excludes do not matter here: -Dtest=…
+// runs the classes it names whatever they say.
+export const FAILSAFE_INCLUDES = ['**/IT*.java', '**/*IT.java', '**/*ITCase.java'];
+const listOf = (x, outer, inner) => {
+  const m = new RegExp(`<${outer}>([\\s\\S]*?)</${outer}>`).exec(x);
+  return m ? [...m[1].matchAll(new RegExp(`<${inner}>\\s*([^<]*?)\\s*</${inner}>`, 'g'))].map((i) => unxml(i[1])).filter(Boolean) : null;
+};
+/**
+ * A pom's build plugins and those of its profiles: [{artifactId, managed (pluginManagement),
+ * profile: null | {id, activeByDefault}, includes, excludes}] (includes / excludes: the first
+ * list in the plugin's configuration or its executions'; null: none).
+ */
+export function pomPlugins(text) {
+  const x = String(text).replace(/<!--[\s\S]*?-->/g, '');
+  const out = [];
+  const scan = (part, profile) => {
+    const build = /<build>([\s\S]*?)<\/build>/.exec(part)?.[1];
+    if (!build) return;
+    const pm = /<pluginManagement>([\s\S]*?)<\/pluginManagement>/.exec(build);
+    const take = (t, managed) => {
+      for (const m of t.matchAll(/<plugin>([\s\S]*?)<\/plugin>/g)) out.push({ artifactId: tagOf(m[1], 'artifactId'), managed, profile, includes: listOf(m[1], 'includes', 'include'), excludes: listOf(m[1], 'excludes', 'exclude') });
+    };
+    if (pm) take(pm[1], true);
+    take(pm ? build.replace(pm[0], '') : build, false);
+  };
+  for (const m of x.matchAll(/<profile>([\s\S]*?)<\/profile>/g)) {
+    const id = tagOf(m[1].replace(/<build>[\s\S]*?<\/build>/, ''), 'id');
+    if (id) scan(m[1], { id, activeByDefault: /<activeByDefault>\s*true\s*<\/activeByDefault>/.test(m[1]) });
+  }
+  scan(x.replace(/<profiles>[\s\S]*?<\/profiles>/g, '').replace(/<reporting>[\s\S]*?<\/reporting>/g, ''), null);
+  return out;
+}
+/** The poms a module inherits from in the project: its own first, then its parents' (<relativePath>, default ../pom.xml). */
+function pomChain(root, moduleDir) {
+  const out = [];
+  let file = path.join(moduleDir, 'pom.xml');
+  for (let i = 0; i < 12 && inside(root, file); i++) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { break; }
+    out.push(text);
+    const parent = /<parent>([\s\S]*?)<\/parent>/.exec(text.replace(/<!--[\s\S]*?-->/g, ''))?.[1];
+    if (!parent || /<relativePath\s*\/>/.test(parent)) break; // none, or one from a repository
+    let next = path.resolve(path.dirname(file), tagOf(parent, 'relativePath') || '..');
+    if (!/\.xml$/.test(next)) next = path.join(next, 'pom.xml');
+    if (next === file) break;
+    file = next;
+  }
+  return out;
+}
+/**
+ * Failsafe in a module: {configured, includes, excludes}. `profiles`: the Maven panel's (`id`
+ * on, `!id` off); a profile is on when it is chosen, or active by default and not turned off.
+ * The nearest list wins (the module's pom before its parents'), as Maven's configuration does.
+ */
+export function failsafeOf(root, moduleDir, profiles = []) {
+  const want = new Set(profiles.filter((p) => !/^[!-]/.test(p)));
+  const off = new Set(profiles.filter((p) => /^[!-]/.test(p)).map((p) => p.slice(1)));
+  const on = (pr) => !pr || want.has(pr.id) || (pr.activeByDefault && !off.has(pr.id));
+  const entries = pomChain(root, moduleDir).flatMap((t) => pomPlugins(t)).filter((e) => e.artifactId === 'maven-failsafe-plugin' && on(e.profile));
+  return {
+    configured: entries.some((e) => !e.managed),
+    includes: entries.find((e) => e.includes?.length)?.includes || FAILSAFE_INCLUDES,
+    excludes: entries.find((e) => e.excludes?.length)?.excludes || [],
+  };
+}
+/**
+ * Does an include / exclude pattern match a class? Patterns as Surefire and Failsafe read them:
+ * `**\/*IT.java` (a file's extension means its class, Groovy's too), `*Slice` (no folder: in any
+ * package), `%regex[.*IT.*]` (against `pkg/Name.class`).
+ */
+export function matchesPattern(pattern, className) {
+  const cls = String(className).replace(/\./g, '/');
+  const pat = String(pattern).trim();
+  const rx = /^%regex\[(.*)\]$/.exec(pat);
+  if (rx) { try { return new RegExp(`^(?:${rx[1]})$`).test(`${cls}.class`); } catch { return false; } }
+  if (!pat || /\$\{/.test(pat)) return false; // a property: not evaluated here
+  let p = pat.replace(/\\/g, '/').replace(/\.(java|class|groovy|kt)$/, '');
+  if (!p.includes('/')) p = `**/${p}`;
+  let re = '';
+  for (let i = 0; i < p.length; i++) {
+    if (p.startsWith('**/', i)) { re += '(?:.*/)?'; i += 2; } else if (p.startsWith('**', i)) { re += '.*'; i += 1; } else if (p[i] === '*') re += '[^/]*'; else if (p[i] === '?') re += '[^/]'; else re += p[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`).test(cls);
+}
+/** Is a test class Failsafe's (an integration test) in a module with this Failsafe (failsafeOf)? */
+export const isIntegrationTest = (failsafe, className) => !!failsafe?.configured && failsafe.includes.some((p) => matchesPattern(p, className)) && !failsafe.excludes.some((p) => matchesPattern(p, className));
+
 // ------------------------------------------------------------------ the command
 /** Arguments as a shell would split them (quotes group, no variables): `-Dx="a b" clean`. */
 export function splitArgs(s) {
@@ -281,8 +374,10 @@ export function plan(root, job, extraArgs = '') {
     if (!abs.startsWith(root)) throw httpError(400, 'outside the project');
     const reactor = reactorOf(root, abs);
     if (!reactor) throw httpError(400, 'no pom.xml in this project: tests run with Maven');
-    // the whole project: Maven's own idea of the tests (the pom's includes and excludes)
-    if (job.scope === 'all' || abs === reactor) return { reactor, args: [...base, 'test', ...testArgs], modules: [], planned: [], label: 'All tests' };
+    // the whole project: Maven's own idea of the tests (the pom's includes and excludes);
+    // with the integration tests: up to verify (Failsafe's goals run there)
+    if (job.scope === 'all-it') return { reactor, args: [...base, 'verify', ...testArgs], modules: [], planned: [], label: 'All tests incl. integration', runs: { unit: true, it: true } };
+    if (job.scope === 'all' || abs === reactor) return { reactor, args: [...base, 'test', ...testArgs], modules: [], planned: [], label: 'All tests', runs: { unit: true } };
     const found = testsIn(root, abs);
     if (!found.length) throw httpError(400, `no tests in ${path.relative(root, abs) || 'the project'} (JUnit @Test or Spock specifications under src/test)`);
     tests = found.map((t) => ({ ...t, method: job.method || null }));
@@ -293,7 +388,23 @@ export function plan(root, job, extraArgs = '') {
   if (!reactor) throw httpError(400, 'no pom.xml for these tests');
   const modules = [...new Set(tests.map((t) => t.module).filter((m) => m && m !== reactor))];
   const pl = modules.length ? ['-pl', modules.map((m) => path.relative(reactor, m)).join(','), '-am'] : [];
-  return { reactor, args: [...base, 'test', ...pl, `-Dtest=${testFilter(tests)}`, ...testArgs], modules, label, planned: tests.map((t) => ({ className: t.className, method: t.method ? featureOf(t.method) : null, module: t.module })) };
+  // Surefire's or Failsafe's: by the module's Failsafe (read once per module)
+  const failsafe = new Map();
+  const isIt = (t) => {
+    const m = t.module || reactor;
+    if (!failsafe.has(m)) failsafe.set(m, failsafeOf(root, m, job.options?.profiles || []));
+    return isIntegrationTest(failsafe.get(m), t.className);
+  };
+  const its = tests.filter(isIt);
+  const units = tests.filter((t) => !its.includes(t));
+  const planned = tests.map((t) => ({ className: t.className, method: t.method ? featureOf(t.method) : null, module: t.module, ...(its.includes(t) ? { it: true } : {}) }));
+  if (!its.length) return { reactor, args: [...base, 'test', ...pl, `-Dtest=${testFilter(tests)}`, ...testArgs], modules, label, planned, runs: { unit: true } };
+  // integration tests: verify, Failsafe's -Dit.test (the same filter as -Dtest); Surefire runs
+  // the others of the selection, or nothing (a name no class has)
+  return {
+    reactor, modules, label, planned, runs: { unit: units.length > 0, it: true },
+    args: [...base, 'verify', ...pl, `-Dtest=${units.length ? testFilter(units) : 'NoSuchTest'}`, `-Dit.test=${testFilter(its)}`, ...testArgs, '-Dfailsafe.failIfNoSpecifiedTests=false'],
+  };
 }
 /** A job for Gradle: what plan() does for Maven (the tests found the same way). */
 function planGradle(root, job, extraArgs) {
@@ -307,26 +418,41 @@ function planGradle(root, job, extraArgs) {
   let tests;
   let label;
   if (job.tests) {
-    tests = job.tests.map((t) => ({ className: String(t.className), method: t.method ? featureOf(String(t.method)) : null, module: inside(root, t.module ? path.resolve(root, t.module) : t.file ? moduleOf(root, path.resolve(root, t.file)) : null) || buildRoot }));
+    tests = job.tests.map((t) => {
+      const file = t.file ? inside(root, path.resolve(root, t.file)) : null;
+      const module = inside(root, t.module ? path.resolve(root, t.module) : file ? moduleOf(root, file) : null) || buildRoot;
+      return { className: String(t.className), method: t.method ? featureOf(String(t.method)) : null, module, task: testTaskOf(module, { file, className: t.className }) };
+    });
     label = tests.length === 1 ? `${simple(tests[0].className)}${tests[0].method ? '.' + tests[0].method : ''}` : `${tests.length} tests`;
   } else {
-    if (job.scope === 'all' || where === buildRoot || where === root) return gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, label: 'All tests' });
-    // a project's folder: its test task, as its build has it
+    if (job.scope === 'all' || job.scope === 'all-it' || where === buildRoot || where === root) return gradlePlan(buildRoot, { ...job, kind: 'test' }, opts);
+    // a project's folder: its test task (and its integrationTest), as its build has them
     if (isGradleProject(root, where)) {
       const pp = projectPath(buildRoot, where);
-      const p = gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, label: `Tests in ${path.relative(root, where)}` });
-      p.args[p.args.length - 1] = `${pp}:test`;
+      const tasks = hasIntegrationTests(where) ? ['test', 'integrationTest'] : ['test'];
+      const p = gradlePlan(buildRoot, { ...job, kind: 'test' }, { ...opts, tasks: tasks.map((t) => (pp === ':' ? `:${t}` : `${pp}:${t}`)), label: `Tests in ${path.relative(root, where)}` });
       p.modules = [where];
       return p;
     }
     const found = testsIn(root, where);
     if (!found.length) throw httpError(400, `no tests in ${path.relative(root, where) || 'the project'} (JUnit @Test or Spock specifications under src/test)`);
-    tests = found.map((t) => ({ ...t, module: t.module || buildRoot, method: job.method ? featureOf(job.method) : null }));
+    tests = found.map((t) => ({ ...t, module: t.module || buildRoot, method: job.method ? featureOf(job.method) : null, task: testTaskOf(t.module || buildRoot, { file: t.file }) }));
     label = job.method ? `${simple(tests[0].className)}.${featureOf(job.method)}` : fs.statSync(where).isDirectory() ? `Tests in ${path.relative(root, where)}` : simple(tests[0].className);
   }
   return gradlePlan(buildRoot, job, { ...opts, tests, label });
 }
 const simple = (c) => String(c).split('.').pop();
+/**
+ * The JVMs a Debug run waits in: [{port, which: 'unit' | 'it'}]. `runs`: what the plan runs
+ * ({unit, it}); the first gets `debugPort`, the second `debugPortIt` (server/index.js gives both).
+ */
+export function debugPortsOf(request, runs = { unit: true }) {
+  if (!request.debugPort) return [];
+  const out = [];
+  if (runs.unit) out.push({ port: request.debugPort, which: 'unit' });
+  if (runs.it) out.push({ port: out.length ? request.debugPortIt || request.debugPort + 1 : request.debugPort, which: 'it' });
+  return out;
+}
 const inside = (root, p) => (p && (p === root || p.startsWith(root + path.sep)) ? p : null);
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
 
@@ -430,7 +556,7 @@ export class Maven {
   }
   meta() {
     const j = this.job;
-    return { id: j.id, kind: j.kind, tool: j.tool, debug: !!j.request?.debugPort, label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
+    return { id: j.id, kind: j.kind, tool: j.tool, debug: !!j.request?.debugPort, debugPorts: j.debugPorts || [], label: j.label, request: j.request, cmd: j.cmd, cwd: j.cwd, line: j.line, started: j.started, ended: j.ended || null, status: j.status, code: j.code ?? null, via: j.via, summary: j.summary || null };
   }
   /**
    * What a request runs, without running it: {cmd, cwd, line (for a terminal in cwd), javaHome,
@@ -449,15 +575,18 @@ export class Maven {
       if (g.problem) throw httpError(400, g.problem);
       // --continue: the other projects' tests also run when one project's fail
       const cmd = [...g.cmd, ...(request.kind === 'test' ? ['--continue'] : []), ...p.args];
-      return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn: g };
+      return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn: g, debugPorts: p.debugPorts || [] };
     }
     const p = plan(this.root, request, s.args);
     const mvn = findMaven(p.reactor, s.maven);
     if (mvn.problem) throw httpError(400, mvn.problem);
-    // Debug: the test JVM waits for the debugger on this port (server/debug.js attaches)
-    const debug = request.debugPort ? [`-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${request.debugPort}`] : [];
+    // Debug: the test JVM waits for the debugger on its port (server/debug.js attaches). Surefire's
+    // and Failsafe's JVMs run one after the other: each its own port, its own debug session
+    const debugPorts = debugPortsOf(request, p.runs);
+    const jdwp = (port) => `-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${port}`;
+    const debug = debugPorts.map((d) => `-Dmaven.${d.which === 'it' ? 'failsafe' : 'surefire'}.debug=${jdwp(d.port)}`);
     const cmd = [...mvn.cmd, ...p.args, ...debug];
-    return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn };
+    return { tool, cmd, cwd: p.reactor, line: shellLine(cmd, p.reactor, javaHome), javaHome, plan: p, mvn, debugPorts };
   }
   /** Starts a job; one at a time (`replace`: the running one is stopped first). */
   async run(request, { replace = false } = {}) {
@@ -471,7 +600,7 @@ export class Maven {
     if (c.javaHome) { env.JAVA_HOME = c.javaHome; env.PATH = `${path.join(env.JAVA_HOME, 'bin')}${path.delimiter}${env.PATH}`; }
     const j = this.job = {
       id: Date.now().toString(36), kind: request.kind, tool: c.tool, label: p.label, request, cmd: c.cmd, cwd: c.cwd, line: c.line, via: c.mvn.via,
-      started: Date.now(), status: 'running', lines: [], problems: [], results: new Map(), planned: p.planned, logs: new Map(), modules: p.modules, running: null, reportsSeen: new Map(),
+      started: Date.now(), status: 'running', lines: [], problems: [], results: new Map(), planned: p.planned, logs: new Map(), modules: p.modules, running: null, reportsSeen: new Map(), debugPorts: c.debugPorts,
     };
     this.send({ kind: 'start', job: this.meta(), planned: j.planned });
     let proc;

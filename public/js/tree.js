@@ -258,7 +258,8 @@ export class ProjectTree {
     // Maven: a folder's tests, a test file's
     const runItems = [];
     if (n.dir) runItems.push({ label: n === this.root ? 'Maven: Run All Tests' : `Maven: Run Tests in '${basename(n.path)}'`, run: () => (n === this.root ? this.ide.build.runAll() : this.ide.build.runPath(n.path)) });
-    else if (/(^|\/)src\/test\/.*\.(java|groovy)$/.test(n.path)) runItems.push({ label: `Maven: Run '${basename(n.path).replace(/\.\w+$/, '')}'`, key: '⌃⇧R', run: () => this.ide.build.runPath(n.path) });
+    if (n === this.root) runItems.push({ label: 'Maven: Run All Tests incl. Integration Tests', run: () => this.ide.build.runAllWithIntegration() });
+    else if (!n.dir && /(^|\/)src\/(test|integrationTest)\/.*\.(java|groovy)$/.test(n.path)) runItems.push({ label: `Maven: Run '${basename(n.path).replace(/\.\w+$/, '')}'`, key: '⌃⇧R', run: () => this.ide.build.runPath(n.path) });
     if (n.dir) runItems.push({ label: 'Maven: Compile', key: `${M}F9`, run: () => this.ide.build.compile() });
     if (runItems.length) runItems.push('-');
     contextMenu(e.clientX, e.clientY, [

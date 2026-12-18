@@ -22,6 +22,7 @@ before(() => {
   w('shop/libs/util/build.gradle.kts', 'plugins {\n  `java-library`\n}\n');
   w('shop/core/src/main/java/shop/Item.java', 'package shop;\npublic class Item {}\n');
   w('shop/core/src/test/groovy/shop/ItemSpec.groovy', 'package shop\nclass ItemSpec extends spock.lang.Specification {\n  def "a feature"() { expect: true }\n}\n');
+  w('shop/app/src/integrationTest/groovy/shop/app/CheckoutIT.groovy', 'package shop.app\nclass CheckoutIT extends spock.lang.Specification {\n  def "pays"() { expect: true }\n}\n');
   w('shop/app/src/main/java/shop/app/Main.java', 'package shop.app;\npublic class Main { public static void main(String[] a) {} }\n');
   w('shop/gradlew', '#!/bin/sh\n');
   fs.chmodSync(path.join(root, 'shop/gradlew'), 0o755);
@@ -73,6 +74,26 @@ test('Gradle commands: compile, tests, a project, one test, tasks in a project',
   const debug = plan(root, { kind: 'test', path: 'shop/core', tool: 'gradle', debugPort: 5005 });
   assert.ok(debug.args.includes('-PideDebugPort=5005'));
   assert.throws(() => plan(root, { kind: 'goals', goals: ' ', module: 'shop', tool: 'gradle' }), /no tasks/);
+});
+
+test('Gradle integration tests: src/integrationTest runs with integrationTest, its JVM debugged on a port of its own', () => {
+  const g = (job) => { const p = plan(root, { ...job, tool: 'gradle' }); return { args: p.args.slice(p.args.indexOf(INIT_SCRIPT) + 1), planned: p.planned, debugPorts: p.debugPorts, label: p.label }; };
+  // a file under src/integrationTest, one feature
+  let p = g({ kind: 'test', path: 'shop/app/src/integrationTest/groovy/shop/app/CheckoutIT.groovy', method: 'pays' });
+  assert.deepEqual(p.args, [':app:integrationTest', '--tests', 'shop.app.CheckoutIT.pays']);
+  assert.equal(p.planned[0].it, true);
+  // by name only (Rerun Failed): found under src/integrationTest; with a unit test: both tasks, a port each
+  p = g({ kind: 'test', debugPort: 5005, debugPortIt: 5006, tests: [{ className: 'shop.app.CheckoutIT', method: 'pays', module: 'shop/app' }, { className: 'shop.ItemSpec', module: 'shop/core' }] });
+  assert.deepEqual(p.args, ['-PideDebugPort=5005', '-PideDebugPort_integrationTest=5006', ':app:integrationTest', '--tests', 'shop.app.CheckoutIT.pays', ':core:test', '--tests', 'shop.ItemSpec']);
+  assert.deepEqual(p.debugPorts, [{ port: 5005, which: 'unit' }, { port: 5006, which: 'it' }]);
+  // only integration tests: the one port
+  assert.deepEqual(g({ kind: 'test', debugPort: 5005, debugPortIt: 5006, tests: [{ className: 'shop.app.CheckoutIT', module: 'shop/app' }] }).args.slice(0, 2), ['-PideDebugPort=5005', ':app:integrationTest']);
+  // a project's folder: both of its test tasks; everything: test (and integrationTest when asked)
+  assert.deepEqual(g({ kind: 'test', path: 'shop/app' }).args, [':app:test', ':app:integrationTest']);
+  assert.deepEqual(g({ kind: 'test', path: 'shop' }).args, ['test']);
+  assert.deepEqual(g({ kind: 'test', path: 'shop', scope: 'all-it' }), { args: ['test', 'integrationTest'], planned: [], debugPorts: [], label: 'All tests incl. integration' });
+  // the init script: a task's own port first
+  assert.match(fs.readFileSync(INIT_SCRIPT, 'utf8'), /findProperty\("ideDebugPort_\$\{t\.name\}"\) \?: project\.findProperty\('ideDebugPort'\)/);
 });
 
 test('gradle tasks --all, read', () => {

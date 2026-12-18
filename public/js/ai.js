@@ -141,6 +141,8 @@ export class AI {
     this.input.addEventListener('input', () => { this.autosize(); if (!this.checkStopPhrase()) this.armAutoSend(); });
     this.ctxRow = h('div', { class: 'ai-ctx' });
     this.footRow = h('div', { class: 'ai-foot' });
+    // its buttons do not take the focus from the input (they are redrawn on a click: it would be lost)
+    this.footRow.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
     // the input's height: dragged at the line over it (kept; a double click: as tall as its text)
     this.inputH = localGet('ai.inputHeight', null);
     const grip = h('div', { class: 'ai-grip', title: 'Drag to resize the input (double-click: fit the text)' });
@@ -303,6 +305,14 @@ export class AI {
     this.cancelAutoSend();
     this.input.value = msg;
     this.sendFromInput();
+    this.refocusInput();
+  }
+  /** After a recognised phrase: on with typing (or dictating) in the input, unless you are in the editor or another field by now. */
+  refocusInput() {
+    const at = document.activeElement;
+    if (at && at !== document.body && at !== this.input && !this.msgs.contains(at) && !this.footRow.contains(at)) return;
+    this.input.focus();
+    this.input.setSelectionRange(this.input.value.length, this.input.value.length);
   }
   /** Is there something a stop phrase stops: an answer, the reading, an auto-send to come. */
   stoppable() { return this.busy() || this.speaker.id !== null || !!this.autoSendAt; }
@@ -324,6 +334,7 @@ export class AI {
       this.input.value = before;
       this.inputHistory.reset();
       this.autosize();
+      this.refocusInput();
       toast('Stopped (stop phrase)', 'info', 2000);
     }, 400);
     return true;

@@ -3,7 +3,32 @@
 // prompt / confirm / choice dialogs.
 
 import { api } from './api.js';
-import { looseParse, display, fromEvent, reserved } from './keymap.js';
+import { display, fromEvent, reserved, parseQuery, findByKey, searchPress } from './keymap.js';
+
+/**
+ * A search field that also searches by key (keymap.js): keys pressed in it (⌘B; modifiers alone
+ * while it is empty or holds a search by key: ⌘, ⌥⌘) become the search, as the IDE shows them.
+ * `onKey()`: after it did. ⌘V still pastes (over a search by key); a letter typed after a search
+ * by modifiers starts a search by words.
+ */
+function keySearchField(input, onKey) {
+  const keyQuery = () => parseQuery(input.value, isMac);
+  input.addEventListener('keydown', (e) => {
+    const free = !input.value.trim() || !!keyQuery();
+    if (free && (isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyV') return;
+    const t = searchPress(e, isMac, free);
+    if (t) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      input.value = t;
+      onKey();
+      return;
+    }
+    const q = keyQuery();
+    if (q && !q.key && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) input.value = '';
+  });
+  input.addEventListener('paste', () => { if (keyQuery()) input.value = ''; });
+}
 import { h, esc, basename, dirname, fileIconClass, symIcon, fuzzy, highlight, markRange, debounce, localGet, localSet, splitter, isMac, toast } from './util.js';
 
 export class Dialogs {
@@ -90,7 +115,11 @@ export class Dialogs {
 
   // ------------------------------------------------------------ list popup
   // sources: [{id, title, search(q) -> Promise<items>}] item: {icon, label(html), hint, run()}
-  listPopup({ tabs, initialTab, placeholder, initialQuery = '' }) {
+  /**
+   * A popup that searches (Search Everywhere, Recent Files, …). `keysTab`: a key press with ⌘,
+   * ⌃ or ⌥ (or an F-key) in its field goes to that tab as the shortcut to find.
+   */
+  listPopup({ tabs, initialTab, placeholder, initialQuery = '', keysTab = null }) {
     let tabIdx = Math.max(0, tabs.findIndex((t) => t.id === initialTab));
     let items = [];
     let sel = 0;
@@ -125,6 +154,8 @@ export class Dialogs {
     }, 60);
     const choose = (i) => { const it = items[i]; if (!it) return; this.close(); it.run(); };
     input.addEventListener('input', run);
+    // keys pressed in the field: a search by key, in the keys' tab
+    if (keysTab) keySearchField(input, () => { tabIdx = Math.max(0, tabs.findIndex((t) => t.id === keysTab)); renderHead(); run(); });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { sel = Math.min(items.length - 1, sel + 1); mark(); e.preventDefault(); }
       else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); mark(); e.preventDefault(); }
@@ -191,17 +222,17 @@ export class Dialogs {
         run: () => ide.editors.open(s.uri, { line: s.line, col: s.col }),
       }));
     };
-    // actions: by name, or by their key (typed as "⇧⌘O", "cmd shift o", "ctrl alt h", "F12")
+    // actions: by name, or by key (pressed or typed: ⌘B, ⌥⌘, cmd shift o; as the Keymap searches)
     const actions = async (q) => {
       const item = (a, label) => ({ group: 'Actions', icon: h('span', { class: 'ico' }, '⚡'), label, hint: esc(ide.keys.label(a.id)), run: () => a.run() });
-      const byKey = looseParse(q, isMac);
-      const hits = byKey ? ide.actions.list().filter((a) => ide.keys.key(a.id) === byKey) : [];
-      const named = ide.actions.list().filter((a) => !hits.includes(a)).map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score);
-      return [...hits.map((a) => item(a, esc(a.label))), ...named.map(({ a, m }) => item(a, highlight(a.label, m.indices)))].slice(0, 40);
+      const list = ide.actions.list();
+      const kq = parseQuery(q, isMac);
+      if (kq) return findByKey(Object.fromEntries(list.map((a) => [a.id, ide.keys.key(a.id)])), kq, isMac).map((id) => list.find((a) => a.id === id)).map((a) => item(a, esc(a.label)));
+      return list.map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score).slice(0, 40).map(({ a, m }) => item(a, highlight(a.label, m.indices)));
     };
     this.listPopup({
-      placeholder: 'Search classes, files, symbols and actions…',
-      initialTab, initialQuery,
+      placeholder: 'Search classes, files, symbols and actions (or press a shortcut)…',
+      initialTab, initialQuery, keysTab: 'actions',
       tabs: [
         { id: 'all', title: 'All', search: async (q) => { const [c, f, s, a] = await Promise.all([classes(q, 12), files(q, 12), symbols(q, 12), q ? actions(q) : []]); return [...c, ...f, ...s, ...a.slice(0, 6)]; } },
         { id: 'classes', title: 'Classes', search: (q) => classes(q) },
@@ -413,7 +444,8 @@ export class Dialogs {
 
   /**
    * The keymap (keys.js, keymap.js): every action that can have a key, searchable by its name
-   * or its key (typed: "⇧⌘O", "ctrl alt h"; or pressed: ⌨). Click a key to change it: press the
+   * or by key, pressed or typed (⌘B finds ⌘B and ⌥⌘B; ⌥⌘ every key with both; as Search
+   * Everywhere's Actions). Click a key to change it: press the
    * new one (Esc: cancel, ⌫: no key); a key another action has asks first, a key the browser
    * keeps is refused. ↺ goes back to the preset's key; *Reset all* drops every change.
    */
@@ -421,9 +453,7 @@ export class Dialogs {
     const ide = this.ide, keys = ide.keys;
     const all = ide.actions.list().filter((a) => keys.rebindable(a) || a.fixed);
     let editing = null; // {id, key?, clash?: [ids], error?}
-    let finding = false;
-    const search = h('input', { class: 'km-search', placeholder: 'Search actions, or a shortcut (⇧⌘O, ctrl alt h)…', spellcheck: 'false' });
-    const findBtn = h('button', { class: 'km-find', title: 'Find by shortcut: press the keys' }, '⌨ Find by keys');
+    const search = h('input', { class: 'km-search', placeholder: `Search actions, or press keys: ${isMac ? '⌘, ⌥⌘, ⌥⌘B' : 'Ctrl, Ctrl+Alt, Ctrl+Alt+B'}…`, spellcheck: 'false' });
     const preset = h('select', { class: 'km-preset', title: 'Keymap preset: your own changes stay on top of it' }, ...keys.presets().map((p) => h('option', { value: p.id }, p.label)));
     const resetAll = h('button', { class: 'km-reset-all', title: 'Drop all your changes: the preset’s keys again' }, 'Reset all');
     const list = h('div', { class: 'dlg-list km-list' });
@@ -443,8 +473,8 @@ export class Dialogs {
     const resetOne = (id) => { const own = { ...keys.config.keys }; delete own[id]; save({ preset: keys.config.preset, keys: own }); };
     preset.onchange = () => save({ preset: preset.value, keys: keys.config.keys });
     resetAll.onclick = () => { if (Object.keys(keys.config.keys).length) save({ preset: keys.config.preset, keys: {} }); };
-    findBtn.onclick = () => { finding = !finding; editing = null; draw(); dlg.focus(); };
     search.addEventListener('input', () => draw());
+    keySearchField(search, () => draw());
     // who else has a key
     const holders = () => { const m = new Map(); for (const a of all) { const k = keys.key(a.id); if (k) m.set(k, [...(m.get(k) || []), a.id]); } return m; };
     const labelOf = (id) => all.find((a) => a.id === id)?.label || id;
@@ -453,22 +483,20 @@ export class Dialogs {
       const n = Object.keys(keys.config.keys).length;
       changed.textContent = n ? `${n} changed` : '';
       resetAll.disabled = !n;
-      findBtn.classList.toggle('on', finding);
       const q = search.value.trim();
-      const byKey = looseParse(q, isMac);
       const ql = q.toLowerCase();
-      const exact = (a) => !!byKey && keys.key(a.id) === byKey;
-      // a shortcut searched: the action that has exactly it first
-      const rows = all.filter((a) => !q || exact(a) || a.label.toLowerCase().includes(ql) || keys.label(a.id).toLowerCase().includes(ql) || a.id.toLowerCase().includes(ql))
-        .sort((a, b) => exact(b) - exact(a));
+      // by key (⌘B: also ⌥⌘B; ⌥⌘: every key with both), the closest first; else by name
+      const kq = parseQuery(q, isMac);
+      const rows = kq ? findByKey(Object.fromEntries(all.map((a) => [a.id, keys.key(a.id)])), kq, isMac).map((id) => all.find((a) => a.id === id))
+        : all.filter((a) => !q || a.label.toLowerCase().includes(ql) || a.id.toLowerCase().includes(ql));
       const own = holders();
-      list.replaceChildren(...(finding ? [h('div', { class: 'km-hint' }, 'Press the keys to find what has them (Esc: stop)…')] : []), ...rows.map((a) => {
+      list.replaceChildren(...rows.map((a) => {
         const k = keys.key(a.id);
         const others = k ? (own.get(k) || []).filter((x) => x !== a.id) : [];
         const ed = editing?.id === a.id;
         const keyCell = a.fixed
           ? h('span', { class: 'km-key fixed', title: 'A fixed key' }, h('kbd', {}, a.fixed))
-          : h('button', { class: 'km-key' + (ed ? ' editing' : ''), title: 'Change the key', onclick: (e) => { e.stopPropagation(); editing = { id: a.id }; finding = false; draw(); dlg.focus(); } },
+          : h('button', { class: 'km-key' + (ed ? ' editing' : ''), title: 'Change the key', onclick: (e) => { e.stopPropagation(); editing = { id: a.id }; draw(); dlg.focus(); } },
             ed ? h('span', { class: 'km-press' }, editing.key ? h('kbd', {}, display(editing.key, isMac)) : 'Press keys…') : k ? h('kbd', {}, keys.label(a.id)) : h('span', { class: 'km-none' }, 'no key'));
         const row = h('div', { class: 'row km-row' + (ed ? ' selected' : '') },
           h('span', { class: 'label', title: 'Run it', onclick: () => { if (!ed) { this.close(); a.run(); } } }, a.label),
@@ -488,18 +516,10 @@ export class Dialogs {
     };
     const dlg = h('div', { class: 'dialog keymap', tabindex: '-1' },
       h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Keymap'), preset, h('span', { class: 'spacer' }), changed, resetAll),
-      h('div', { class: 'km-bar' }, search, findBtn),
+      h('div', { class: 'km-bar' }, search),
       list,
       h('div', { class: 'dlg-foot' }, h('span', {}, `Kept with the IDE’s settings. ⌘ is Ctrl off the Mac. The browser keeps some keys (⌘W, ⌘T, ⌘N): they cannot be had.`)));
     dlg.addEventListener('keydown', (e) => {
-      if (finding) {
-        if (['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) return;
-        e.preventDefault(); e.stopPropagation();
-        if (e.key === 'Escape' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) { finding = false; draw(); search.focus(); return; }
-        const k = fromEvent(e, isMac);
-        if (k) { search.value = display(k, isMac); finding = false; draw(); search.focus(); }
-        return;
-      }
       if (editing) {
         if (['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) return;
         e.preventDefault(); e.stopPropagation();

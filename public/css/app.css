@@ -906,9 +906,6 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 .km-reset-all:disabled { opacity: .45; }
 .km-bar { display: flex; gap: 6px; padding: 8px 10px; }
 .km-search { flex: 1; }
-.km-find { padding: 3px 9px; border-radius: 5px; color: var(--fg-muted); white-space: nowrap; }
-.km-find:hover, .km-find.on { background: var(--bg-hover); color: var(--accent); }
-.km-hint { padding: 8px 12px; color: var(--accent); }
 .km-row .label { cursor: pointer; }
 .km-scope { margin-left: auto; padding-left: 12px; color: var(--fg-dim); font-size: 11px; }
 .km-clash { color: var(--warn, #e5c07b); margin-left: 8px; cursor: help; }

@@ -66,6 +66,54 @@ test('keys no page gets, keys that type', () => {
   assert.equal(K.reserved('Alt+W'), null);
 });
 
+test('a shortcut pressed in a search field; the field keeps its editing keys', () => {
+  const ev = (code, m = {}) => ({ code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...m });
+  assert.equal(K.shortcutPress(ev('KeyB', { metaKey: true })), 'Mod+B');
+  assert.equal(K.shortcutPress(ev('KeyH', { ctrlKey: true, altKey: true })), 'Ctrl+Alt+H');
+  assert.equal(K.shortcutPress(ev('KeyO', { metaKey: true, shiftKey: true })), 'Shift+Mod+O');
+  assert.equal(K.shortcutPress(ev('F12')), 'F12', 'an F-key alone');
+  assert.equal(K.shortcutPress(ev('F6', { shiftKey: true })), 'Shift+F6');
+  assert.equal(K.shortcutPress(ev('Enter', { altKey: true })), 'Alt+Enter');
+  assert.equal(K.shortcutPress(ev('ArrowUp', { altKey: true, metaKey: true })), 'Alt+Mod+Up', '⌥⌘ with an arrow: no editing key');
+  assert.equal(K.shortcutPress(ev('KeyB', { ctrlKey: true }), false), 'Mod+B', 'Ctrl off the Mac');
+  for (const [code, m, mac] of [['KeyA', { metaKey: true }], ['KeyC', { metaKey: true }], ['KeyV', { metaKey: true }], ['KeyZ', { metaKey: true, shiftKey: true }],
+    ['ArrowLeft', { altKey: true }], ['ArrowLeft', { metaKey: true, shiftKey: true }], ['Backspace', { altKey: true }], ['KeyA', { ctrlKey: true }], ['KeyE', { ctrlKey: true }],
+    ['KeyA', { ctrlKey: true }, false], ['KeyY', { ctrlKey: true }, false], ['ArrowLeft', { ctrlKey: true }, false],
+    ['KeyB'], ['KeyB', { shiftKey: true }], ['Escape'], ['ArrowDown'], ['Enter'], ['Tab']])
+    assert.equal(K.shortcutPress(ev(code, m), mac ?? true), null, `${code} ${JSON.stringify(m || {})} stays the field's`);
+});
+
+test('a search by key: at least its modifiers, its key if it has one, the closest first', () => {
+  const keys = { decl: 'Mod+B', impl: 'Alt+Mod+B', symbol: 'Alt+Mod+O', rename: 'F2', file: 'Shift+Mod+O', calls: 'Ctrl+Alt+H', none: '' };
+  const find = (q, mac = true) => K.findByKey(keys, K.parseQuery(q, mac), mac);
+  assert.deepEqual(find('⌘B'), ['decl', 'impl'], 'exactly it first, then with more modifiers');
+  assert.deepEqual(find('⌥⌘B'), ['impl']);
+  assert.deepEqual(find('⌥⌘'), ['impl', 'symbol'], 'modifiers alone');
+  assert.deepEqual(find('⌘'), ['decl', 'impl', 'symbol', 'file'], '⌘ alone first, then one modifier more');
+  assert.deepEqual(find('cmd shift'), ['file']);
+  assert.deepEqual(find('ctrl alt h'), ['calls']);
+  assert.deepEqual(find('Ctrl+Alt+', false), ['impl', 'symbol', 'calls'], 'off the Mac: Ctrl is ⌘ and ⌃');
+  assert.deepEqual(find('F2'), ['rename']);
+  assert.equal(K.parseQuery('go to'), null, 'words');
+  assert.equal(K.parseQuery('b'), null, 'a letter alone is a word');
+  assert.equal(K.showQuery(K.parseQuery('alt cmd')), '⌥⌘');
+  assert.equal(K.showQuery(K.parseQuery('⌥⌘'), false), 'Ctrl+Alt+');
+});
+
+test('keys pressed in a search field: modifiers alone while it is free', () => {
+  const ev = (key, code, m = {}) => ({ key, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...m });
+  assert.equal(K.searchPress(ev('Meta', 'MetaLeft', { metaKey: true }), true, true), '⌘');
+  assert.equal(K.searchPress(ev('Alt', 'AltLeft', { metaKey: true, altKey: true }), true, true), '⌥⌘', 'while ⌘ is held');
+  assert.equal(K.searchPress(ev('b', 'KeyB', { metaKey: true, altKey: true }), true, true), '⌥⌘B');
+  assert.equal(K.searchPress(ev('Shift', 'ShiftLeft', { shiftKey: true }), true, true), null, '⇧ alone: a capital comes');
+  assert.equal(K.searchPress(ev('Meta', 'MetaLeft', { metaKey: true }), true, false), null, 'words in the field: no');
+  assert.equal(K.searchPress(ev('a', 'KeyA', { metaKey: true }), true, true), '⌘A', 'free: ⌘A searches');
+  assert.equal(K.searchPress(ev('a', 'KeyA', { metaKey: true }), true, false), null, 'words: ⌘A selects them');
+  assert.equal(K.searchPress(ev('b', 'KeyB', { metaKey: true }), true, false), '⌘B');
+  assert.equal(K.searchPress(ev('b', 'KeyB'), true, true), null, 'a letter types');
+  assert.equal(K.searchPress(ev('Control', 'ControlLeft', { ctrlKey: true }), false, true), 'Ctrl+', 'off the Mac');
+});
+
 test('a shortcut typed into a search', () => {
   assert.equal(K.looseParse('⇧⌘O'), 'Shift+Mod+O');
   assert.equal(K.looseParse('cmd+shift+o'), 'Shift+Mod+O');

@@ -563,9 +563,14 @@ closing a tab is ⌥W.
 
 **Keymap** – `?` in the toolbar (also *Keymap…* in the commands and in Settings) lists every
 action that has a key, or can have one:
-- **Find**: search by name, or by a shortcut typed the way you write it (`⇧⌘O`, `cmd shift o`,
-  `ctrl alt h`, `F12`); *⌨ Find by keys* takes the keys you press. Search Everywhere's *Actions*
-  (⇧⇧, ⇧⌘A) finds actions by their shortcut the same way and shows each one's key.
+- **Find**: search by name, or by key – press it in the search field, or type it the way you
+  write it (`⌥⌘B`, `cmd shift o`, `ctrl alt h`). A search by key finds every key with at least
+  its modifiers, the closest first: ⌘B finds ⌘B and ⌥⌘B; holding ⌘ shows every key with ⌘,
+  adding ⌥ narrows it to ⌥⌘ (modifiers alone count while the field is empty or holds a search by
+  key; ⇧ alone does not, it starts a capital). Deleting the key from ⌥⌘B leaves ⌥⌘, still a
+  search by key. Once the field holds words, ⌘A/C/V/X/Z and moving by word edit them; ⌘V always
+  pastes. Search Everywhere's *Actions* (⇧⇧, ⇧⌘A) search the same way, and a key pressed in its
+  field switches to *Actions*.
 - **Change a key**: click it and press the new one (Esc: cancel, ⌫: no key). A key another
   action has asks first (*Assign* takes it from there); a key the browser keeps (⌘W, ⌘T, ⌘N,
   ⌘Q, …) or one that types in the editor (a letter without ⌘, ⌃ or ⌥) is refused. Keys of the

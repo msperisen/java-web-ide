@@ -501,6 +501,9 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-input:focus { border-color: var(--accent); }
 .ai-foot { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .ai-foot .spacer { flex: 1; }
+.ai-mute { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; border-radius: 5px; color: var(--fg-muted); }
+.ai-mute:hover { background: var(--bg-hover); color: var(--fg); }
+.ai-mute.muted { color: var(--fg-dim); opacity: .7; }
 .ai-mode { padding: 2px 4px; font-size: 12px; }
 .ai-model { color: var(--fg-muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 4px; border-radius: 4px; }
 button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }

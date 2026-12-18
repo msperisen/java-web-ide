@@ -303,8 +303,9 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   files linked; a click shows the details). The ◆ button (or ⚙ › *Tool steps*) shows them,
   folds each run of them into one line ("▸ 3 steps · Read, Grep, Edit", a click opens it), or
   hides them, leaving only the answers. Code blocks: *Copy*, *Insert* at the cursor.
-- **Read aloud**: 🔊 next to an answer reads it (⏹ or Esc stops); ⚙ › *Read aloud › New answers*
-  reads each new answer as it comes, paragraph by paragraph. It speaks with the voices of the
+- **Read aloud** (⚙ › *Read aloud › On*): each new answer is read as it comes, paragraph by
+  paragraph; the speaker under the input, next to ↑, mutes it (and unmutes); 🔊 next to an
+  answer reads that one (⏹ or Esc stops). Off, none of it shows. It speaks with the voices of the
   computer the page runs on (the browser's `speechSynthesis`: macOS's or Windows's voices, in
   Chrome, Safari, Edge, Firefox; the IDE's server, a devpod say, has no part in it), and only
   those that run on it: Chrome's "Google …" and Edge's "… Online" voices go over the network

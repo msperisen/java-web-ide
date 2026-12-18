@@ -25,7 +25,9 @@ const DEFAULTS = {
   cwd: 'root', // 'root' | 'repo' | 'project'
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
-  speech: { auto: false, voice: '', rate: 1 }, // read aloud: new answers, the voice ('' by the answer's language), its rate
+  // read aloud: `on` (⚙: 🔊 on answers, the speaker under the input), `auto` (that speaker: new
+  // answers are read; off: muted), the voice ('' by the answer's language), its rate
+  speech: { on: false, auto: true, voice: '', rate: 1 },
 };
 /** An answer's text (its Markdown), without the tool steps, questions and notes. */
 export const textOf = (m) => (m.blocks || []).filter((b) => b.kind === 'text' && b.text).map((b) => b.text).join('\n\n');
@@ -41,6 +43,9 @@ const modeLabel = (id) => (MODES.find((x) => x.id === id) || MODES[0]).label;
 const MAX_CHATS = 40;
 const POLL_MS = 4000;
 const SPARK = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M10 2.5l1.7 4.6 4.6 1.7-4.6 1.7L10 15.1l-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M15.5 13l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>';
+const SPEAKER = '<path d="M3 7.5h2.8L9.5 4.5v11l-3.7-3H3z" fill="currentColor" stroke="none"/>';
+const SPEAKER_ON = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${SPEAKER}<path d="M12.5 7.5a3.5 3.5 0 0 1 0 5"/><path d="M14.8 5.2a6.7 6.7 0 0 1 0 9.6"/></svg>`;
+const SPEAKER_OFF = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${SPEAKER}<path d="M12.5 7.5l5 5M17.5 7.5l-5 5"/></svg>`;
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 export class AI {
@@ -51,7 +56,8 @@ export class AI {
     // chats start with the harness's own permission settings (Ask was the default before)
     if (!this.settings.modes2) { this.settings.mode = 'default'; this.settings.modes2 = true; }
     this.settings.ctx = { ...DEFAULTS.ctx, ...(this.settings.ctx || {}) };
-    this.settings.speech = { ...DEFAULTS.speech, ...(this.settings.speech || {}) };
+    const sp0 = this.settings.speech || {};
+    this.settings.speech = { ...DEFAULTS.speech, ...sp0, ...(sp0.on === undefined && sp0.auto ? { on: true } : {}) };
     // reading aloud: per browser (its voices are the computer's); `live`: answers of this page
     // that are read as they come (new ones with Read aloud on, one whose 🔊 was clicked)
     this.live = new Set();
@@ -258,7 +264,7 @@ export class AI {
     const reply = { id: uid(), role: 'assistant', blocks: [], done: false, ts: Date.now(), meta: t.kind === 'harness' ? [hh?.title, model || 'default model', thinking, modeLabel(md)].filter(Boolean).join(' · ') : `${t.title} · coordinator` };
     c.messages.push(user, reply);
     this.speaker.stop();
-    if (s.speech.auto) { this.speaker.unlock(); this.live.add(reply.id); }
+    if (this.autoRead()) { this.speaker.unlock(); this.live.add(reply.id); }
     this.save();
     this.draw();
     this.scrollDown(true);
@@ -344,7 +350,7 @@ export class AI {
         if (r.items.length) {
           let m = [...c.messages].reverse().find((x) => x.role === 'assistant');
           for (const it of r.items) {
-            if (!m || (m.done && !m.waiting)) { m = { id: uid(), role: 'assistant', blocks: [], done: true, ts: Date.now(), meta: `${c.target.title} · coordinator` }; c.messages.push(m); if (this.settings.speech.auto) this.live.add(m.id); }
+            if (!m || (m.done && !m.waiting)) { m = { id: uid(), role: 'assistant', blocks: [], done: true, ts: Date.now(), meta: `${c.target.title} · coordinator` }; c.messages.push(m); if (this.autoRead()) this.live.add(m.id); }
             m.blocks.push({ kind: 'text', id: 'n' + it.seq, text: it.text, who: it.actor, label: it.kind === 'reply' ? null : it.kind === 'question' ? `question ${it.id}${it.open ? '' : ' (answered)'}` : it.kind });
             if (it.kind === 'reply' || it.kind === 'question') { m.waiting = false; m.done = true; }
           }
@@ -483,6 +489,18 @@ export class AI {
 
   // ------------------------------------------------------------------ drawing
   // ------------------------------------------------------------------ reading aloud
+  /** Read aloud is on (⚙) and this browser can. */
+  speechOn() { return !!this.settings.speech.on && this.speaker.supported; }
+  /** New answers are read: on, and the speaker under the input is not muted. */
+  autoRead() { return this.speechOn() && !!this.settings.speech.auto; }
+  /** The speaker under the input: mute (also stops what is read) or unmute. */
+  toggleMute() {
+    const sp = this.settings.speech;
+    sp.auto = !sp.auto;
+    if (!sp.auto) this.stopSpeaking();
+    this.save();
+    this.drawFoot();
+  }
   /** An answer that is read as it comes: its new sentences. */
   readAloud(m) {
     if (!this.live.has(m.id)) return;
@@ -589,7 +607,12 @@ export class AI {
     const send = busy
       ? h('button', { class: 'ai-send stop', title: 'Stop', onclick: () => this.stop() }, '■')
       : h('button', { class: 'ai-send', title: 'Send (⏎)', disabled: coord ? false : !hh?.available, onclick: () => this.sendFromInput() }, '↑');
-    this.footRow.replaceChildren(mode, model, h('span', { class: 'spacer' }), send);
+    const sp = s.speech;
+    const speaker = this.speechOn()
+      ? h('button', { class: 'ai-mute' + (sp.auto ? '' : ' muted'), title: sp.auto ? 'Read aloud: new answers are read (click: mute)' : 'Read aloud: muted (click: read new answers)', 'aria-pressed': String(!!sp.auto), onclick: () => this.toggleMute() })
+      : null;
+    if (speaker) speaker.innerHTML = sp.auto ? SPEAKER_ON : SPEAKER_OFF;
+    this.footRow.replaceChildren(...[mode, model, h('span', { class: 'spacer' }), speaker, send].filter(Boolean));
   }
   modelMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -671,7 +694,7 @@ export class AI {
         h('option', { value: 'project', selected: s.cwd === 'project' }, 'the ATF project'))),
       h('div', { class: 'ai-settings-foot muted' }, 'A harness or plan applies to new chats. Your own harnesses: ', h('code', {}, this.configPath || '~/.config/java-web-ide/ai.json'), ' ', h('button', { class: 'ai-link', onclick: () => { this.loadPlans(); this.load(); } }, 'reload')),
     );
-    el.replaceChildren(...fields);
+    el.replaceChildren(...fields.filter(Boolean));
   }
 
   /** Settings › Read aloud: new answers, the voice, the rate, a test. */
@@ -690,8 +713,12 @@ export class AI {
     };
     return [
       row('Read aloud', h('div', { class: 'ai-checks' },
-        h('label', { title: 'Each new answer is read as it comes; 🔊 on an answer reads it, Esc stops' }, h('input', { type: 'checkbox', checked: !!sp.auto, onchange: (e) => { set('auto', e.target.checked); if (!e.target.checked) this.stopSpeaking(); } }), 'New answers'))),
-      row('Voice', voices.length
+        h('label', { title: 'New answers are read as they come (the speaker under the input mutes it); 🔊 on an answer reads it; Esc stops' }, h('input', { type: 'checkbox', checked: !!sp.on, onchange: (e) => {
+          set('on', e.target.checked);
+          if (e.target.checked) { sp.auto = true; this.speaker.unlock(); } else this.stopSpeaking();
+          this.save(); this.drawFoot(); this.redrawMessages(); this.drawSettings();
+        } }), 'On'))),
+      !sp.on ? null : row('Voice', voices.length
         ? h('select', { title: 'Voices of this computer that run on it (not the network ones)', onchange: (e) => set('voice', e.target.value) },
           h('option', { value: '' }, 'by the answer’s language'),
           ...groups(voices).map(([label, list]) => h('optgroup', { label }, ...list.map((v) => h('option', { value: v.voiceURI, selected: v.voiceURI === sp.voice, title: v.name }, voiceName(v))))))
@@ -725,7 +752,7 @@ export class AI {
     }
     el.append(...renderBlocks(m, this.mdOpts()));
     const status = !m.done ? (m.waiting ? `waiting for the coordinator${m.coordinator ? ' (' + m.coordinator + ')' : ''}…` : m.blocks.some((b) => b.kind === 'ask' && !b.answered) ? 'waiting for your answer…' : 'working…') : '';
-    const speak = this.speaker.supported && textOf(m).trim()
+    const speak = this.speechOn() && textOf(m).trim()
       ? h('button', { class: 'ai-speak' + (this.speaker.speaking(m.id) ? ' on' : ''), 'data-id': m.id, title: this.speaker.speaking(m.id) ? 'Stop reading (Esc)' : 'Read aloud', onclick: () => this.toggleSpeak(m) }, this.speaker.speaking(m.id) ? '⏹' : '🔊')
       : null;
     el.append(h('div', { class: 'ai-meta' }, speak, m.meta || '', status ? h('span', { class: 'ai-working' }, ' · ' + status) : '', m.usage?.cost ? ` · $${m.usage.cost.toFixed(3)}` : ''));

@@ -18,26 +18,63 @@ worktree, or any other project. Files are edited **in place**.
 
 ## Install
 
-Requirements: ATF with workspace **apps** (atf-web serving `/app/<name>/…`, see
-[ATF's workspace guide](https://github.com/pnirvana/agent-task-framework/blob/main/docs/workspaces.md),
-"An app of its own"), and this repository with its dependencies installed (`npm install`
-in the repository root). jdtls is optional, as for the standalone IDE.
+**You need:** ATF with atf-web (a version that serves workspace apps, `/app/<name>/…`:
+current ATF does, see [ATF's workspace guide](https://github.com/pnirvana/agent-task-framework/blob/main/docs/workspaces.md),
+"An app of its own"), Node.js 20 or newer, git, and Java 21 or newer (to build and run
+cafebabe). Optional: ripgrep (`rg`) for a faster Find in Files.
+
+**1. Get the IDE**
 
 ```sh
-ln -s /path/to/java-web-ide/atf-workspace ~/.config/atf/workspaces/java-ide
+git clone https://github.com/msperisen/java-web-ide.git ~/tools/java-web-ide
+cd ~/tools/java-web-ide && npm install
+```
+
+**2. Add it to atf-web** as the workspace `java-ide` (the link's name is the workspace's id:
+it must be `java-ide`, the client and server use it in their URLs)
+
+```sh
+mkdir -p ~/.config/atf/workspaces
+ln -s ~/tools/java-web-ide/atf-workspace ~/.config/atf/workspaces/java-ide
 atf-web restart --web-only      # loads server.mjs; agents keep running
 ```
 
-Reload the cockpit: the **☕ IDE** tab is there. If not, *Settings › Yours › Workspaces*
-says why. The name of the link (`java-ide`) is the workspace's id: it must be `java-ide`
-(the client and server use it in their URLs).
+`atf-web restart` prints a sign-in link: open it in your browser, don't share it.
 
-**Updating** (`git pull` here): the IDE pages are read from disk, new at once. Each IDE's
-server is a process atf-web started; one started before the update runs the old code, so
-it is restarted the next time its page loads (reload the IDE tab). This workspace's own
-`server.mjs` is loaded once by atf-web: when it changed, `atf-web restart --web-only`
-(agents keep running). An IDE page that meets a route its server does not have says so
-("the IDE’s server runs older code than this page") instead of "Not Found".
+**3. Open it.** Reload the cockpit: the **☕ IDE** tab is there (if not, *Settings › Yours ›
+Workspaces* says why). **+ Open folder** picks an ATF project, a plan's task directory or
+any folder.
+
+**4. A language server: cafebabe** (Java, Groovy and Spock, `pom.xml`, Spring's
+`application*.yml` / `.properties`; Lombok built in)
+
+- In the IDE: ⚙ **Settings › cafebabe › Install**. It clones
+  [nvim-cafebabe](https://github.com/pnirvana/nvim-cafebabe) into
+  `~/.local/share/java-web-ide/cafebabe` and builds it with its Maven wrapper; the log shows in
+  the dialog (a few minutes the first time).
+- Is your default Java older than 21? Set *Java to run it* to a JDK 21+ first (your projects
+  may still use older Java).
+- Leave *Language server* on **Automatic**: it uses cafebabe once it is built. The status bar
+  says *cafebabe: ready*.
+- Or jdtls instead (Java only): `brew install jdtls`, or a
+  [milestone build](https://download.eclipse.org/jdtls/milestones/) with `JDTLS_HOME`.
+  Without either, the built-in index still gives navigation, usages and completion.
+
+**5. Optional: AI Chat.** The agent CLIs on the PATH (`claude`, `codex`, `copilot`,
+`opencode`, `pi`) show up in AI Chat's ⚙; Maven and Gradle builds use the project's
+wrapper or the ones on the PATH (Settings › Build).
+
+**Updating**
+
+- **The IDE**: ⚙ **Settings › Java Web IDE › Update and Restart** (`git pull --ff-only`,
+  `npm install` when the dependencies changed, then the IDE restarts: atf-web starts it again
+  with the new code). The status bar shows `IDE <commit> · N new` when there is something new.
+  When the log says `atf-workspace/` changed, also run `atf-web restart --web-only`: atf-web
+  loads this workspace's `server.mjs` only once.
+- By hand works too: `git pull` here, then reload the IDE tab. An IDE that runs older code is
+  restarted the next time its page loads; a page that meets a route its server does not have
+  says so ("the IDE’s server runs older code than this page") instead of "Not Found".
+- **cafebabe**: ⚙ **Settings › cafebabe › Update and build**.
 
 Settings (*Settings › Yours › Workspace: IDE*): the Java language server on or off, after
 how many idle minutes an IDE stops (default 30), how many IDEs run at most (default 4).

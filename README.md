@@ -841,14 +841,18 @@ Feature requests to build: [FEATURES.md](FEATURES.md) (and the repository's issu
 opens any folder on disk (ATF projects, plans' task worktrees, anything else), one IDE
 process per folder behind atf-web's sign-in and port. It adds "Open in IDE" for files and
 diffs in the cockpit, IDE symbols in atf-web's ⌘K search, and *Ask the ATF Coordinator
-About This…* inside the IDE. Install:
+About This…* inside the IDE.
+
+**Installing it in atf-web** (with cafebabe, and updating): see the step-by-step guide in
+[atf-workspace/README.md › Install](atf-workspace/README.md#install). In short:
 
 ```bash
-ln -s "$PWD/atf-workspace" ~/.config/atf/workspaces/java-ide && atf-web restart --web-only
+git clone https://github.com/msperisen/java-web-ide.git ~/tools/java-web-ide && cd ~/tools/java-web-ide && npm install
+ln -s ~/tools/java-web-ide/atf-workspace ~/.config/atf/workspaces/java-ide && atf-web restart --web-only
 ```
 
-It needs an atf-web that serves workspace apps (`/app/<name>/…`); the workspace's README
-explains how it works and which integration points come next (git, worktrees).
+then ⚙ *Settings › cafebabe › Install* in the IDE tab. The workspace's README also explains
+how it works and which integration points come next.
 
 **The theme follows atf-web's** (Settings › Yours › Theme, or *Theme: …* in its search): the
 IDE takes the palette of atf-web's theme (its CSS variables) for its panels, a Monaco theme

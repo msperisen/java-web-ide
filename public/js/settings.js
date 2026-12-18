@@ -1,5 +1,6 @@
 // Settings (⚙ in the toolbar): kept on the server (~/.config/java-web-ide/settings.json), for
-// every IDE of this user. Today: the language server – which one, and its options.
+// every IDE of this user: the language server – which one, and its options – and the builds.
+// On top: the IDE itself, its version and updates (self-update.js).
 
 import { api } from './api.js';
 import { h, toast } from './util.js';
@@ -29,6 +30,7 @@ export class Settings {
   isOpen() { return this.ide.dialogs.isOpen && this.el?.isConnected; }
 
   async open() {
+    this.ide.version.load();
     try { this.view = await api.get('/api/settings'); } catch (e) { return toast(e.message, 'error'); }
     this.draft = structuredClone(this.view.settings);
     this.log = this.view.install?.log || [];
@@ -84,6 +86,8 @@ export class Settings {
     this.el.replaceChildren(
       h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Settings'), h('span', { class: 'spacer' }), h('button', { class: 'x', title: 'Close (esc)', onclick: () => this.ide.dialogs.close() }, '×')),
       h('div', { class: 'dlg-body st-body' },
+        h('div', { class: 'st-section' }, 'Java Web IDE'),
+        this.ide.version.section(),
         h('div', { class: 'st-section' }, 'Language server'),
         this.runningEl,
         servers,

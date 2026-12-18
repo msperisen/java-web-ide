@@ -28,6 +28,7 @@ import * as AI from './ai.js';
 import * as F from './forge.js';
 import { execFile } from 'node:child_process';
 import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
+import * as Self from './self.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -537,6 +538,55 @@ app.post('/api/settings/cafebabe/install', route(() => {
   return settingsView();
 }));
 
+// the IDE itself: its version, an update from its remote branch, a restart
+Self.recordStart();
+app.get('/api/ide/version', route((req) => Self.info({ fetch: req.query.fetch === '1' }).then((i) => ({ ...i, cannotUpdate: Self.cannotUpdate(i), updating: ideUpdate?.running ? ideUpdate : null, restarting }))));
+let ideUpdate = null;
+app.post('/api/ide/update', route(() => {
+  if (restarting) throw httpError(409, 'the IDE is restarting');
+  if (ideUpdate?.running) return { running: true };
+  ideUpdate = { running: true, ok: null, error: null, log: [] };
+  const job = ideUpdate;
+  const onLine = (line) => { job.log.push(line); if (job.log.length > 1000) job.log.splice(0, 200); broadcast({ type: 'ideUpdate', line }); };
+  Self.update({ onLine })
+    .then((r) => {
+      job.ok = true;
+      job.result = r;
+      if (r.workspace) onLine('atf-web’s part of the IDE (atf-workspace/) changed too: restart atf-web to load it');
+      // new code: the IDE starts again with it (what runs in it stops)
+      const restart = r.commits > 0 && Self.restartMode() !== 'off';
+      broadcast({ type: 'ideUpdate', done: true, ok: true, result: r, restarting: restart, mode: Self.restartMode() });
+      if (restart) restartIde();
+    })
+    .catch((e) => { job.ok = false; job.error = e.message; onLine(`failed: ${e.message}`); broadcast({ type: 'ideUpdate', done: true, ok: false, error: e.message }); })
+    .finally(() => { job.running = false; });
+  return { running: true };
+}));
+app.post('/api/ide/restart', route(() => restartIde()));
+let restarting = false;
+/** Stops what runs in the IDE, then starts it again as restartMode() says (self.js). */
+function restartIde() {
+  const mode = Self.restartMode();
+  if (mode === 'off') throw httpError(409, 'JAVA_IDE_RESTART=off: restart the IDE yourself');
+  if (restarting) return { restarting: true, mode };
+  restarting = true;
+  const port = server.address()?.port ?? opt.port;
+  log.info(`restarting the IDE (${mode})`);
+  broadcast({ type: 'ideRestart', mode });
+  setTimeout(async () => {
+    // what the IDE started (shutdown's list; Run and Debug where there are)
+    for (const stop of [() => AI.stopAll(), () => maven?.stop(), () => lsp?.stop(), ...stopsOnRestart]) try { stop(); } catch { /* */ }
+    for (const sock of sockets) try { sock.terminate(); } catch { /* */ }
+    server.close();
+    server.closeAllConnections?.();
+    await new Promise((r) => setTimeout(r, 1500)); // what it started ends
+    if (mode === 'self') Self.spawnCopy(Self.restartArgs(process.argv.slice(2), { root: ws.root, port }));
+    process.exit(0);
+  }, 300);
+  return { restarting: true, mode };
+}
+const stopsOnRestart = [];
+
 // ------------------------------------------------------------------ websocket
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
@@ -570,6 +620,12 @@ wireWorkspace();
 buildIndex();
 startLsp();
 
+// started again by itself (a restart): the old one may still hold the port for a moment
+let listenTries = 0;
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE' && process.env.JAVA_IDE_RESTARTED && listenTries++ < 40) return void setTimeout(() => server.listen(opt.port, opt.host), 250);
+  throw e;
+});
 server.listen(opt.port, opt.host, () => {
   const port = server.address().port;
   if (process.send) process.send({ type: 'listening', port });

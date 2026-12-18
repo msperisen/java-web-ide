@@ -78,6 +78,23 @@ npm test                           # unit tests for the Java/Groovy index
   `X-IDE-Token` with this value: for a parent that proxies to the IDE).
 * The page uses relative URLs only, so the IDE also works under a sub-path behind a proxy.
 * You can switch folders at runtime: click the project name (top left) → **Open Folder…**.
+* `JAVA_IDE_RESTART` – how *Restart* and *Update* start the IDE again: `self` (started by hand,
+  the default: it starts a copy of itself with the same folder and port, then exits), `exit` (it
+  exits: for a service manager that restarts it, e.g. systemd's `Restart=always` or Docker's
+  restart policy), `off` (it does not restart). Started by atf-web (IPC) it exits and atf-web
+  starts it again.
+
+**Updating it**: Settings (⚙) › *Java Web IDE* shows its version (`package.json`, Node) and, when
+it runs from a git checkout, the branch and commit and whether its remote branch has new commits
+(`git fetch` when Settings opens, every hour and on *Check*; they are listed). The status bar
+shows `IDE <commit>`, with *· N new* when there are. *Update and Restart* runs
+`git pull --ff-only`, `npm install` when `package.json` or its lock changed, then restarts the
+IDE; the page reloads itself once the new server answers. Apps started with *Run*, debug
+sessions, Maven and Gradle runs and AI answers stop. It does not update a checkout with local
+changes, local commits, no remote branch or a detached HEAD (it says why): that is yours to do
+by hand. *Restart* alone starts the code that is on disk (e.g. after a `git pull` of your own:
+Settings then says the code changed since the IDE started). When `atf-workspace/` changed too,
+atf-web itself needs a restart to load it.
 
 On first open of a project jdtls imports the Maven/Gradle builds (downloads dependencies into
 `~/.m2` / `~/.gradle`). That can take a minute; the status bar shows *Java: starting – …* and the
@@ -595,6 +612,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 |---|---|---|
 | `GET /api/project` · `POST /api/project` | `{root}` to switch folder | root, name, LSP + index status |
 | `GET /api/mr/local?number=` | | your checkout next to the MR: on its branch, commits ahead / behind, uncommitted files |
+| `GET /api/ide/version[?fetch=1]` · `POST /api/ide/update` · `POST /api/ide/restart` | – | the IDE's version, its checkout and how far behind (`fetch`: git fetch first), why it cannot update · the update starts (its log as `ideUpdate` messages, then a restart: `ideRestart`) · `{restarting, mode}` |
 | `GET /api/settings` · `PUT /api/settings` | `{settings}` | the settings, which server runs and why, what was found (jdtls, cafebabe, its Java) |
 | `POST /api/settings/cafebabe/install` | | clones or updates cafebabe and builds it; its output comes as `cafebabeInstall` messages |
 | `GET /api/build` | | the last Maven run: what ran, its output (the end), compile errors, test results |
@@ -644,6 +662,7 @@ java-web-ide/
 │   ├── search.js         ripgrep / JS search
 │   ├── lsp.js            the language server (jdtls or cafebabe): its process + multiplexing bridge
 │   ├── settings.js       the IDE's settings (~/.config/java-web-ide/settings.json)
+│   ├── self.js           the IDE itself: its version, updating its checkout, restarting
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh

@@ -107,8 +107,17 @@ kbd { font: 11px var(--mono); background: var(--bg-hover); border-radius: 3px; p
 .tw-actions button:hover { background: var(--bg-hover); color: var(--fg); }
 .tw-actions button.on { color: var(--accent); }
 .tw-body { flex: 1; min-height: 0; position: relative; }
-.side-view, .bottom-view { position: absolute; inset: 0; display: none; flex-direction: column; overflow: hidden; }
-.side-view.active, .bottom-view.active { display: flex; }
+.bottom-view { position: absolute; inset: 0; display: none; flex-direction: column; overflow: hidden; }
+.bottom-view.active { display: flex; }
+/* the left tool windows, stacked (leftbar.js) */
+.side-pane { display: flex; flex-direction: column; overflow: hidden; }
+.stack-pane { min-height: 0; }
+.pane-head { height: 28px; }
+.pane-title { font-weight: 600; font-size: 12px; color: var(--fg-muted); padding-left: 2px; }
+.pane-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pane-split { flex: 0 0 auto; }
+#leftbar { width: 26px; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: var(--bg); border-right: 1px solid var(--border); }
+#leftbar .rb-label { transform: rotate(180deg); }
 .badge { background: var(--err); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 10px; margin-left: 3px; }
 .badge:empty { display: none; }
 .filter { margin: 6px; }
@@ -384,7 +393,7 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .rb-btn:hover { background: var(--bg-hover); color: var(--fg); }
 .rb-btn.on { background: var(--bg-hover); color: var(--accent); }
 .rb-label { writing-mode: vertical-rl; font-size: 11.5px; letter-spacing: .02em; }
-#rightpanel { width: 440px; min-width: 280px; display: flex; background: var(--bg-panel); }
+#rightpanel { width: 440px; min-width: 280px; display: flex; flex-direction: column; background: var(--bg-panel); }
 #rightpanel[hidden], #split-right[hidden], .rpanel[hidden] { display: none; }
 .rpanel { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .ai-head { gap: 6px; }

@@ -103,6 +103,23 @@ for `.java` files.
 
 ## Features
 
+**Tool windows beside the editor** – *Project*, *Structure* and *Endpoints* are buttons on the
+stripe at the left edge; *AI Chat*, *Merge Requests*, *Maven* and *Gradle* on the one at the
+right edge. Both sides work the same way:
+
+| | hidden window | shown alone | shown with others |
+|---|---|---|---|
+| click | shows only it | hides it | keeps only it |
+| ⌘-click (Ctrl-click) | adds it to the stack | hides it | takes it out of the stack |
+| ⌘1 / ⌘7 / ⌘8 | shows only it, goes into it | goes into it; in it already: hides it | goes into it, the stack stays |
+
+The shown windows stack top to bottom, in the stripe's order, with a divider between two to drag
+(double-click: they share the room equally); the – in a window's header hides just that one,
+⇧⌘I shows AI Chat alone or hides it.
+With none shown on a side, that side goes and the editor gets its room (*Hide All Tool Windows
+on the Left / Right* in the commands). What is shown, how high each is and each side's width
+are kept in this browser.
+
 **Project view** – lazily loaded tree; Maven/Gradle modules (`m` / `g` badges), source roots
 (blue), test roots (green), resource roots, excluded build output (orange: `target`, `build`, …);
 IntelliJ-style compacted packages (`com.example.orders`); auto-reveals the active file (toggle);
@@ -555,8 +572,8 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Close Tab | ⌥W | | Rename | ⇧F6 |
 | Next / Prev Tab | ⌥⇧→ / ⌥⇧← | | Context Actions / Quick Fix | ⌥⏎ |
 | Back / Forward | ⌘[ / ⌘], mouse back / forward |  | Reformat Code | ⌥⌘L |
-| Project / Structure view | ⌘1 / ⌘7 | | Optimize Imports | ⌃⌥O |
-| Endpoints view | ⌘8 | | Parameter Info | ⌘P |
+| Project / Structure view (show, hide) | ⌘1 / ⌘7 | | Optimize Imports | ⌃⌥O |
+| Endpoints view (show, hide) | ⌘8 | | Parameter Info | ⌘P |
 | Find / Problems window | ⌘3 / ⌘6 | | Duplicate / Delete line | ⌘D / ⌘⌫ |
 | Select file in project | ⌥F1 | | Move line | ⇧⌘↑ / ⇧⌘↓ |
 | Git: Commit window / Push | ⌘K / ⇧⌘K | | Diff: next / prev change | F7 / ⇧F7 |
@@ -612,7 +629,7 @@ applies from the next run.
 ┌──────────────────────────────────────────────────────────┐   HTTP /api/*  ┌───────────────────────────────┐
 │ main.js      bootstrap, actions & keymap, status bar     │ ─────────────▶ │ index.js     Express + ws     │
 │ editors.js   Monaco instance, models, tabs, history      │                │ workspace.js safe fs access,  │
-│ tree.js      project view                                │                │              tree, watcher ───┼──▶ fs.watch (recursive)
+│ tree.js      project view; toolstack.js the side windows │                │              tree, watcher ───┼──▶ fs.watch (recursive)
 │ panels.js    Find/Usages/Hierarchy/Problems/Structure/   │                │ search.js    ripgrep / JS     │
 │              Endpoints tool windows                      │                │ indexer/     Java+Groovy      │
 │ dialogs.js   Search Everywhere, Find in Files, …         │                │              tokenizer,parser,│

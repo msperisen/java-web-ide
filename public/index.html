@@ -30,24 +30,17 @@
   </header>
 
   <main id="main">
-    <aside id="sidebar">
-      <div class="tw-header">
-        <div class="tw-tabs" id="side-tabs">
-          <button data-view="project" class="active">Project</button>
-          <button data-view="structure">Structure</button>
-          <button data-view="endpoints">Endpoints</button>
-        </div>
-        <div class="tw-actions" id="side-actions"></div>
+    <nav id="leftbar"></nav>
+    <!-- the shown tool windows of the left stripe, stacked (leftbar.js) -->
+    <aside id="sidebar"></aside>
+    <div id="side-bodies" hidden>
+      <div id="view-project"><div id="tree" class="tree" tabindex="0"></div></div>
+      <div id="view-structure"><div id="structure" class="tree" tabindex="0"></div></div>
+      <div id="view-endpoints">
+        <input id="endpoint-filter" class="filter" placeholder="Filter endpoints…" spellcheck="false">
+        <div id="endpoints" class="tree" tabindex="0"></div>
       </div>
-      <div class="tw-body">
-        <div class="side-view active" id="view-project"><div id="tree" class="tree" tabindex="0"></div></div>
-        <div class="side-view" id="view-structure"><div id="structure" class="tree" tabindex="0"></div></div>
-        <div class="side-view" id="view-endpoints">
-          <input id="endpoint-filter" class="filter" placeholder="Filter endpoints…" spellcheck="false">
-          <div id="endpoints" class="tree" tabindex="0"></div>
-        </div>
-      </div>
-    </aside>
+    </div>
     <div class="splitter v" id="split-side"></div>
 
     <section id="center">

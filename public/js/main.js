@@ -14,6 +14,7 @@ import { Git } from './git.js';
 import { applyHostTheme } from './theme.js';
 import { AI } from './ai.js';
 import { RightBar } from './rightbar.js';
+import { ToolStack, LEFT_ICONS } from './toolstack.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
 import { IdeVersion } from './self-update.js';
@@ -85,24 +86,22 @@ async function boot() {
   ide.right.restore();
   ide.actions = createActions(ide);
 
-  // ------------------------------------------------------------ sidebar
-  const sideViews = { project: ide.tree, structure: ide.structure, endpoints: ide.endpoints };
-  ide.showSide = (name) => {
-    ide.sideView = name;
-    for (const b of $('#side-tabs').children) b.classList.toggle('active', b.dataset.view === name);
-    for (const v of document.querySelectorAll('.side-view')) v.classList.toggle('active', v.id === 'view-' + name);
-    const actions = $('#side-actions');
-    actions.innerHTML = '';
-    for (const a of sideViews[name].actions ? sideViews[name].actions() : []) {
-      const b = h('button', { title: a.title, class: a.on && a.on() ? 'on' : '' }, a.label);
-      b.onclick = () => { if (a.toggle) b.classList.toggle('on', a.toggle()); else a.run(); };
-      actions.append(b);
-    }
-    if (name === 'endpoints' && !ide.endpoints.list.length) ide.endpoints.load();
-    if (name === 'structure') ide.structure.load();
-    localSet('sideView', name);
+  // ------------------------------------------------------------ sidebar (toolstack.js)
+  // before the stack: one view at a time (`sideView`)
+  ide.side = new ToolStack({ stripe: $('#leftbar'), area: $('#sidebar'), split: $('#split-side'), key: 'sidePanes', initial: [localGet('sideView', 'project')] });
+  const C1 = isMac ? '⌘' : 'Ctrl+';
+  ide.side.add('project', { svg: LEFT_ICONS.project, label: 'Project', title: `Project (${C1}1)`, body: $('#view-project'), actions: () => ide.tree.actions() });
+  ide.side.add('structure', { svg: LEFT_ICONS.structure, label: 'Structure', title: `Structure (${C1}7)`, body: $('#view-structure'), actions: () => ide.structure.actions(), onShow: () => ide.structure.load() });
+  ide.side.add('endpoints', { svg: LEFT_ICONS.endpoints, label: 'Endpoints', title: `Spring Endpoints (${C1}8)`, body: $('#view-endpoints'), actions: () => ide.endpoints.actions(), onShow: () => { if (!ide.endpoints.list.length) ide.endpoints.load(); } });
+  $('#side-bodies').remove();
+  /** Shows a tool window on the left (the others stay as they are). */
+  ide.showSide = (name) => ide.side.show(name);
+  /** ⌘1, ⌘7, ⌘8: shows the window and goes into it; in it already: hides it (IntelliJ's way). */
+  ide.toggleSide = (name, focus) => {
+    if (ide.side.isShown(name) && ide.side.hasFocus(name)) { ide.side.toggle(name, false); ide.editors.editor.focus(); return; }
+    ide.side.show(name);
+    $(focus)?.focus();
   };
-  $('#side-tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) ide.showSide(b.dataset.view); });
   splitter($('#split-side'), $('#sidebar'), { axis: 'x', min: 160, max: 700, key: 'sideWidth' });
   splitter($('#split-bottom'), $('#bottom'), { axis: 'y', min: 80, max: 900, invert: true, key: 'bottomHeight' });
 
@@ -169,7 +168,7 @@ async function boot() {
     if (st.running) el.textContent = `Indexing ${st.done}/${st.total}…`;
     else if (st.stats) el.textContent = `Index: ${st.stats.types} types · ${st.stats.files} files`;
     el.title = 'Built-in Java/Groovy index (navigation, usages, completion fallback)';
-    if (!st.running && ide.sideView === 'endpoints') ide.endpoints.load();
+    if (!st.running && ide.side.isShown('endpoints')) ide.endpoints.load();
   });
   ide.socket.on('lspMessage', (m) => toast(m.message, m.level === 1 ? 'error' : 'warn', 6000));
   ide.socket.on('close', () => setMsg('Disconnected from server – reconnecting…'));
@@ -248,7 +247,7 @@ async function boot() {
   installKeys(ide);
 
   // ------------------------------------------------------------ start
-  ide.showSide(localGet('sideView', 'project'));
+  ide.side.restore();
   await ide.tree.init();
   renderLspStatus(project.lsp || {});
   const session = localGet('session:' + project.root, null);
@@ -341,9 +340,11 @@ function createActions(ide) {
     { id: 'prevTab', label: 'Previous Tab', key: `${A}${S}←`, global: { alt: true, shift: true, code: 'ArrowLeft' }, run: () => ide.editors.nextTab(-1) },
     { id: 'back', label: 'Navigate Back', key: `${C}[`, global: { mod: true, code: 'BracketLeft' }, run: () => ide.editors.goBack() },
     { id: 'forward', label: 'Navigate Forward', key: `${C}]`, global: { mod: true, code: 'BracketRight' }, run: () => ide.editors.goForward() },
-    { id: 'projectView', label: 'Project View', key: `${C}1`, global: { mod: true, code: 'Digit1' }, run: () => { ide.showSide('project'); $('#tree').focus(); } },
-    { id: 'structureView', label: 'Structure View', key: `${C}7`, global: { mod: true, code: 'Digit7' }, run: () => { ide.showSide('structure'); $('#structure').focus(); } },
-    { id: 'endpointsView', label: 'Spring Endpoints', key: `${C}8`, global: { mod: true, code: 'Digit8' }, run: () => ide.showSide('endpoints') },
+    { id: 'projectView', label: 'Project View', key: `${C}1`, global: { mod: true, code: 'Digit1' }, run: () => ide.toggleSide('project', '#tree') },
+    { id: 'structureView', label: 'Structure View', key: `${C}7`, global: { mod: true, code: 'Digit7' }, run: () => ide.toggleSide('structure', '#structure') },
+    { id: 'endpointsView', label: 'Spring Endpoints', key: `${C}8`, global: { mod: true, code: 'Digit8' }, run: () => ide.toggleSide('endpoints', '#endpoint-filter') },
+    { id: 'hideSide', label: 'Hide All Tool Windows on the Left', run: () => ide.side.hideAll() },
+    { id: 'hideRight', label: 'Hide All Tool Windows on the Right', run: () => ide.right.hideAll() },
     { id: 'findView', label: 'Find Tool Window', key: `${C}3`, global: { mod: true, code: 'Digit3' }, run: () => ide.bottom.toggle('find') },
     { id: 'problemsView', label: 'Problems', key: `${C}6`, global: { mod: true, code: 'Digit6' }, run: () => ide.bottom.toggle('problems') },
     { id: 'hideBottom', label: 'Hide Tool Window', key: `${S}Esc`, global: { shift: true, code: 'Escape' }, run: () => ide.bottom.hide() },
@@ -394,7 +395,7 @@ function createActions(ide) {
     { id: 'gitWorktrees', label: 'Git: Worktrees…', run: () => ide.git.worktreesDialog() },
     { id: 'gitRollback', label: 'Git: Rollback…', key: `${A}${C}Z`, global: { mod: true, alt: true, code: 'KeyZ' }, run: () => {
       // the files selected in the project tree when it has the focus, else the file in the editor
-      const inTree = document.activeElement && $('#tree').contains(document.activeElement);
+      const inTree = document.activeElement && ide.tree.el.contains(document.activeElement);
       const rels = inTree ? ide.tree.selection() : ide.editors.active?.rel != null ? [ide.editors.active.rel] : [];
       const files = rels.flatMap((r) => (ide.git.canRollback(r) ? [r] : ide.git.changedUnder(r)));
       if (!files.length) return toast('Nothing to roll back here');

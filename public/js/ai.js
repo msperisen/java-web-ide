@@ -319,23 +319,26 @@ export class AI {
   /**
    * After each change of the input: it ends with the stop phrase and something runs → a moment
    * later (dictation may go on: "stop it now" is no stop) the answer stops, the reading stops,
-   * an auto-send to come is cancelled; the phrase goes from the input. True: it is one.
+   * an auto-send to come is cancelled, and the input is empty, ready to type on. With nothing
+   * running, only the phrase alone is taken away (it came too late); in a text it is plain text.
+   * True: it is one.
    */
   checkStopPhrase() {
     clearTimeout(this.stopTimer);
     const st = this.settings.stopPhrase;
-    if (!st.on || !st.active || autoSendText(this.input.value, st.phrases) === null || !this.stoppable()) return false;
+    const stops = () => { const before = autoSendText(this.input.value, st.phrases); return before !== null && (before === '' || this.stoppable()); };
+    if (!st.on || !st.active || !stops()) return false;
     this.stopTimer = setTimeout(() => {
-      const before = autoSendText(this.input.value, st.phrases);
-      if (before === null || !this.stoppable()) return;
+      if (!stops()) return;
+      const ran = this.stoppable();
       this.cancelAutoSend();
       this.stopSpeaking();
       if (this.busy()) this.stop();
-      this.input.value = before;
+      this.input.value = '';
       this.inputHistory.reset();
       this.autosize();
       this.refocusInput();
-      toast('Stopped (stop phrase)', 'info', 2000);
+      if (ran) toast('Stopped (stop phrase)', 'info', 2000);
     }, 400);
     return true;
   }
@@ -874,7 +877,7 @@ export class AI {
       h('span', { class: 'muted' }, 's')));
     const st = this.settings.stopPhrase;
     fields.push(row('Stop phrase', h('div', { class: 'ai-checks' },
-      h('label', { title: 'A message that ends with one of the phrases stops the AI’s answer and the reading aloud (the phrase is left out)' },
+      h('label', { title: 'A message that ends with one of the phrases stops the AI’s answer and the reading aloud, and empties the input' },
         h('input', { type: 'checkbox', checked: !!st.on, onchange: (e) => { st.on = e.target.checked; if (st.on) st.active = true; this.save(); this.drawFoot(); this.drawSettings(); } }), 'On'))));
     if (st.on) fields.push(row('Phrases',
       h('input', { class: 'ai-autosend-phrases', value: st.phrases, placeholder: 'stop it, aufhören', title: 'The message ends with one of these (commas between them) while the AI answers or reads: it stops', spellcheck: 'false', onchange: (e) => { st.phrases = e.target.value; this.save(); this.drawFoot(); } })));

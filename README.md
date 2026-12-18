@@ -339,8 +339,9 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   that is done.
 - **Stop phrase** (⚙ › *Stop phrase › On*, default "stop it"; several with commas): while the
   AI answers, reads aloud or an auto-send counts down, a message ending with it stops all of
-  that (after a moment without typing: "stop it now" is no stop); the phrase goes from the
-  input, the text before it stays. With nothing running it is plain text.
+  that (after a moment without typing: "stop it now" is no stop) and empties the input; the
+  focus stays there, to type on. With nothing running, the phrase alone is just taken away; at
+  the end of a text it is plain text.
 - **▶ and ■** next to the speaker under the input (shown when the send or stop phrase is set up
   in ⚙) turn each on and off as you work; off, the phrase is plain text.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected

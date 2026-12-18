@@ -29,6 +29,8 @@ export const MODES = [
   { id: 'ask', label: 'Ask', title: 'Reads only; it asks here for anything more' },
   { id: 'agent', label: 'Agent', title: 'May change files and run commands; it asks here for anything more' },
 ];
+/** Arguments as one line, quoted where a shell needs it (the server splits them back). */
+const joinArgs = (list) => list.map((a) => (a === '' ? "''" : /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(' ');
 const modeLabel = (id) => (MODES.find((x) => x.id === id) || MODES[0]).label;
 const MAX_CHATS = 40;
 const POLL_MS = 4000;
@@ -400,6 +402,44 @@ export class AI {
     return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), answer: (run, q, a) => this.answer(run, q, a), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code),
       fence: (lang, code) => (lang === 'mr-actions' && mr && this.ide.mr ? this.ide.mr.actionsEl(code, mr) : null), ...extra };
   }
+  /**
+   * Your command-line arguments for the harness (saved in the server's ai.json): for every mode,
+   * and per mode (shown on a click); under them the command line a message runs now.
+   */
+  argsFields(hh, row) {
+    const s = this.settings;
+    const ids = MODES.map((x) => x.id);
+    const perMode = ids.some((m) => hh.modeArgs?.[m]?.length) || this.argsPerMode === hh.id;
+    const err = h('div', { class: 'ai-args-error' });
+    const preview = h('code', { class: 'ai-args-line' }, '…');
+    const save = async () => {
+      const body = { harness: hh.id, extraArgs: all.value, modeArgs: Object.fromEntries(inputs.map(([m, el]) => [m, el.value])) };
+      try {
+        const r = await api.post('/api/ai/args', body);
+        hh.extraArgs = r.extraArgs; hh.modeArgs = r.modeArgs;
+        err.textContent = '';
+        toast(`${hh.title}: arguments saved`);
+        show();
+      } catch (e) { err.textContent = e.message; }
+    };
+    const field = (value, placeholder, title) => h('input', { class: 'ai-args', value: joinArgs(value || []), placeholder, title, spellcheck: 'false', onchange: save, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } } });
+    const all = field(hh.extraArgs, 'e.g. --add-dir /srv/shared', 'Added to every message to this harness, in every mode (as a shell splits them; quotes work)');
+    const inputs = perMode ? ids.map((m) => [m, field(hh.modeArgs?.[m], `only in ${MODES.find((x) => x.id === m).label}`, `Added in ${MODES.find((x) => x.id === m).label} mode, after the ones for every mode`)]) : [];
+    const show = async () => {
+      try {
+        const r = await api.get(`/api/ai/command?harness=${encodeURIComponent(hh.id)}&mode=${encodeURIComponent(s.mode)}&model=${encodeURIComponent(s.models[hh.id] || '')}&thinking=${encodeURIComponent(s.thinking[hh.id] || '')}`);
+        preview.textContent = r.line;
+        preview.title = `What a message in ${modeLabel(s.mode)} mode runs (the prompt: ${r.prompt})`;
+      } catch (e) { preview.textContent = e.message; }
+    };
+    show();
+    return [
+      row('Arguments', all, perMode ? null : h('button', { class: 'ai-link', title: 'Arguments for one mode only', onclick: (e) => { e.preventDefault(); this.argsPerMode = hh.id; this.drawSettings(); } }, 'per mode')),
+      ...inputs.map(([m, el]) => row(h('span', { class: 'ai-args-mode' }, '… ' + MODES.find((x) => x.id === m).label), el)),
+      h('div', { class: 'ai-args-foot' }, err, preview),
+    ];
+  }
+
   /** The person's answer to a harness's question (the server tells every page). */
   answer(run, question, answer) {
     api.post('/api/ai/permission', { run, question, answer }).catch((e) => toast(e.message, 'error'));
@@ -559,6 +599,7 @@ export class AI {
           ? row('Thinking', h('select', { onchange: (e) => { s.thinking[s.harness] = e.target.value; changed(); } }, h('option', { value: '' }, 'default'), ...levels.map((l) => h('option', { value: l, selected: s.thinking[s.harness] === l }, l))))
           : row('Thinking', h('span', { class: 'muted' }, s.harness === 'opencode' ? 'a model’s variant: provider/model#high' : 'not a setting of this harness')),
         row('Mode', h('div', { class: 'ai-radios' }, ...MODES.map((x) => radio('mode', x.id, x.label, x.title)))),
+        ...(hh ? this.argsFields(hh, row) : []),
       );
     } else {
       fields.push(row('Plan', plans.length

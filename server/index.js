@@ -335,6 +335,8 @@ async function mrChatText(m) {
   return AI.mrChatContext({ mr, threads, findings: Array.isArray(m.findings) ? m.findings.slice(0, 60) : [], diff, refs, repo, first });
 }
 app.get('/api/ai/harnesses', route(() => AI.describe()));
+app.post('/api/ai/args', route((req) => AI.setArgs(String(req.body.harness || ''), { extraArgs: req.body.extraArgs, modeArgs: req.body.modeArgs })));
+app.get('/api/ai/command', route((req) => AI.commandLine({ harness: String(req.query.harness || ''), mode: String(req.query.mode || ''), model: String(req.query.model || ''), thinking: String(req.query.thinking || '') })));
 app.post('/api/ai/run', route(async (req) => {
   const b = req.body || {};
   if (!String(b.text || '').trim()) throw httpError(400, 'an empty message');

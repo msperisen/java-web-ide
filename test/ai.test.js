@@ -412,3 +412,29 @@ test('Copilot usage: a token in Copilot CLI’s or the editors’ files, under a
   assert.equal(tokensInFile(path.join(dir, 'none.json')), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('your arguments: a command line split and joined; saved in ai.json for every mode and per mode', () => {
+  assert.deepEqual(AI.splitArgs(`--allow-tool 'shell(git:*)' --deny-tool "shell(git push)" a\\ b ''`), ['--allow-tool', 'shell(git:*)', '--deny-tool', 'shell(git push)', 'a b', '']);
+  assert.equal(AI.joinArgs(['--allow-tool', 'shell(git:*)', 'x y', "it's", '']), `--allow-tool 'shell(git:*)' 'x y' 'it'\\''s' ''`);
+  assert.throws(() => AI.splitArgs(`'open`), /not closed/);
+  const before = JSON.parse(fs.readFileSync(process.env.JAVA_IDE_AI_CONFIG, 'utf8'));
+  try {
+    AI.setArgs('copilot', { extraArgs: `--add-dir /srv/x`, modeArgs: { agent: `--allow-tool write`, ask: '' } });
+    const cfg = JSON.parse(fs.readFileSync(process.env.JAVA_IDE_AI_CONFIG, 'utf8'));
+    assert.equal(cfg.harnesses.copilot.bin, before.harnesses.copilot.bin, 'the rest of its entry stays');
+    assert.ok(cfg.harnesses.fake, 'other harnesses stay');
+    assert.deepEqual(cfg.harnesses.copilot.modeArgs, { agent: ['--allow-tool', 'write'] });
+    assert.equal(AI.commandLine({ harness: 'copilot', mode: 'agent' }).args.join(' '), '--add-dir /srv/x --allow-tool write --acp --allow-all-tools');
+    assert.equal(AI.commandLine({ harness: 'copilot', mode: 'default' }).args.join(' '), '--add-dir /srv/x --acp');
+    const d = AI.harnesses().copilot;
+    assert.ok(d.args({ mode: 'ask' }).includes('--deny-tool'));
+    // the IDE's own arguments are refused; nothing is saved then
+    assert.throws(() => AI.setArgs('claude', { extraArgs: '--output-format text' }), { status: 400, message: /--output-format: the IDE sets this itself/ });
+    assert.throws(() => AI.setArgs('copilot', { modeArgs: { ask: '--acp' } }), { status: 400 });
+    assert.throws(() => AI.setArgs('nope', {}), { status: 400 });
+    // empty: the entry loses them
+    AI.setArgs('copilot', { extraArgs: '', modeArgs: {} });
+    const after = JSON.parse(fs.readFileSync(process.env.JAVA_IDE_AI_CONFIG, 'utf8'));
+    assert.deepEqual(after.harnesses.copilot, before.harnesses.copilot);
+  } finally { fs.writeFileSync(process.env.JAVA_IDE_AI_CONFIG, JSON.stringify(before)); }
+});

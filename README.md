@@ -237,6 +237,13 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   tools only, Copilot without write and shell); *Agent* may edit files and run commands
   (`acceptEdits`, `workspace-write`, `build`, Copilot's `--allow-all-tools`). Files it changes
   reload in the editor and the tree.
+- **Arguments** (⚙): your own command-line arguments for the harness, for every mode and
+  (*per mode*) for Default, Ask or Agent only, e.g. `--add-dir /srv/shared`, Copilot's
+  `--allow-tool 'shell(git:*)'`, Codex's `-c key=value`. Written as a shell would (quotes
+  work), saved in the server's `ai.json` (`extraArgs`, `modeArgs`), so they apply to every
+  browser. They go before the IDE's own, and under the fields is the command line a message
+  runs now. Arguments the IDE gives itself to talk to the harness (`--output-format`, `--acp`,
+  `app-server`, …) are refused.
 - **Permissions**: whatever the harness's settings say to ask about, it asks in the chat: what it
   wants to do (the command, the file, the URL) with *Allow once*, *For this chat* (e.g. all
   `npm` commands, or all file changes, for the rest of the chat; kept while the IDE's server
@@ -275,7 +282,8 @@ Your own harnesses, or changes to the built-in ones, in `~/.config/java-web-ide/
 { "harnesses": {
     "aider": { "title": "Aider", "bin": "aider", "parse": "text",
                "args": ["--message", "{prompt}", "--model", "{model}", "--yes"] },
-    "codex": { "extraArgs": ["--profile", "work"] },
+    "codex": { "extraArgs": ["-c", "sandbox_workspace_write.network_access=true"] },
+    "claude": { "modeArgs": { "agent": ["--allowedTools", "Bash(npm:*)"] } },
     "copilot": { "bin": "/opt/copilot/bin/copilot", "env": { "COPILOT_MODEL": "gpt-5" } },
     "pi": { "disabled": true } } }
 ```
@@ -699,6 +707,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
 | `GET /api/ai/copilot-usage` | `fresh=1`: ask GitHub now (else at most once a minute) | Copilot's quotas: used, total, percentage, the reset date, the one to show |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
+| `POST /api/ai/args` · `GET /api/ai/command?harness=&mode=&model=&thinking=` | `{harness, extraArgs, modeArgs: {default, ask, agent}}` (lists or command lines) · | saved in ai.json (400: an argument the IDE sets) · `{bin, args, line}` a message's command line |
 | `POST /api/ai/permission` | `{run, question, answer}` (an option's id, `chat`, or `null`: cancel) | `{ok}`; the answer as a `permission` event of the run (409: answered already) |
 | `GET /api/mr/changes` · `GET /api/mr/file` | `{repo, number}` · `{repo, sha, path}` | the MR's files and diff from the API (git could not fetch them) · a file at its base or head commit |
 | `GET /api/mr/list` · `GET /api/mr/get` | `{repo, state, scope}` · `{repo, number}` | `{forge, items}` · `{forge, mr, threads, me}` (GitLab / GitHub) |

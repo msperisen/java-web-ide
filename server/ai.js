@@ -137,7 +137,13 @@ export function harnesses() {
       h.args = (run) => templateArgs(tpl, run);
       h.newSession = null;
     }
-    if (Array.isArray(c.extraArgs)) { const inner = h.args; h.args = (run) => [...c.extraArgs.map(String), ...inner(run)]; }
+    // your arguments (AI Chat's ⚙ or by hand): for every mode, and per mode; before the IDE's own
+    const extra = Array.isArray(c.extraArgs) ? c.extraArgs.map(String) : [];
+    const perMode = c.modeArgs && typeof c.modeArgs === 'object' ? c.modeArgs : {};
+    if (extra.length || Object.values(perMode).some((v) => Array.isArray(v) && v.length)) {
+      const inner = h.args;
+      h.args = (run) => [...extra, ...(Array.isArray(perMode[run.mode]) ? perMode[run.mode].map(String) : []), ...inner(run)];
+    }
     if (c.disabled) { delete out[id]; continue; }
     if (h.args) out[id] = h;
   }
@@ -351,12 +357,89 @@ export async function describe() {
       ...listed.map((m) => ({ model: m })),
     ];
     const seen = new Set();
+    const own = (cfg.harnesses || {})[h.id] || {};
     return {
       id: h.id, title: h.title, bin: h.bin, available: !!which(h.bin), levels: h.levels || [],
+      extraArgs: Array.isArray(own.extraArgs) ? own.extraArgs.map(String) : [],
+      modeArgs: Object.fromEntries(MODES.map((m) => [m, Array.isArray(own.modeArgs?.[m]) ? own.modeArgs[m].map(String) : []])),
       models: models.filter((m) => !seen.has(m.model + '|' + (m.label || '')) && seen.add(m.model + '|' + (m.label || ''))),
     };
   }));
   return { harnesses: list, config: CONFIG, configError: cfg.error || null };
+}
+
+// ------------------------------------------------------------------ your arguments
+const MODES = ['default', 'ask', 'agent'];
+// arguments the IDE gives itself: the harness would no longer talk to it (or not as it expects)
+const RESERVED = {
+  claude: ['-p', '--print', '--output-format', '--input-format', '--permission-prompt-tool', '--include-partial-messages', '--resume', '-r', '--continue', '-c'],
+  copilot: ['--acp', '-p', '--prompt', '-s', '--silent', '--resume', '-r', '--session-id', '--continue'],
+  codex: ['app-server', 'exec', 'e', 'resume', '--json'],
+  opencode: ['acp', 'run', 'serve', '--session', '-s', '--continue', '-c', '--format'],
+  pi: ['-p', '--print', '--mode', '--session', '--continue', '-c'],
+};
+/** A command line's arguments, as a shell splits them ('…', "…", \ escapes); no expansion. */
+export function splitArgs(text) {
+  const out = [];
+  let cur = null;
+  let q = null;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === q) q = null;
+      else if (ch === '\\' && q === '"' && i + 1 < s.length && /["\\$`]/.test(s[i + 1])) cur += s[++i];
+      else cur += ch;
+    } else if (/\s/.test(ch)) { if (cur !== null) out.push(cur), (cur = null); }
+    else if (ch === '"' || ch === "'") { q = ch; cur ??= ''; }
+    else if (ch === '\\' && i + 1 < s.length) cur = (cur ?? '') + s[++i];
+    else cur = (cur ?? '') + ch;
+  }
+  if (q) throw Object.assign(new Error(`a ${q} is not closed`), { status: 400 });
+  if (cur !== null) out.push(cur);
+  return out;
+}
+/** Arguments as one line, quoted where a shell needs it. */
+export function joinArgs(list) {
+  return list.map((a) => (a === '' ? "''" : /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(' ');
+}
+/** Problems with your arguments for a harness: the IDE's own ones. */
+function reservedIn(id, list) {
+  const own = RESERVED[id] || [];
+  return [...new Set(list.map((a) => a.split('=')[0]).filter((a) => own.includes(a)))];
+}
+/**
+ * Saves your arguments for a harness in ai.json (the rest of the file stays): `extraArgs` for
+ * every mode, `modeArgs` {default, ask, agent}; each a list or a command line (text).
+ */
+export function setArgs(id, { extraArgs, modeArgs } = {}) {
+  if (!harnesses()[id] && !BUILTIN[id]) throw Object.assign(new Error(`unknown harness: ${id}`), { status: 400 });
+  const cur = readConfig();
+  if (cur.error) throw Object.assign(new Error(`${cur.error}: fix the file first`), { status: 409 });
+  const list = (v) => (Array.isArray(v) ? v.map(String) : splitArgs(v));
+  const extra = list(extraArgs ?? []);
+  const modes = Object.fromEntries(MODES.map((m) => [m, list(modeArgs?.[m] ?? [])]));
+  const bad = reservedIn(id, [...extra, ...Object.values(modes).flat()]);
+  if (bad.length) throw Object.assign(new Error(`${bad.join(', ')}: the IDE sets ${bad.length > 1 ? 'these' : 'this'} itself (it talks to the harness with ${bad.length > 1 ? 'them' : 'it'})`), { status: 400 });
+  const cfg = JSON.parse(JSON.stringify(cur));
+  cfg.harnesses ||= {};
+  const h = (cfg.harnesses[id] ||= {});
+  if (extra.length) h.extraArgs = extra; else delete h.extraArgs;
+  if (Object.values(modes).some((v) => v.length)) h.modeArgs = Object.fromEntries(Object.entries(modes).filter(([, v]) => v.length)); else delete h.modeArgs;
+  if (!Object.keys(h).length) delete cfg.harnesses[id];
+  fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
+  const tmp = `${CONFIG}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
+  fs.renameSync(tmp, CONFIG);
+  cfgCache = { at: 0, v: {} };
+  return { ok: true, extraArgs: extra, modeArgs: modes };
+}
+/** The command line a message to a harness runs (the prompt shown as <prompt>, or as the protocol's). */
+export function commandLine({ harness, mode, model, thinking }) {
+  const h = harnesses()[harness];
+  if (!h) throw Object.assign(new Error(`unknown harness: ${harness}`), { status: 400 });
+  const args = h.args({ prompt: '<prompt>', model: model || '', thinking: thinking || '', session: '', mode: MODES.includes(mode) ? mode : 'default', fresh: true, cwd: '.' });
+  return { bin: h.bin, args, line: joinArgs([h.bin, ...args]), prompt: h.live ? 'sent over its protocol (stdin)' : 'in the arguments' };
 }
 
 // ------------------------------------------------------------------ parsers

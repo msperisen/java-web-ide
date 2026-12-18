@@ -339,6 +339,13 @@ test('ACP (Copilot CLI): a loaded session is not shown again; a question denied;
   assert.equal(textOf(review), 'not run');
 });
 
+test('Copilot: --add-dir in your arguments becomes /add-dir (its --acp ignores the flag)', async () => {
+  const { addDirs } = await import('../server/ai-live.js');
+  assert.deepEqual(addDirs(['--add-dir', '/projects', '--model', 'x', '--add-dir=/srv/a b', '--acp']), ['/projects', '/srv/a b']);
+  assert.deepEqual(addDirs(['--acp']), []);
+  assert.ok(AI.harnesses().copilot.acpAddDir);
+});
+
 test('answers: one per question, only while it runs, only its options', async () => {
   const proj = path.join(tmp, 'proj-answers');
   fs.mkdirSync(proj, { recursive: true });

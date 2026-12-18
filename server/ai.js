@@ -70,6 +70,7 @@ export const BUILTIN = {
     parse: 'acp',
     live: 'acp',
     acpModelFlag: true,
+    acpAddDir: true, // --add-dir in your arguments: sent as /add-dir (--acp ignores the flag)
     levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
     // default: your rules (~/.copilot); ask: no writing or shell; agent: every tool without asking
     args: ({ model, thinking, mode }) => [
@@ -481,7 +482,7 @@ export function start({ harness, model, thinking, mode, session, prompt, cwd, in
       return true;
     };
     const ctx = {
-      run: runArgs, h,
+      run: runArgs, h, args,
       write: (o) => { if (!ended && proc.stdin.writable) proc.stdin.write(JSON.stringify(o) + '\n'); },
       emit: (ev) => line.emit(ev),
       note: (text) => send({ type: 'note', text }),

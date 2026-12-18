@@ -178,6 +178,12 @@ export function acpUpdate(u, st) {
   }
   return [];
 }
+/** The folders of --add-dir arguments (--add-dir X, --add-dir=X). */
+export function addDirs(args = []) {
+  const out = [];
+  args.forEach((a, i) => { if (a === '--add-dir' && args[i + 1]) out.push(args[i + 1]); else if (a.startsWith('--add-dir=')) out.push(a.slice(10)); });
+  return out;
+}
 export function acp(ctx) {
   const c = rpc(ctx);
   const { run, h } = ctx;
@@ -188,7 +194,8 @@ export function acp(ctx) {
     const init = await c.call('initialize', {
       protocolVersion: 1,
       clientInfo: { name: 'java-web-ide', title: 'Java Web IDE', version: '1' },
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { 'github.com/copilot': { interactive: true } } },
+      // Copilot CLI: a person drives it; read-only shell commands run without asking, as in its terminal
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { 'github.com/copilot': { interactive: true, approveReadOnlyShellCommands: true } } },
     });
     let res = null;
     if (run.session && init?.agentCapabilities?.loadSession) {
@@ -212,6 +219,15 @@ export function acp(ctx) {
     };
     const restore = async () => { for (const o of changed.reverse()) await c.call('session/set_config_option', { sessionId: session, configId: o.id, value: o.value }).catch(() => {}); };
     if (run.model && !h.acpModelFlag) await set('model', run.model.split('#')[0]);
+    // Copilot CLI ignores --add-dir with --acp: its /add-dir command does it (no model call;
+    // what it answers is not shown)
+    if (h.acpAddDir) {
+      for (const dir of addDirs(ctx.args)) {
+        loading = true;
+        try { await c.call('session/prompt', { sessionId: session, prompt: [{ type: 'text', text: `/add-dir ${dir}` }] }); } catch (e) { ctx.note(`${h.title} could not add ${dir}: ${e.message}`); }
+        loading = false;
+      }
+    }
     const mode = h.acpModes?.[run.mode];
     if (mode) await set('mode', mode);
     let r;

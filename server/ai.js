@@ -1,5 +1,6 @@
 // AI in the IDE: chats with a harness (pi, Claude Code, GitHub Copilot CLI, Codex, opencode),
-// run as its CLI once per message and resumed by its session id, and chats with the
+// run as its CLI once per message and resumed by its session id (Claude Code, Codex, opencode
+// and Copilot through a protocol that lets them ask for permissions: ai-live.js), and chats with the
 // coordinator of an ATF plan (your message is the human's plan note; the coordinator's
 // `atf plan reply`, notes and questions come back).
 //
@@ -8,7 +9,14 @@
 //   {type: 'text', id, delta | text}          a text block: appended to, or replaced whole
 //   {type: 'tool', id, name, input, status, output}   a tool call (running | done | error)
 //   {type: 'error', message}
+//   {type: 'note', text}                      something the IDE says (e.g. a new session started)
+//   {type: 'permission', id, tool, title, detail, reason, keyLabel, options}  the harness asks
+//   {type: 'permission', id, answer, by}      … and the answer (an option's id, 'chat' or null)
 //   {type: 'done', code, usage}               the run ended (always the last event)
+//
+// The mode: 'default' (the harness's own permission settings: the IDE passes none), 'ask'
+// (reads only) or 'agent' (may change files and run commands). Whatever the harness's settings
+// say to ask about, it asks in the chat.
 //
 // Your own harnesses and changes to the built-in ones: ~/.config/java-web-ide/ai.json
 // (JAVA_IDE_AI_CONFIG), see README.md.
@@ -18,18 +26,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as Live from './ai-live.js';
 
 const CONFIG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'java-web-ide');
 const CONFIG = process.env.JAVA_IDE_AI_CONFIG || path.join(CONFIG_DIR, 'ai.json');
 const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'java-web-ide', 'ai');
 
 const opt = (flag, v) => (v ? [flag, v] : []);
-const sandbox = (mode) => (mode === 'agent' ? 'workspace-write' : 'read-only');
 
 /**
  * The harnesses the IDE knows. `args(run)` gets {prompt, model, thinking, session, mode}
- * (mode: 'ask' = read only, 'agent' = may change files and run commands) and returns the
- * CLI's arguments; `parse` names the output parser; `levels`: the thinking levels it takes.
+ * (mode: 'default' = the harness's own settings, 'ask' = read only, 'agent' = may change files
+ * and run commands) and returns the CLI's arguments; `parse` names the output parser;
+ * `live` the protocol it is driven with (ai-live.js; the prompt then goes there, not in the
+ * arguments); `levels`: the thinking levels it takes.
  */
 export const BUILTIN = {
   pi: {
@@ -41,7 +51,7 @@ export const BUILTIN = {
     newSession: () => path.join(STATE_DIR, 'pi', `${crypto.randomUUID()}.jsonl`),
     args: ({ prompt, model, thinking, session, mode }) => [
       '-p', '--mode', 'json', ...opt('--model', model), ...opt('--thinking', thinking), ...opt('--session', session),
-      ...(mode === 'agent' ? [] : ['--tools', 'read,grep,find,ls']), prompt,
+      ...(mode === 'ask' ? ['--tools', 'read,grep,find,ls'] : []), prompt,
     ],
   },
   claude: {
@@ -50,45 +60,42 @@ export const BUILTIN = {
     parse: 'claude',
     levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     models: ['sonnet', 'opus', 'haiku', 'fable'],
-    args: ({ prompt, model, thinking, session, mode }) => [
-      '-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-      ...opt('--model', model), ...opt('--effort', thinking), ...opt('--resume', session),
-      '--permission-mode', mode === 'agent' ? 'acceptEdits' : 'plan',
-    ],
+    live: 'claude',
+    // default: your permission mode and rules (settings.json); ask: plan mode; agent: acceptEdits
+    args: Live.claudeArgs,
   },
   copilot: {
     title: 'GitHub Copilot',
     bin: 'copilot',
-    parse: 'text',
+    parse: 'acp',
+    live: 'acp',
+    acpModelFlag: true,
     levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
-    // as ATF starts it: the session id is chosen up front, later messages resume it
-    newSession: () => crypto.randomUUID(),
-    args: ({ prompt, model, thinking, session, mode, fresh }) => [
-      '-p', prompt, '-s', '--no-color', '--experimental', ...(fresh ? ['--session-id', session] : ['--resume', session]),
-      ...opt('--model', model), ...opt('--reasoning-effort', thinking),
-      '--allow-all-tools', ...(mode === 'agent' ? [] : ['--deny-tool', 'write', '--deny-tool', 'shell']),
+    // default: your rules (~/.copilot); ask: no writing or shell; agent: every tool without asking
+    args: ({ model, thinking, mode }) => [
+      '--acp', ...opt('--model', model), ...opt('--reasoning-effort', thinking),
+      ...(mode === 'ask' ? ['--deny-tool', 'write', '--deny-tool', 'shell'] : mode === 'agent' ? ['--allow-all-tools'] : []),
     ],
   },
   codex: {
     title: 'Codex',
     bin: 'codex',
     parse: 'codex',
+    live: 'codex',
     levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    args: ({ prompt, model, thinking, session, mode }) => [
-      'exec', ...(session ? ['resume'] : []), '--json', '--skip-git-repo-check',
-      '-c', `sandbox_mode="${sandbox(mode)}"`, '-c', 'approval_policy="never"',
-      ...opt('-m', model), ...(thinking ? ['-c', `model_reasoning_effort="${thinking}"`] : []),
-      ...(session ? [session] : []), prompt,
-    ],
+    // default: your config.toml; ask: read-only sandbox; agent: workspace-write; both ask for more
+    args: () => ['app-server'],
   },
   opencode: {
     title: 'opencode',
     bin: 'opencode',
     parse: 'opencode',
+    live: 'acp',
     levels: [], // a model's variant: provider/model#high
-    args: ({ prompt, model, session, mode }) => [
-      'run', '--format', 'json', ...opt('--model', model), '--agent', mode === 'agent' ? 'build' : 'plan', ...opt('--session', session), prompt,
-    ],
+    // default: your agent and permissions; ask: the plan agent; agent: the build agent
+    acpModes: { ask: 'plan', agent: 'build' },
+    acpRestore: true, // its background server would keep a model or mode chosen here as your default
+    args: () => ['acp'],
   },
 };
 
@@ -341,7 +348,7 @@ export function harnessEnv(extra = {}) {
  * One message to a harness: starts its CLI in `cwd`, calls `emit(ev)` with its events and
  * returns {run, session}. `emit(ev, run)`. `session`: the harness's session to resume (null: a new one).
  */
-export function start({ harness, model, thinking, mode, session, prompt, cwd }, emit) {
+export function start({ harness, model, thinking, mode, session, prompt, cwd, interactive = true }, emit) {
   const h = harnesses()[harness];
   if (!h) throw Object.assign(new Error(`unknown harness: ${harness}`), { status: 400 });
   const bin = which(h.bin);
@@ -350,26 +357,88 @@ export function start({ harness, model, thinking, mode, session, prompt, cwd }, 
   let fresh = false;
   if (!session && h.newSession) { session = h.newSession(); fresh = true; }
   if (fresh && session.endsWith('.jsonl')) fs.mkdirSync(path.dirname(session), { recursive: true });
-  const args = h.args({ prompt, model: model || '', thinking: thinking || '', session: session || '', mode: mode === 'agent' ? 'agent' : 'ask', fresh });
+  const runArgs = { prompt, model: model || '', thinking: thinking || '', session: session || '', mode: ['ask', 'agent'].includes(mode) ? mode : 'default', fresh, cwd };
+  const args = h.args(runArgs);
   const id = crypto.randomUUID();
-  const r = { id, events: [], done: false, harness: h.id, started: Date.now() };
+  const r = { id, events: [], done: false, harness: h.id, started: Date.now(), questions: new Map(), session: session || null };
   runs.set(id, r);
-  const send = (ev) => { r.events.push(ev); if (r.events.length > 5000) r.events.splice(0, 1000); emit(ev, id); };
-  if (session) send({ type: 'session', id: session });
-  const proc = spawn(bin, args, { cwd, env: harnessEnv(h.env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  const send = (ev) => {
+    if (ev.type === 'session') r.session = ev.id;
+    r.events.push(ev); if (r.events.length > 5000) r.events.splice(0, 1000); emit(ev, id);
+  };
+  if (session && !h.live) send({ type: 'session', id: session });
+  const live = h.live && Live[h.live];
+  const proc = spawn(bin, args, { cwd, env: harnessEnv(h.env), stdio: [live ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   r.proc = proc;
+  let driver = null;
+  if (live) {
+    proc.stdin.on('error', () => {});
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      for (const q of r.questions.values()) if (!q.done) settle(q, null, 'ended');
+      try { proc.stdin.end(); } catch { /* */ }
+      // a protocol server does not end by itself when the turn has: it is told to
+      if (h.live !== 'claude') setTimeout(() => { if (!r.done) try { process.kill(-proc.pid, 'SIGTERM'); } catch { try { proc.kill('SIGTERM'); } catch { /* */ } } }, 300).unref?.();
+    };
+    const settle = (q, answer, by) => {
+      if (q.done) return;
+      q.done = true;
+      send({ type: 'permission', id: q.id, answer, by });
+      const opt = q.options.find((o) => o.id === answer);
+      q.respond(answer === 'chat' ? q.options.find((o) => o.kind === 'allow_once')?.id ?? null : opt ? opt.id : null);
+    };
+    r.answer = (qid, answer) => {
+      const q = r.questions.get(qid);
+      if (!q || q.done) return false;
+      if (answer === 'chat') { if (!q.key) return false; chatAllowed(r.session).add(q.key); }
+      else if (answer !== null && !q.options.some((o) => o.id === answer)) return false;
+      settle(q, answer, 'you');
+      return true;
+    };
+    const ctx = {
+      run: runArgs, h,
+      write: (o) => { if (!ended && proc.stdin.writable) proc.stdin.write(JSON.stringify(o) + '\n'); },
+      emit: (ev) => line.emit(ev),
+      note: (text) => send({ type: 'note', text }),
+      usage: (u) => { if (u) st.usage = u; },
+      end,
+      ask: (question, respond) => {
+        const q = { ...question, id: crypto.randomUUID(), respond, done: false };
+        r.questions.set(q.id, q);
+        const once = q.options.find((o) => o.kind === 'allow_once');
+        if (q.key && once && chatAllowed(r.session).has(q.key)) { q.done = true; send({ type: 'permission', id: q.id, tool: q.tool, title: q.title, detail: q.detail, keyLabel: q.keyLabel, options: [], answer: 'chat', by: 'chat' }); respond(once.id); return q.id; }
+        if (!interactive) { const deny = q.options.find((o) => o.kind === 'deny'); q.done = true; send({ type: 'permission', id: q.id, tool: q.tool, title: q.title, detail: q.detail, options: [], answer: deny?.id ?? null, by: 'review' }); respond(deny?.id ?? null); return q.id; }
+        const options = [...q.options];
+        if (q.key && once) options.splice(options.indexOf(once) + 1, 0, { id: 'chat', label: `For this chat: ${q.keyLabel}`, kind: 'allow_chat' });
+        send({ type: 'permission', id: q.id, tool: q.tool, title: q.title, detail: clip(q.detail || '', 3000), reason: q.reason || '', keyLabel: q.keyLabel, options: options.map(({ id: oid, label, kind, hint }) => ({ id: oid, label, kind, hint })) });
+        return q.id;
+      },
+      cancelQuestion: (qid) => { const q = r.questions.get(qid); if (q) settle(q, null, 'harness'); },
+    };
+    r.cancel = () => { try { driver?.cancel(); } catch { /* */ } };
+    driver = Live[h.live](ctx, PARSERS[h.parse] || PARSERS.text);
+  }
   const parse = PARSERS[h.parse] || PARSERS.text;
   const st = {};
   let buf = '';
   let err = '';
   let errors = 0;
   let output = 0; // what the harness said (text, tools)
-  const line = (l) => {
+  function line(l) {
     if (!l.trim() && h.parse !== 'text') return;
+    if (driver) {
+      let m;
+      try { m = JSON.parse(l); } catch { return; }
+      try { driver.line(m); } catch (e) { line.emit({ type: 'error', message: `${h.title}: ${e.message}` }); }
+      return;
+    }
     let evs;
     try { evs = parse(l, st); } catch { evs = h.parse === 'text' ? [] : [{ type: 'log', text: l }]; }
-    for (const ev of evs) { if (ev.type === 'error') errors++; else if (ev.type === 'text' || ev.type === 'tool') output++; send(ev); }
-  };
+    for (const ev of evs) line.emit(ev);
+  }
+  line.emit = (ev) => { if (ev.type === 'error') errors++; else if (ev.type === 'text' || ev.type === 'tool') output++; send(ev); };
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (s) => {
     buf += s;
@@ -381,6 +450,7 @@ export function start({ harness, model, thinking, mode, session, prompt, cwd }, 
   const finish = (code, e) => {
     if (r.done) return;
     if (buf) line(buf), (buf = '');
+    for (const q of r.questions.values()) if (!q.done) { q.done = true; send({ type: 'permission', id: q.id, answer: null, by: 'ended' }); }
     r.done = true;
     if (e) send({ type: 'error', message: e.message });
     else if (r.stopped) send({ type: 'error', message: 'stopped' });
@@ -402,6 +472,7 @@ export function stop(id) {
   const r = runs.get(id);
   if (!r || r.done) return false;
   r.stopped = true;
+  r.cancel?.();
   try { process.kill(-r.proc.pid, 'SIGTERM'); } catch { try { r.proc.kill('SIGTERM'); } catch { /* */ } }
   setTimeout(() => { if (!r.done) try { process.kill(-r.proc.pid, 'SIGKILL'); } catch { /* */ } }, 4000).unref?.();
   return true;
@@ -412,6 +483,20 @@ export function events(id) {
   return r ? { done: r.done, events: r.events } : null;
 }
 export function stopAll() { for (const id of runs.keys()) stop(id); }
+/** The person's answer to a harness's question: an option's id, 'chat' (allow it for the rest of the chat) or null (cancel). */
+export function answer(runId, question, choice) {
+  const r = runs.get(runId);
+  if (!r?.answer) throw Object.assign(new Error('this run is over'), { status: 404 });
+  if (!r.answer(question, choice)) throw Object.assign(new Error('this question was answered already, or has no such answer'), { status: 409 });
+  return { ok: true };
+}
+// what "for this chat" allowed, per harness session (kept while the server runs)
+const allowed = new Map();
+function chatAllowed(session) {
+  const k = session || '-';
+  if (!allowed.has(k)) { allowed.set(k, new Set()); if (allowed.size > 500) allowed.delete(allowed.keys().next().value); }
+  return allowed.get(k);
+}
 
 // ------------------------------------------------------------------ the prompt
 /**

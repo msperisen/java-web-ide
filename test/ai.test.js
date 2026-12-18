@@ -26,24 +26,74 @@ say({ type: 'user', session_id: session, message: { content: [{ type: 'tool_resu
 say({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.001, num_turns: 1 });
 `);
   fs.chmodSync(fake, 0o755);
-  // Copilot (the built-in harness, its binary replaced): a prompt with "fail" ends at once with
-  // nothing on stdout, as when it cannot start; else it answers and says which session it was
-  const copilot = path.join(tmp, 'fake-copilot');
-  fs.writeFileSync(copilot, `#!/usr/bin/env node
-const a = process.argv.slice(2);
-const p = a[a.indexOf('-p') + 1];
-if (p.includes('fail')) { process.stderr.write('Error: cannot start\\n'); process.exit(1); }
-const s = a.includes('--resume') ? 'resume ' + a[a.indexOf('--resume') + 1] : 'new ' + a[a.indexOf('--session-id') + 1];
-process.stdout.write('ok: ' + s + '\\n');
-if (p.includes('crash')) process.exit(2);
-`);
-  fs.chmodSync(copilot, 0o755);
+  // the live harnesses (their binaries replaced): each asks one question, for `npm test`, and
+  // writes its arguments to <name>.args
+  const script = (name, body) => { const f = path.join(tmp, name); fs.writeFileSync(f, `#!/usr/bin/env node
+require('fs').writeFileSync(__filename + '.args', JSON.stringify(process.argv.slice(2)));
+const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+let buf = '';
+process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); on(JSON.parse(l)); } });
+${body}`); fs.chmodSync(f, 0o755); return f; };
+  // Claude Code with --permission-prompt-tool stdio: a user message in, a can_use_tool request out
+  const claude = script('fake-claude', `
+const sid = process.argv.includes('--resume') ? process.argv[process.argv.indexOf('--resume') + 1] : 'cl-1';
+function on(m) {
+  if (m.type === 'user') {
+    say({ type: 'system', subtype: 'init', session_id: sid, model: 'fake' });
+    say({ type: 'assistant', session_id: sid, message: { id: 'a1', content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'npm test' } }] } });
+    say({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' }, description: 'Run the tests', permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }] }] } });
+  } else if (m.type === 'control_response') {
+    const r = m.response.response;
+    say({ type: 'user', session_id: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'u1', is_error: r.behavior !== 'allow', content: r.behavior === 'allow' ? 'ok' + (r.updatedPermissions ? ' +rule' : '') : r.message }] } });
+    say({ type: 'result', subtype: 'success', is_error: false, session_id: sid, num_turns: 1 });
+  }
+}`);
+  // Codex's app-server
+  const codex = script('fake-codex', `
+function on(m) {
+  if (m.method === 'initialize') say({ id: m.id, result: {} });
+  else if (m.method === 'thread/start') say({ id: m.id, result: { thread: { id: 'th-new' } } });
+  else if (m.method === 'thread/resume') say(m.params.threadId === 'gone' ? { id: m.id, error: { code: -1, message: 'no rollout' } } : { id: m.id, result: { thread: { id: m.params.threadId } } });
+  else if (m.method === 'turn/start') {
+    require('fs').writeFileSync(__filename + '.turn', JSON.stringify(m.params));
+    say({ id: m.id, result: { turn: { id: 't1' } } });
+    say({ method: 'item/started', params: { item: { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'npm test'", commandActions: [{ command: 'npm test' }] } } });
+    say({ id: 0, method: 'item/commandExecution/requestApproval', params: { itemId: 'c1', command: "/bin/zsh -lc 'npm test'", commandActions: [{ command: 'npm test' }], availableDecisions: ['accept', 'cancel'] } });
+  } else if (m.id === 0) {
+    const ok = m.result.decision === 'accept';
+    say({ method: 'item/completed', params: { item: { type: 'commandExecution', id: 'c1', command: 'npm test', status: ok ? 'completed' : 'declined', exitCode: ok ? 0 : null, aggregatedOutput: ok ? 'pass' : '' } } });
+    say({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: ok ? 'ran' : 'not run' } });
+    say({ method: 'item/completed', params: { item: { type: 'agentMessage', id: 'm1', text: ok ? 'ran' : 'not run' } } });
+    say({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  }
+}`);
+  // an ACP agent (as Copilot CLI's --acp)
+  const copilot = script('fake-copilot', `
+function on(m) {
+  const sid = 'acp-1';
+  if (m.method === 'initialize') say({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  else if (m.method === 'session/new') say({ jsonrpc: '2.0', id: m.id, result: { sessionId: sid } });
+  else if (m.method === 'session/load') {
+    say({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD ANSWER' } } } });
+    say({ jsonrpc: '2.0', id: m.id, result: {} });
+  } else if (m.method === 'session/prompt') {
+    global.prompt = m.id;
+    say({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'k1', title: 'npm test', kind: 'execute', status: 'pending', rawInput: { command: 'npm test' } } } });
+    say({ jsonrpc: '2.0', id: 'p1', method: 'session/request_permission', params: { sessionId: sid, toolCall: { toolCallId: 'k1', title: 'npm test', kind: 'execute', rawInput: { command: 'npm test' } }, options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow once' }, { optionId: 'no', kind: 'reject_once', name: 'Deny' }] } });
+  } else if (m.id === 'p1') {
+    const ok = m.result.outcome.optionId === 'yes';
+    say({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'k1', status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: ok ? 'pass' : 'denied' } }] } } });
+    say({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ok ? 'ran' : 'not run' } } } });
+    say({ jsonrpc: '2.0', id: global.prompt, result: { stopReason: 'end_turn' } });
+  }
+}`);
   const cfg = path.join(tmp, 'ai.json');
   fs.writeFileSync(cfg, JSON.stringify({ harnesses: {
     fake: { title: 'Fake', bin: fake, parse: 'claude', args: ['-p', '{prompt}', '--model', '{model}', '--resume', '{session}', '--mode', '{mode}'] },
     slow: { title: 'Slow', bin: fake, parse: 'claude', args: ['--slow'] },
-    codex: { extraArgs: ['--profile', 'x'] },
+    codex: { bin: codex, extraArgs: ['--profile', 'x'] },
     copilot: { bin: copilot },
+    claude: { bin: claude },
     gone: { title: 'Gone', bin: fake, args: ['-p', '{prompt}'], disabled: true },
   } }));
   process.env.JAVA_IDE_AI_CONFIG = cfg;
@@ -114,16 +164,18 @@ test('your own harnesses and changes to the built-in ones (ai.json)', () => {
   // an empty placeholder drops itself and the flag before it
   assert.deepEqual(hs.fake.args({ prompt: 'q', model: '', session: '', mode: 'ask' }), ['-p', 'q', '--mode', 'ask']);
   assert.deepEqual(hs.fake.args({ prompt: 'q', model: 'm', session: 's', mode: 'agent' }), ['-p', 'q', '--model', 'm', '--resume', 's', '--mode', 'agent']);
-  // extraArgs go first; read only unless Agent; resuming
-  const ask = hs.codex.args({ prompt: 'q', model: '', thinking: 'high', session: '', mode: 'ask' });
-  assert.deepEqual(ask.slice(0, 3), ['--profile', 'x', 'exec']);
-  assert.ok(ask.includes('sandbox_mode="read-only"') && ask.includes('model_reasoning_effort="high"') && ask.at(-1) === 'q');
-  const again = hs.codex.args({ prompt: 'q', session: 'th1', mode: 'agent' });
-  assert.deepEqual(again.slice(2, 4), ['exec', 'resume']);
-  assert.ok(again.includes('sandbox_mode="workspace-write"') && again.at(-2) === 'th1');
-  assert.ok(hs.claude.args({ prompt: 'q', mode: 'ask' }).join(' ').includes('--permission-mode plan'));
-  assert.ok(hs.claude.args({ prompt: 'q', mode: 'agent' }).join(' ').includes('--permission-mode acceptEdits'));
+  // extraArgs go first
+  assert.deepEqual(hs.codex.args({ mode: 'ask' }), ['--profile', 'x', 'app-server']);
+  // the modes: Default passes no permission settings (the harness's own apply), Ask and Agent do
+  const claude = (mode) => hs.claude.args({ prompt: 'q', mode }).join(' ');
+  assert.ok(claude('ask').includes('--permission-mode plan') && claude('agent').includes('--permission-mode acceptEdits'));
+  assert.ok(!claude('default').includes('--permission-mode') && claude('default').includes('--permission-prompt-tool stdio'));
+  assert.ok(!claude('default').includes(' q'), 'the prompt goes to stdin');
+  const copilot = (mode) => hs.copilot.args({ mode }).join(' ');
+  assert.equal(copilot('default'), '--acp');
+  assert.ok(copilot('ask').includes('--deny-tool write --deny-tool shell') && copilot('agent').includes('--allow-all-tools'));
   assert.ok(hs.pi.args({ prompt: 'q', mode: 'ask', session: '/s.jsonl' }).includes('read,grep,find,ls'));
+  assert.ok(!hs.pi.args({ prompt: 'q', mode: 'default', session: '/s.jsonl' }).includes('--tools'));
   assert.ok(!hs.pi.args({ prompt: 'q', mode: 'agent', session: '/s.jsonl' }).includes('--tools'));
 });
 
@@ -211,32 +263,99 @@ test('a chat with a plan’s coordinator: a note in, its reply and questions bac
   assert.equal(none.project, null);
 });
 
-test('Copilot: a new session whose first run fails before any output is dropped, not resumed', async () => {
-  const proj = path.join(tmp, 'proj-copilot');
+/** A run whose questions are answered with answer(question) → an option id, 'chat' or null. */
+const runAnswering = (opts, answer) => new Promise((resolve, reject) => {
+  const evs = [];
+  try {
+    AI.start(opts, (ev, run) => {
+      evs.push(ev);
+      if (ev.type === 'permission' && ev.options?.length) setImmediate(() => AI.answer(run, ev.id, answer(ev)));
+      if (ev.type === 'done') resolve(evs);
+    });
+  } catch (e) { reject(e); }
+});
+const textOf = (evs) => evs.filter((e) => e.type === 'text').map((e) => e.delta ?? e.text).join('');
+const asked = (evs) => evs.filter((e) => e.type === 'permission' && e.options);
+const answers = (evs) => evs.filter((e) => e.type === 'permission' && 'answer' in e).map((e) => `${e.answer}/${e.by}`);
+
+test('Claude Code asks in the chat: once, always (its rule), denied; "for this chat" answers the next question', async () => {
+  const proj = path.join(tmp, 'proj-claude');
   fs.mkdirSync(proj, { recursive: true });
-  const sessions = (evs) => evs.filter((e) => e.type === 'session').map((e) => e.id);
-  // fails at once: its id first (as it is chosen up front), then null before done
-  const failed = await runToEnd({ harness: 'copilot', mode: 'ask', prompt: 'fail please', cwd: proj });
-  const ids = sessions(failed);
-  assert.equal(ids.length, 2);
-  assert.match(ids[0], /^[0-9a-f-]{36}$/);
-  assert.equal(ids[1], null);
-  assert.ok(failed.findIndex((e) => e.type === 'session' && e.id === null) < failed.findIndex((e) => e.type === 'done'));
-  assert.match(failed.find((e) => e.type === 'error').message, /ended with code 1:\nError: cannot start/);
-  // a page applies the events in order: the chat has no session, so the next message starts one
-  const chat = {};
-  for (const ev of failed) if (ev.type === 'session') chat.session = ev.id;
-  assert.equal(chat.session, null);
-  const next = await runToEnd({ harness: 'copilot', mode: 'ask', session: chat.session, prompt: 'hello', cwd: proj });
-  const text = next.filter((e) => e.type === 'text').map((e) => e.delta).join('');
-  assert.match(text, /^ok: new [0-9a-f-]{36}\n$/, 'a new session (--session-id), not --resume');
-  assert.deepEqual(sessions(next).length, 1);
-  // it answered, then failed: it has the session, so it stays
-  const crashed = await runToEnd({ harness: 'copilot', mode: 'ask', prompt: 'crash', cwd: proj });
-  assert.ok(sessions(crashed).every(Boolean));
-  // a resumed session that fails is not dropped (Copilot saved it before)
-  const resumed = await runToEnd({ harness: 'copilot', mode: 'ask', session: sessions(next)[0], prompt: 'fail again', cwd: proj });
-  assert.deepEqual(sessions(resumed), [sessions(next)[0]]);
+  const evs = await runAnswering({ harness: 'claude', mode: 'default', prompt: 'test it', cwd: proj }, () => 'once');
+  const q = asked(evs)[0];
+  assert.equal(q.tool, 'Bash');
+  assert.equal(q.detail, 'npm test');
+  assert.deepEqual(q.options.map((o) => o.kind), ['allow_once', 'allow_chat', 'allow_always', 'deny']);
+  assert.equal(q.options[1].label, 'For this chat: npm commands');
+  assert.equal(q.options[2].label, 'Always: Bash(npm test:*)');
+  assert.deepEqual(answers(evs), ['once/you']);
+  assert.equal(evs.find((e) => e.type === 'tool' && e.status).status, 'running');
+  assert.equal(evs.filter((e) => e.type === 'tool').at(-1).output, 'ok');
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(tmp, 'fake-claude.args'))).includes('--permission-mode'), 'Default: your own permission mode');
+  const always = await runAnswering({ harness: 'claude', mode: 'ask', prompt: 'test it', cwd: proj }, () => 'always');
+  assert.equal(always.filter((e) => e.type === 'tool').at(-1).output, 'ok +rule', 'Claude Code saves the rule it suggested');
+  const denied = await runAnswering({ harness: 'claude', mode: 'default', prompt: 'test it', cwd: proj }, (ev) => ev.options.find((o) => o.kind === 'deny').id);
+  assert.equal(denied.filter((e) => e.type === 'tool').at(-1).status, 'error');
+  // for this chat: asked once, then answered by the IDE in the next message of the chat
+  const first = await runAnswering({ harness: 'claude', mode: 'default', session: 'chat-1', prompt: 'test it', cwd: proj }, () => 'chat');
+  assert.deepEqual(answers(first), ['chat/you']);
+  const next = await runAnswering({ harness: 'claude', mode: 'default', session: 'chat-1', prompt: 'again', cwd: proj }, () => assert.fail('not asked again'));
+  assert.deepEqual(answers(next), ['chat/chat']);
+  assert.equal(next.filter((e) => e.type === 'tool').at(-1).output, 'ok');
+  // another chat is asked
+  const other = await runAnswering({ harness: 'claude', mode: 'default', session: 'chat-2', prompt: 'again', cwd: proj }, () => null);
+  assert.deepEqual(answers(other), ['null/you']);
+});
+
+test('Codex (app-server): the policy per mode, a declined command, a thread that cannot be resumed', async () => {
+  const proj = path.join(tmp, 'proj-codex');
+  fs.mkdirSync(proj, { recursive: true });
+  const evs = await runAnswering({ harness: 'codex', mode: 'agent', thinking: 'high', prompt: 'test it', cwd: proj }, () => 'accept');
+  assert.equal(asked(evs)[0].detail, 'npm test');
+  assert.equal(asked(evs)[0].options.find((o) => o.kind === 'allow_chat').label, 'For this chat: npm commands');
+  assert.equal(textOf(evs), 'ran', 'streamed once');
+  assert.equal(evs.filter((e) => e.type === 'tool').at(-1).status, 'done');
+  assert.deepEqual(evs.filter((e) => e.type === 'session').map((e) => e.id), ['th-new']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, 'fake-codex.turn'))).effort, 'high');
+  const declined = await runAnswering({ harness: 'codex', mode: 'default', session: 'gone', prompt: 'test it', cwd: proj }, () => 'decline');
+  assert.match(declined.find((e) => e.type === 'note').text, /could not resume.*a new one starts/);
+  assert.deepEqual(declined.filter((e) => e.type === 'session').map((e) => e.id), ['th-new']);
+  assert.equal(declined.filter((e) => e.type === 'tool').at(-1).status, 'error');
+  assert.equal(textOf(declined), 'not run');
+});
+
+test('ACP (Copilot CLI): a loaded session is not shown again; a question denied; MR reviews are not asked', async () => {
+  const proj = path.join(tmp, 'proj-acp');
+  fs.mkdirSync(proj, { recursive: true });
+  const evs = await runAnswering({ harness: 'copilot', mode: 'ask', session: 'acp-1', prompt: 'test it', cwd: proj }, () => 'no');
+  assert.ok(!textOf(evs).includes('OLD ANSWER'), 'the replayed chat is not repeated');
+  assert.equal(textOf(evs), 'not run');
+  assert.deepEqual(asked(evs)[0].options.map((o) => o.kind), ['allow_once', 'allow_chat', 'deny']);
+  assert.equal(evs.filter((e) => e.type === 'tool').at(-1).status, 'error');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, 'fake-copilot.args'))).includes('--deny-tool'));
+  // not interactive (an MR review): denied at once, nobody is asked
+  const review = await runToEnd({ harness: 'copilot', mode: 'ask', prompt: 'review', cwd: proj, interactive: false });
+  assert.deepEqual(answers(review), ['no/review']);
+  assert.equal(textOf(review), 'not run');
+});
+
+test('answers: one per question, only while it runs, only its options', async () => {
+  const proj = path.join(tmp, 'proj-answers');
+  fs.mkdirSync(proj, { recursive: true });
+  let run, q;
+  await new Promise((resolve) => {
+    ({ run } = AI.start({ harness: 'claude', mode: 'default', prompt: 'x', cwd: proj }, (ev) => {
+      if (ev.type === 'permission' && ev.options) {
+        q = ev;
+        assert.throws(() => AI.answer(run, ev.id, 'nonsense'), { status: 409 });
+        assert.throws(() => AI.answer(run, 'no-such-question', 'once'), { status: 409 });
+        setImmediate(() => { AI.answer(run, ev.id, 'once'); assert.throws(() => AI.answer(run, ev.id, 'deny'), { status: 409 }); });
+      }
+      if (ev.type === 'done') resolve();
+    }));
+  });
+  assert.ok(q);
+  assert.throws(() => AI.answer('no-such-run', q.id, 'once'), { status: 404 });
 });
 
 test('Copilot’s models from `copilot help config`', () => {

@@ -104,9 +104,11 @@ export function markRange(line, col, endCol) {
 }
 
 let toastBox;
-export function toast(msg, level = 'info', ms = 3500) {
+/** A message for a moment; `action` ({label, run}): a click on it runs that. */
+export function toast(msg, level = 'info', ms = 3500, action = null) {
   toastBox = toastBox || document.getElementById('toast');
-  const el = h('div', { class: 't ' + level }, msg);
+  const el = h('div', { class: 't ' + level + (action ? ' t-action' : ''), title: action?.label || '' }, msg);
+  if (action) el.onclick = () => { el.remove(); action.run(); };
   toastBox.append(el);
   setTimeout(() => el.remove(), ms);
 }

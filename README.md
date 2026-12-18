@@ -243,7 +243,10 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   work), saved in the server's `ai.json` (`extraArgs`, `modeArgs`), so they apply to every
   browser. They go before the IDE's own, and under the fields is the command line a message
   runs now. Arguments the IDE gives itself to talk to the harness (`--output-format`, `--acp`,
-  `app-server`, …) are refused.
+  `app-server`, …) are refused. Copilot CLI ignores `--add-dir` when it runs as an ACP server, so the
+  IDE sends each one as Copilot's `/add-dir` command at the start of every message (no model
+  call). Like Copilot in a terminal, read-only shell commands (`ls`, `find` without `-exec`, `cat`)
+  run without asking; the IDE opts in to that (`approveReadOnlyShellCommands`).
 - **Permissions**: whatever the harness's settings say to ask about, it asks in the chat: what it
   wants to do (the command, the file, the URL) with *Allow once*, *For this chat* (e.g. all
   `npm` commands, or all file changes, for the rest of the chat; kept while the IDE's server

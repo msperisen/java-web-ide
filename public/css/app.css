@@ -457,6 +457,10 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-speak:hover { background: var(--bg-hover); opacity: 1; filter: none; }
 .ai-speak.on { opacity: 1; filter: none; background: var(--bg-hover); }
 .ai-row select.ai-rate { flex: 0 0 auto; width: auto; }
+.ai-tts-ok { color: var(--ok, #4caf50); }
+.ai-tts-progress { font-variant-numeric: tabular-nums; min-width: 3em; }
+.ai-tts-note { font-size: 11px; line-height: 1.4; }
+.ai-row > .ai-link { flex: 0 0 auto; }
 .ai-who { color: var(--fg-dim); font-size: 11px; text-transform: lowercase; margin-top: 4px; }
 .ai-error { color: var(--err); white-space: pre-wrap; font-size: 12.5px; border-left: 2px solid var(--err); padding: 2px 8px; margin: 4px 0; }
 .ai-note { color: var(--fg-dim); font-style: italic; font-size: 12px; }

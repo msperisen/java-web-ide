@@ -32,6 +32,7 @@ export const api = {
   get: (url) => call('GET', url),
   post: (url, body) => call('POST', url, body ?? {}),
   put: (url, body) => call('PUT', url, body),
+  del: (url) => call('DELETE', url),
 
   project: () => call('GET', '/api/project'),
   openProject: (root) => call('POST', '/api/project', { root }),

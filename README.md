@@ -305,17 +305,25 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   hides them, leaving only the answers. Code blocks: *Copy*, *Insert* at the cursor.
 - **Read aloud** (⚙ › *Read aloud › On*): each new answer is read as it comes, paragraph by
   paragraph; the speaker under the input, next to ↑, mutes it (and unmutes); 🔊 next to an
-  answer reads that one (⏹ or Esc stops). Off, none of it shows. It speaks with the voices of the
-  computer the page runs on (the browser's `speechSynthesis`: macOS's or Windows's voices, in
-  Chrome, Safari, Edge, Firefox; the IDE's server, a devpod say, has no part in it), and only
-  those that run on it: Chrome's "Google …" and Edge's "… Online" voices go over the network
-  and are not offered. *Voice*: by the answer's language (German or English: the best local
-  voice for it, Premium or Enhanced first) or one of your choice (used for its language);
-  the speed; *test*. Kept per browser. What is read: the text, not the Markdown; a code block
+  answer reads that one (⏹ or Esc stops). Off, none of it shows. The answer's language
+  (German or English) picks the voice. What is read: the text, not the Markdown; a code block
   as "code block, Java, 12 lines", a path as its file name, a link as its text; tool steps and
-  questions are not read. Better voices on a Mac: System Settings › Accessibility › Spoken
-  Content › System voice › Manage Voices (the Premium ones); on Windows: Settings › Time &
-  language › Speech.
+  questions are not read. Settings are kept per browser. *Voices*:
+  - **Piper (neural)**, the default: natural voices ([Piper](https://github.com/rhasspy/piper))
+    that run in the browser (WebAssembly: espeak-ng for the phonemes, ONNX Runtime for the
+    voice, in a worker), the same on every computer. One voice per language, chosen from a
+    few German and English ones (Thorsten and Lessac at first); each is downloaded once
+    (21–121 MB, *download*) by the IDE's server from Piper's repository on Hugging Face into
+    `~/.cache/java-web-ide/piper` (`$XDG_CACHE_HOME`), which every IDE on that computer
+    shares; the browser gets it from the server, so only the server needs the internet, once.
+    The runtimes come from the IDE too (`onnxruntime-web`, `@diffusionstudio/piper-wasm`), not
+    from a CDN. The next paragraph is made while one plays. Until a language's voice is
+    downloaded, this computer's voice reads it.
+  - **This computer's**: the browser's `speechSynthesis`, with the voices of the computer the
+    page runs on (macOS's, Windows's; a devpod's server has no part in it), only those that
+    run on it (Chrome's "Google …" and Edge's "… Online" go over the network: not offered);
+    by the answer's language (Premium, Enhanced first) or one of your choice. Better ones on a
+    Mac: System Settings › Accessibility › Spoken Content › System voice › Manage Voices.
 - **The input** grows with its text; drag the line above it to give it a height of its own
   (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected

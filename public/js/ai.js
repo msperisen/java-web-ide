@@ -13,6 +13,7 @@ import { CopilotUsage } from './copilot-usage.js';
 import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac } from './util.js';
 import { renderMarkdown } from './markdown.js';
 import { Speaker, voiceName } from './speech.js';
+import { PiperSynth } from './piper.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -26,8 +27,10 @@ const DEFAULTS = {
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
   // read aloud: `on` (⚙: 🔊 on answers, the speaker under the input), `auto` (that speaker: new
-  // answers are read; off: muted), the voice ('' by the answer's language), its rate
-  speech: { on: false, auto: true, voice: '', rate: 1 },
+  // answers are read; off: muted), `engine` ('piper': neural voices, downloaded; 'system': the
+  // computer's), the Piper voice per language (null: the default), the system voice ('' by the
+  // answer's language), the rate
+  speech: { on: false, auto: true, engine: 'piper', piper: { de: null, en: null }, voice: '', rate: 1 },
 };
 /** An answer's text (its Markdown), without the tool steps, questions and notes. */
 export const textOf = (m) => (m.blocks || []).filter((b) => b.kind === 'text' && b.text).map((b) => b.text).join('\n\n');
@@ -61,7 +64,11 @@ export class AI {
     // reading aloud: per browser (its voices are the computer's); `live`: answers of this page
     // that are read as they come (new ones with Read aloud on, one whose 🔊 was clicked)
     this.live = new Set();
-    this.speaker = new Speaker({ settings: () => this.settings.speech, onChange: () => this.speechChanged() });
+    this.settings.speech.piper = { ...DEFAULTS.speech.piper, ...(this.settings.speech.piper || {}) };
+    this.tts = null; // the Piper voices (/api/tts/voices)
+    this.piper = new PiperSynth({ onError: (e) => toast(`Read aloud (Piper): ${e.message}`, 'error', 6000) });
+    this.speaker = new Speaker({ piper: this.piper, piperVoice: (lang) => this.piperVoice(lang), settings: () => this.settings.speech, onChange: () => this.speechChanged() });
+    if (this.settings.speech.on) this.loadTts();
     addEventListener('pagehide', () => this.speaker.stop());
     this.chats = localGet('ai.chats:' + this.root, []);
     this.chatId = localGet('ai.chat:' + this.root, null);
@@ -489,6 +496,31 @@ export class AI {
 
   // ------------------------------------------------------------------ drawing
   // ------------------------------------------------------------------ reading aloud
+  /** The Piper voices: which are downloaded, which download (again every ¾ s while one does). */
+  async loadTts() {
+    clearTimeout(this.ttsTimer);
+    const before = new Set((this.tts?.voices || []).filter((v) => v.installed).map((v) => v.id));
+    try { this.tts = await api.get('/api/tts/voices'); } catch { return; }
+    // one just arrived: into the worker, so its first answer starts sooner
+    for (const v of this.tts.voices) if (v.installed && !before.has(v.id) && this.tts.voices.some((x) => x.id === v.id && this.piperChoice(v.id.slice(0, 2)) === v.id)) this.piper.load(v.id).catch(() => {});
+    if (this.showSettings && this.isOpen() && !this.settingsEl.contains(document.activeElement)) this.drawSettings();
+    if (this.tts.voices.some((v) => v.download && !v.download.error)) this.ttsTimer = setTimeout(() => this.loadTts(), 750);
+  }
+  /** The Piper voice chosen for `lang` ('de', 'en'). */
+  piperChoice(lang) { return this.settings.speech.piper?.[lang] || this.tts?.defaults?.[lang] || null; }
+  /** The Piper voice to read `lang` with: the chosen one, if it is downloaded. */
+  piperVoice(lang) {
+    const id = this.piperChoice(lang);
+    return this.tts?.voices.find((v) => v.id === id && v.installed) ? id : null;
+  }
+  async downloadVoice(id) {
+    try { await api.post(`/api/tts/voices/${encodeURIComponent(id)}/download`); } catch (e) { toast(e.message, 'error'); }
+    this.loadTts();
+  }
+  async removeVoice(id) {
+    try { await api.del(`/api/tts/voices/${encodeURIComponent(id)}`); } catch (e) { toast(e.message, 'error'); }
+    this.loadTts();
+  }
   /** Read aloud is on (⚙) and this browser can. */
   speechOn() { return !!this.settings.speech.on && this.speaker.supported; }
   /** New answers are read: on, and the speaker under the input is not muted. */
@@ -701,32 +733,58 @@ export class AI {
   speechFields(row) {
     if (!this.speaker.supported) return [];
     const sp = this.settings.speech;
-    const voices = this.speaker.voices();
     const set = (k, v) => { sp[k] = v; this.save(); };
-    // by language and region: German (Germany), English (United Kingdom), …
-    const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }) : null;
-    const groups = (list) => { const m = new Map(); for (const v of list) { if (!m.has(v.lang)) m.set(v.lang, []); m.get(v.lang).push(v); } return [...m].map(([lang, vs]) => [names?.of(lang) || lang, vs]); };
-    const test = () => {
-      this.speaker.unlock();
-      const de = voices.find((v) => v.voiceURI === sp.voice)?.lang.toLowerCase().startsWith('de');
-      this.speaker.feed('test', de ? 'So klingen die Antworten. Code wie `Item.java:42` wird als Dateiname gelesen.' : 'This is how answers sound. Code such as `src/main/java/shop/Item.java:42` is read as its file name.', true);
-    };
-    return [
+    const redraw = () => { this.save(); this.drawSettings(); };
+    const SAMPLE = { de: 'So klingen die Antworten. Code wie `Item.java:42` wird als Dateiname gelesen.', en: 'This is how answers sound. Code such as `src/main/java/shop/Item.java:42` is read as its file name.' };
+    const test = (lang) => { this.speaker.unlock(); this.speaker.feed('test', SAMPLE[lang], true); };
+    const fields = [
       row('Read aloud', h('div', { class: 'ai-checks' },
         h('label', { title: 'New answers are read as they come (the speaker under the input mutes it); 🔊 on an answer reads it; Esc stops' }, h('input', { type: 'checkbox', checked: !!sp.on, onchange: (e) => {
           set('on', e.target.checked);
-          if (e.target.checked) { sp.auto = true; this.speaker.unlock(); } else this.stopSpeaking();
+          if (e.target.checked) { sp.auto = true; this.speaker.unlock(); this.loadTts(); } else this.stopSpeaking();
           this.save(); this.drawFoot(); this.redrawMessages(); this.drawSettings();
         } }), 'On'))),
-      !sp.on ? null : row('Voice', voices.length
+    ];
+    if (!sp.on) return fields;
+    const engineRadio = (v, label, title) => h('label', { class: 'ai-radio', title }, h('input', { type: 'radio', name: 'speech-engine', checked: (sp.engine || 'piper') === v, onchange: () => { this.stopSpeaking(); set('engine', v); if (v === 'piper') this.loadTts(); redraw(); } }), label);
+    fields.push(row('Voices', h('div', { class: 'ai-radios' },
+      engineRadio('piper', 'Piper (neural)', 'Natural voices that run in this browser; each is downloaded once by the IDE’s server'),
+      engineRadio('system', 'This computer’s', 'The voices of the computer the browser runs on (macOS, Windows)'))));
+    if ((sp.engine || 'piper') === 'piper') {
+      const t = this.tts;
+      if (!t) fields.push(row('', h('span', { class: 'muted' }, 'loading the voices…')));
+      for (const [lang, label] of [['de', 'German'], ['en', 'English']]) {
+        if (!t) break;
+        const id = this.piperChoice(lang);
+        const v = t.voices.find((x) => x.id === id);
+        const status = !v ? null
+          : v.installed ? h('span', { class: 'ai-tts-ok', title: 'Downloaded' }, '✓')
+          : v.download && !v.download.error ? h('span', { class: 'muted ai-tts-progress' }, `${Math.floor((100 * v.download.loaded) / (v.download.total || 1))} %`)
+          : h('button', { class: 'ai-link', title: v.download?.error || `Download ${v.name} (${v.mb} MB) once, into ${t.dir}`, onclick: () => this.downloadVoice(v.id) }, v.download?.error ? 'retry' : `download ${v.mb} MB`);
+        fields.push(row(label,
+          h('select', { onchange: (e) => { this.stopSpeaking(); sp.piper[lang] = e.target.value; redraw(); } },
+            ...t.voices.filter((x) => x.id.startsWith(lang)).map((x) => h('option', { value: x.id, selected: x.id === id, title: x.id },
+              `${x.installed ? '✓ ' : ''}${x.name} · ${x.lang.slice(3)} · ${x.gender}${x.installed ? '' : ` · ${x.mb} MB`}`))),
+          status,
+          v?.installed ? h('button', { class: 'ai-link', onclick: () => test(lang) }, 'test') : null,
+          v?.installed ? h('button', { class: 'ai-link muted', title: `Delete it from ${t.dir}`, onclick: () => this.removeVoice(v.id) }, 'remove') : null));
+      }
+      if (t) fields.push(row('', h('span', { class: 'muted ai-tts-note' }, `Downloaded once by the IDE’s server into ${t.dir} (every IDE on it shares them). Until a voice is here, this computer’s voice reads.`)));
+    } else {
+      const voices = this.speaker.voices();
+      // by language and region: German (Germany), English (United Kingdom), …
+      const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }) : null;
+      const groups = (list) => { const m = new Map(); for (const v of list) { if (!m.has(v.lang)) m.set(v.lang, []); m.get(v.lang).push(v); } return [...m].map(([lang, vs]) => [names?.of(lang) || lang, vs]); };
+      fields.push(row('Voice', voices.length
         ? h('select', { title: 'Voices of this computer that run on it (not the network ones)', onchange: (e) => set('voice', e.target.value) },
           h('option', { value: '' }, 'by the answer’s language'),
           ...groups(voices).map(([label, list]) => h('optgroup', { label }, ...list.map((v) => h('option', { value: v.voiceURI, selected: v.voiceURI === sp.voice, title: v.name }, voiceName(v))))))
         : h('span', { class: 'muted' }, 'no local voices in this browser'),
-      h('select', { title: 'Speed', class: 'ai-rate', onchange: (e) => set('rate', Number(e.target.value)) },
-        ...[0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.75].map((r) => h('option', { value: r, selected: Number(sp.rate) === r }, `${r}×`))),
-      voices.length ? h('button', { class: 'ai-link', onclick: test }, 'test') : null),
-    ];
+      voices.length ? h('button', { class: 'ai-link', onclick: () => test(voices.find((v) => v.voiceURI === sp.voice)?.lang.toLowerCase().startsWith('de') ? 'de' : 'en') }, 'test') : null));
+    }
+    fields.push(row('Speed', h('select', { title: 'Speed', class: 'ai-rate', onchange: (e) => set('rate', Number(e.target.value)) },
+      ...[0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.75].map((r) => h('option', { value: r, selected: Number(sp.rate) === r }, `${r}×`)))));
+    return fields;
   }
 
   messageEl(c, m) {

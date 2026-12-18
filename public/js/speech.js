@@ -143,67 +143,138 @@ export function pickVoice(voices, lang, voiceURI = '', prefer = []) {
 }
 
 /**
+ * What is spoken at once: a paragraph (a line of speakable() text), long ones in pieces of
+ * whole sentences. A paragraph spoken whole sounds natural; sentence by sentence it is choppy.
+ */
+export function chunks(text, max = 400) {
+  const out = [];
+  for (const para of String(text).split('\n')) {
+    let cur = '';
+    for (const s of sentences(para, max)) {
+      if (cur && cur.length + 1 + s.length > max) { out.push(cur); cur = s; } else cur = cur ? `${cur} ${s}` : s;
+    }
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+/**
  * Speaks answers, one at a time. feed(id, md, done) as an answer grows: its new complete
- * sentences are queued; another id stops the one before. `onChange()`: what speaks changed.
+ * paragraphs are queued; another id stops the one before. `onChange()`: what speaks changed.
+ *
+ * The queue is its own: the engine gets one piece at a time (the next on the end of the one
+ * before). The engines' own queue loses pieces: cancel() takes effect a moment later, and takes
+ * what was queued right after it with it (an answer's beginning), and Chrome lets an utterance
+ * no one holds be collected, its end never comes. So: cancel() only when something speaks, a
+ * pause after it, and a watchdog for an end that does not come.
  */
 export class Speaker {
-  constructor({ synth = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance, settings = () => ({}), onChange = () => {} } = {}) {
+  /**
+   * `piper`: a PiperSynth (piper.js), `piperVoice(lang)`: the Piper voice to read `lang` with
+   * (downloaded), or null: the system's voice reads it. Piper when settings().engine is 'piper'.
+   */
+  constructor({ synth = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance, piper = null, piperVoice = () => null, settings = () => ({}), onChange = () => {}, timers = globalThis } = {}) {
     this.synth = synth;
+    this.piper = piper;
+    this.piperVoice = piperVoice;
     this.Utterance = Utterance;
     this.settings = settings;
     this.onChange = onChange;
+    this.timers = timers;
     this.id = null;
-    this.gen = 0;
-    this.queued = 0;
-    this.pending = 0;
+    this.queue = [];
+    this.current = null; // the utterance being spoken (held, so it is not collected)
+    this.queued = 0; // pieces of the answer queued so far
     this.done = false;
     this.lang = null;
+    this.quietUntil = 0; // after a cancel(): nothing new before
     // voices come late in Chrome
     synth?.addEventListener?.('voiceschanged', () => this.onChange());
   }
-  get supported() { return !!this.synth && !!this.Utterance; }
-  /** The voices to choose from: the local German and English ones. */
+  get supported() { return (!!this.synth && !!this.Utterance) || !!this.piper; }
+  /** What reads an answer in `lang` now: { engine, voice } (a Piper voice id, or a system voice). */
+  engineFor(lang) {
+    const s = this.settings();
+    const pv = s.engine === 'piper' && this.piper ? this.piperVoice(lang) : null;
+    if (pv) return { engine: this.piper, piper: pv };
+    if (!this.synth || !this.Utterance) return { engine: null };
+    return { engine: this.synth, voice: pickVoice(this.synth.getVoices?.() || [], lang, s.voice || '', globalThis.navigator?.languages || []) };
+  }
   voices() { return voicesFor(this.synth?.getVoices?.() || []); }
   speaking(id) { return this.id !== null && this.id === id; }
-  /** Safari speaks later only if it spoke once from a click: an empty utterance, then. */
-  unlock() { if (this.supported && !this.unlocked) { this.unlocked = true; try { this.synth.speak(new this.Utterance('')); } catch { /* */ } } }
+  /** Safari speaks later only if it spoke once from a click: an empty utterance, then (once). */
+  unlock() {
+    this.piper?.unlock?.();
+    if (!this.synth || !this.Utterance || this.unlocked) return;
+    this.unlocked = true;
+    if (this.synth.speaking || this.synth.pending) return;
+    try { this.synth.speak(new this.Utterance(' ')); } catch { /* */ }
+  }
   feed(id, md, done) {
     if (!this.supported) return;
     if (this.id !== id) { this.stop(false); this.id = id; this.queued = 0; this.lang = null; }
     // the language first (its voice): from enough of the answer
     if (!this.lang && (done || md.length >= 80)) this.lang = languageOf(md);
     if (!this.lang) { this.onChange(); return; }
-    const text = done ? md : stablePrefix(md);
-    const all = sentences(speakable(text, this.lang || 'en'));
-    const fresh = all.slice(this.queued);
-    this.queued = all.length;
+    const all = chunks(speakable(done ? md : stablePrefix(md), this.lang));
+    this.queue.push(...all.slice(this.queued));
+    this.queued = Math.max(this.queued, all.length);
     this.done = done;
-    for (const s of fresh) this.utter(s);
-    if (done && !this.pending) this.finish();
+    this.pump();
+    this.prefetch();
     this.onChange();
   }
-  utter(text) {
-    const s = this.settings();
-    const u = new this.Utterance(text);
-    const v = pickVoice(this.synth.getVoices?.() || [], this.lang || 'en', s.voice || '', globalThis.navigator?.languages || []);
-    if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = Number(s.rate) || 1;
-    const gen = this.gen;
-    u.onend = u.onerror = () => {
-      if (gen !== this.gen) return;
-      this.pending = Math.max(0, this.pending - 1);
-      if (!this.pending && this.done) { this.finish(); this.onChange(); }
-    };
-    this.pending++;
-    this.synth.speak(u);
+  /** Piper: the audio of the next piece is made while this one plays. */
+  prefetch() {
+    if (this.engine !== this.piper || !this.piper || !this.current || !this.queue.length || this.prepared === this.queue[0]) return;
+    this.prepared = this.queue[0];
+    this.piper.prepare({ text: this.queue[0], voice: this.current.voice, rate: this.current.rate });
   }
-  finish() { this.id = null; this.pending = 0; this.queued = 0; }
+  /** The next piece, when nothing speaks. */
+  pump() {
+    if (this.current || this.id === null) return;
+    if (!this.queue.length) { if (this.done) { this.finish(); this.onChange(); } return; }
+    const wait = this.quietUntil - Date.now();
+    if (wait > 0) { if (!this.waiting) this.waiting = this.timers.setTimeout(() => { this.waiting = null; this.pump(); }, wait); return; }
+    const s = this.settings();
+    const pick = this.engineFor(this.lang || 'en');
+    if (!pick.engine) { this.finish(); this.onChange(); return; }
+    const text = this.queue.shift();
+    let u;
+    if (pick.piper) u = { text, voice: pick.piper, rate: Number(s.rate) || 1 };
+    else {
+      u = new this.Utterance(text);
+      if (pick.voice) { u.voice = pick.voice; u.lang = pick.voice.lang; }
+      u.rate = Number(s.rate) || 1;
+    }
+    const engine = pick.engine;
+    this.engine = engine;
+    this.current = u;
+    let over = false;
+    const end = () => {
+      if (over) return;
+      over = true;
+      this.timers.clearTimeout(watch);
+      if (this.current !== u) return;
+      this.current = null;
+      this.pump();
+    };
+    u.onend = u.onerror = end;
+    // an end that does not come: after the time the piece takes (slowly read), once nothing speaks
+    const ms = (u.text.length / 8 / u.rate) * 1000 + 4000;
+    const check = () => { if (engine.speaking && this.current === u) watch = this.timers.setTimeout(check, 1000); else end(); };
+    let watch = this.timers.setTimeout(check, ms);
+    engine.speak(u);
+    this.prefetch();
+  }
+  finish() { this.id = null; this.queue = []; this.current = null; this.engine = null; this.queued = 0; }
   stop(notify = true) {
     if (!this.supported) return;
-    this.gen++;
     const was = this.id;
+    // only what an answer says (not the unlocking utterance, nor what speaks after the last end)
+    const busy = was !== null && (this.current || this.synth?.speaking || this.synth?.pending || this.piper?.speaking);
     this.finish();
-    this.synth.cancel();
+    if (busy) { this.synth?.cancel?.(); this.piper?.cancel(); this.quietUntil = Date.now() + 120; }
     if (notify && was !== null) this.onChange();
   }
 }

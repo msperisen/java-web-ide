@@ -22,6 +22,7 @@ import { Workspace, httpError } from './workspace.js';
 import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
 import { testClassesOf, runnersOf } from './tests.js';
+import { Tts } from './tts.js';
 import { LspBridge, installCafebabe, findCafebabe, findJdtls, javaFor, pickServer } from './lsp.js';
 import { loadSettings, saveSettings, normalize, normalizeKeymap, settingsFile, installDir } from './settings.js';
 import * as G from './git.js';
@@ -177,6 +178,9 @@ app.use((req, res, next) => {
 
 app.use('/vs', express.static(path.join(appRoot, 'node_modules', 'monaco-editor', 'min', 'vs'), { maxAge: '7d' }));
 app.use(express.static(path.join(appRoot, 'public'), { maxAge: 0 }));
+// reading aloud with Piper voices (public/js/piper.js): its runtimes, from here (no CDN)
+app.use('/tts/ort', express.static(path.join(appRoot, 'node_modules', 'onnxruntime-web', 'dist'), { maxAge: '7d' }));
+app.use('/tts/piper', express.static(path.join(appRoot, 'node_modules', '@diffusionstudio', 'piper-wasm', 'build'), { maxAge: '7d' }));
 
 const route = (fn) => async (req, res) => {
   try {
@@ -259,6 +263,15 @@ app.post('/api/index/hierarchy/outgoing', route((req) => index.outgoingCalls(Str
 app.post('/api/index/type-hierarchy', route((req) => index.typeHierarchy(...q(req))));
 // the tests of a file, by the class hierarchy (server/tests.js): the editor's ▶ Run when the
 // language server cannot say; and the classes that run an abstract test class's tests
+const tts = new Tts();
+app.get('/api/tts/voices', route(() => tts.list()));
+app.post('/api/tts/voices/:id/download', route((req) => tts.download(req.params.id)));
+app.delete('/api/tts/voices/:id', route((req) => tts.remove(req.params.id)));
+app.get('/api/tts/voices/:id/:kind', route((req, res) => {
+  const f = tts.file(req.params.id, req.params.kind);
+  if (!f) return res.status(404).json({ error: 'not downloaded' });
+  res.sendFile(f, { maxAge: '30d', immutable: true });
+}));
 app.post('/api/tests/file', route((req) => ({ classes: testClassesOf(index, String(req.body.path), req.body.text) })));
 app.post('/api/tests/runners', route((req) => ({ runners: runnersOf(index, String(req.body.className)) })));
 app.post('/api/index/implementations', route((req) => index.implementations(...q(req))));

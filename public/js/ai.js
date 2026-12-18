@@ -5,12 +5,14 @@
 // the IDE's server, server/ai.js) or to the coordinator of an ATF plan (your message is the
 // human's plan note; its replies come back). Which one, the model, the thinking level, the mode
 // (Ask: reads only; Agent: changes files) and what the IDE adds as context are the chat's
-// settings (⚙). References to code in answers open it in the IDE.
+// settings (⚙). References to code in answers open it in the IDE. Answers can be read aloud
+// (🔊, or each new one: speech.js), with the voices of the computer the page runs on.
 
 import { api } from './api.js';
 import { CopilotUsage } from './copilot-usage.js';
 import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac } from './util.js';
 import { renderMarkdown } from './markdown.js';
+import { Speaker, voiceName } from './speech.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -23,7 +25,10 @@ const DEFAULTS = {
   cwd: 'root', // 'root' | 'repo' | 'project'
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
+  speech: { auto: false, voice: '', rate: 1 }, // read aloud: new answers, the voice ('' by the answer's language), its rate
 };
+/** An answer's text (its Markdown), without the tool steps, questions and notes. */
+export const textOf = (m) => (m.blocks || []).filter((b) => b.kind === 'text' && b.text).map((b) => b.text).join('\n\n');
 // what the harness may do; whatever its settings say to ask about, it asks in the chat
 export const MODES = [
   { id: 'default', label: 'Default', title: 'The harness’s own permission settings (yours: e.g. Claude Code’s settings.json, Codex’s config.toml); it asks here for anything they do not allow' },
@@ -46,6 +51,12 @@ export class AI {
     // chats start with the harness's own permission settings (Ask was the default before)
     if (!this.settings.modes2) { this.settings.mode = 'default'; this.settings.modes2 = true; }
     this.settings.ctx = { ...DEFAULTS.ctx, ...(this.settings.ctx || {}) };
+    this.settings.speech = { ...DEFAULTS.speech, ...(this.settings.speech || {}) };
+    // reading aloud: per browser (its voices are the computer's); `live`: answers of this page
+    // that are read as they come (new ones with Read aloud on, one whose 🔊 was clicked)
+    this.live = new Set();
+    this.speaker = new Speaker({ settings: () => this.settings.speech, onChange: () => this.speechChanged() });
+    addEventListener('pagehide', () => this.speaker.stop());
     this.chats = localGet('ai.chats:' + this.root, []);
     this.chatId = localGet('ai.chat:' + this.root, null);
     if (!this.chats.find((c) => c.id === this.chatId)) this.chatId = this.chats[0]?.id || null;
@@ -101,6 +112,8 @@ export class AI {
     });
     grip.addEventListener('dblclick', () => { this.inputH = null; localSet('ai.inputHeight', null); this.autosize(); });
     panel.append(this.head, this.settingsEl, this.msgs, h('div', { class: 'ai-compose' }, grip, this.ctxRow, this.input, this.footRow));
+    // Esc in the chat while it reads: stop reading (first; the input's Esc only after that)
+    panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.speaker.id) { e.preventDefault(); e.stopPropagation(); this.stopSpeaking(); } }, true);
     this.autosize();
     // the context row follows the editor (the file, the selection)
     const redrawCtx = debounce(() => this.drawContext(), 120);
@@ -244,6 +257,8 @@ export class AI {
     const md = mode || s.mode;
     const reply = { id: uid(), role: 'assistant', blocks: [], done: false, ts: Date.now(), meta: t.kind === 'harness' ? [hh?.title, model || 'default model', thinking, modeLabel(md)].filter(Boolean).join(' · ') : `${t.title} · coordinator` };
     c.messages.push(user, reply);
+    this.speaker.stop();
+    if (s.speech.auto) { this.speaker.unlock(); this.live.add(reply.id); }
     this.save();
     this.draw();
     this.scrollDown(true);
@@ -294,6 +309,7 @@ export class AI {
   }
   apply(c, m, ev) {
     applyEvent(m, ev, c);
+    this.readAloud(m);
     if (ev.type === 'permission' && ev.options?.length && (!this.isOpen() || c.id !== this.chatId || document.hidden))
       toast(`AI Chat asks: ${ev.tool ? ev.tool + ' — ' : ''}${ev.title || 'a permission'}`, 'info', 8000, { label: 'Show', run: () => { this.chatId = c.id; this.toggle(true); this.draw(); } });
     if (ev.type === 'done' && ev.code === 0 && m.blocks.some((b) => b.kind === 'tool' && /edit|write|patch|apply|file/i.test(b.name || ''))) this.ide.git?.refresh?.();
@@ -328,11 +344,12 @@ export class AI {
         if (r.items.length) {
           let m = [...c.messages].reverse().find((x) => x.role === 'assistant');
           for (const it of r.items) {
-            if (!m || (m.done && !m.waiting)) { m = { id: uid(), role: 'assistant', blocks: [], done: true, ts: Date.now(), meta: `${c.target.title} · coordinator` }; c.messages.push(m); }
+            if (!m || (m.done && !m.waiting)) { m = { id: uid(), role: 'assistant', blocks: [], done: true, ts: Date.now(), meta: `${c.target.title} · coordinator` }; c.messages.push(m); if (this.settings.speech.auto) this.live.add(m.id); }
             m.blocks.push({ kind: 'text', id: 'n' + it.seq, text: it.text, who: it.actor, label: it.kind === 'reply' ? null : it.kind === 'question' ? `question ${it.id}${it.open ? '' : ' (answered)'}` : it.kind });
             if (it.kind === 'reply' || it.kind === 'question') { m.waiting = false; m.done = true; }
           }
           c.after = Math.max(c.after || 0, r.items.at(-1).seq);
+          if (m) this.readAloud(m);
           this.save();
           this.draw();
           this.scrollDown();
@@ -465,8 +482,37 @@ export class AI {
   }
 
   // ------------------------------------------------------------------ drawing
+  // ------------------------------------------------------------------ reading aloud
+  /** An answer that is read as it comes: its new sentences. */
+  readAloud(m) {
+    if (!this.live.has(m.id)) return;
+    const text = textOf(m);
+    if (text.trim() || m.done) this.speaker.feed(m.id, text, !!m.done);
+    if (m.done) this.live.delete(m.id);
+  }
+  /** 🔊 / ⏹ on an answer. */
+  toggleSpeak(m) {
+    if (this.speaker.speaking(m.id)) { this.live.delete(m.id); this.speaker.stop(); return; }
+    this.speaker.unlock();
+    if (!m.done) this.live.add(m.id);
+    this.speaker.feed(m.id, textOf(m), !!m.done);
+  }
+  stopSpeaking() { this.live.clear(); this.speaker.stop(); }
+  /** What speaks changed (or the voices came): the buttons, the voices in the settings. */
+  speechChanged() {
+    for (const b of this.msgs?.querySelectorAll('.ai-speak') || []) {
+      const on = this.speaker.speaking(b.dataset.id);
+      b.classList.toggle('on', on);
+      b.textContent = on ? '⏹' : '🔊';
+      b.title = on ? 'Stop reading (Esc)' : 'Read aloud';
+    }
+    if (this.showSettings && this.isOpen() && !this.settingsEl.contains(document.activeElement)) this.drawSettings();
+  }
+
   async draw() {
     if (!this.isOpen()) return;
+    // another chat: what it read stops
+    if (this.speaker.id && !this.chat()?.messages.some((m) => m.id === this.speaker.id)) this.stopSpeaking();
     await this.ensureFiles();
     this.drawHead();
     this.drawSettings();
@@ -618,6 +664,7 @@ export class AI {
         h('label', {}, h('input', { type: 'checkbox', checked: !!s.ctx[k], onchange: (e) => { s.ctx[k] = e.target.checked; changed(); } }), label)))),
       row('Tool steps', h('div', { class: 'ai-radios' }, ...[['show', 'Show', 'Each tool call on a line of its own'], ['fold', 'Fold', 'One line per run of tool calls, opened on a click'], ['hide', 'Hide', 'Only the answers']].map(([v, label, title]) =>
         h('label', { class: 'ai-radio', title }, h('input', { type: 'radio', name: 'steps', checked: s.steps === v, onchange: () => this.setSteps(v) }), label)))),
+      ...this.speechFields(row),
       row('Runs in', h('select', { onchange: (e) => { s.cwd = e.target.value; changed(); } },
         h('option', { value: 'root', selected: s.cwd === 'root' }, 'this folder'),
         h('option', { value: 'repo', selected: s.cwd === 'repo' }, 'the current file’s repository'),
@@ -625,6 +672,34 @@ export class AI {
       h('div', { class: 'ai-settings-foot muted' }, 'A harness or plan applies to new chats. Your own harnesses: ', h('code', {}, this.configPath || '~/.config/java-web-ide/ai.json'), ' ', h('button', { class: 'ai-link', onclick: () => { this.loadPlans(); this.load(); } }, 'reload')),
     );
     el.replaceChildren(...fields);
+  }
+
+  /** Settings › Read aloud: new answers, the voice, the rate, a test. */
+  speechFields(row) {
+    if (!this.speaker.supported) return [];
+    const sp = this.settings.speech;
+    const voices = this.speaker.voices();
+    const set = (k, v) => { sp[k] = v; this.save(); };
+    // by language and region: German (Germany), English (United Kingdom), …
+    const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }) : null;
+    const groups = (list) => { const m = new Map(); for (const v of list) { if (!m.has(v.lang)) m.set(v.lang, []); m.get(v.lang).push(v); } return [...m].map(([lang, vs]) => [names?.of(lang) || lang, vs]); };
+    const test = () => {
+      this.speaker.unlock();
+      const de = voices.find((v) => v.voiceURI === sp.voice)?.lang.toLowerCase().startsWith('de');
+      this.speaker.feed('test', de ? 'So klingen die Antworten. Code wie `Item.java:42` wird als Dateiname gelesen.' : 'This is how answers sound. Code such as `src/main/java/shop/Item.java:42` is read as its file name.', true);
+    };
+    return [
+      row('Read aloud', h('div', { class: 'ai-checks' },
+        h('label', { title: 'Each new answer is read as it comes; 🔊 on an answer reads it, Esc stops' }, h('input', { type: 'checkbox', checked: !!sp.auto, onchange: (e) => { set('auto', e.target.checked); if (!e.target.checked) this.stopSpeaking(); } }), 'New answers'))),
+      row('Voice', voices.length
+        ? h('select', { title: 'Voices of this computer that run on it (not the network ones)', onchange: (e) => set('voice', e.target.value) },
+          h('option', { value: '' }, 'by the answer’s language'),
+          ...groups(voices).map(([label, list]) => h('optgroup', { label }, ...list.map((v) => h('option', { value: v.voiceURI, selected: v.voiceURI === sp.voice, title: v.name }, voiceName(v))))))
+        : h('span', { class: 'muted' }, 'no local voices in this browser'),
+      h('select', { title: 'Speed', class: 'ai-rate', onchange: (e) => set('rate', Number(e.target.value)) },
+        ...[0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.75].map((r) => h('option', { value: r, selected: Number(sp.rate) === r }, `${r}×`))),
+      voices.length ? h('button', { class: 'ai-link', onclick: test }, 'test') : null),
+    ];
   }
 
   messageEl(c, m) {
@@ -650,7 +725,10 @@ export class AI {
     }
     el.append(...renderBlocks(m, this.mdOpts()));
     const status = !m.done ? (m.waiting ? `waiting for the coordinator${m.coordinator ? ' (' + m.coordinator + ')' : ''}…` : m.blocks.some((b) => b.kind === 'ask' && !b.answered) ? 'waiting for your answer…' : 'working…') : '';
-    el.append(h('div', { class: 'ai-meta' }, m.meta || '', status ? h('span', { class: 'ai-working' }, ' · ' + status) : '', m.usage?.cost ? ` · $${m.usage.cost.toFixed(3)}` : ''));
+    const speak = this.speaker.supported && textOf(m).trim()
+      ? h('button', { class: 'ai-speak' + (this.speaker.speaking(m.id) ? ' on' : ''), 'data-id': m.id, title: this.speaker.speaking(m.id) ? 'Stop reading (Esc)' : 'Read aloud', onclick: () => this.toggleSpeak(m) }, this.speaker.speaking(m.id) ? '⏹' : '🔊')
+      : null;
+    el.append(h('div', { class: 'ai-meta' }, speak, m.meta || '', status ? h('span', { class: 'ai-working' }, ' · ' + status) : '', m.usage?.cost ? ` · $${m.usage.cost.toFixed(3)}` : ''));
   }
   nearBottom() { return this.msgs.scrollHeight - this.msgs.scrollTop - this.msgs.clientHeight < 60; }
   scrollDown(force) { if (force || this.nearBottom()) requestAnimationFrame(() => { this.msgs.scrollTop = this.msgs.scrollHeight; }); }

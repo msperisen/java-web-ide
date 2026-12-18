@@ -303,6 +303,18 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   files linked; a click shows the details). The ◆ button (or ⚙ › *Tool steps*) shows them,
   folds each run of them into one line ("▸ 3 steps · Read, Grep, Edit", a click opens it), or
   hides them, leaving only the answers. Code blocks: *Copy*, *Insert* at the cursor.
+- **Read aloud**: 🔊 next to an answer reads it (⏹ or Esc stops); ⚙ › *Read aloud › New answers*
+  reads each new answer as it comes, paragraph by paragraph. It speaks with the voices of the
+  computer the page runs on (the browser's `speechSynthesis`: macOS's or Windows's voices, in
+  Chrome, Safari, Edge, Firefox; the IDE's server, a devpod say, has no part in it), and only
+  those that run on it: Chrome's "Google …" and Edge's "… Online" voices go over the network
+  and are not offered. *Voice*: by the answer's language (German or English: the best local
+  voice for it, Premium or Enhanced first) or one of your choice (used for its language);
+  the speed; *test*. Kept per browser. What is read: the text, not the Markdown; a code block
+  as "code block, Java, 12 lines", a path as its file name, a link as its text; tool steps and
+  questions are not read. Better voices on a Mac: System Settings › Accessibility › Spoken
+  Content › System voice › Manage Voices (the Premium ones); on Windows: Settings › Time &
+  language › Speech.
 - **The input** grows with its text; drag the line above it to give it a height of its own
   (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected

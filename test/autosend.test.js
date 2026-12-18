@@ -10,6 +10,8 @@ test('a phrase at the end: the message without it', () => {
   assert.equal(autoSendText('Fix it.\nSend   it', 'send it'), 'Fix it.', 'any spaces between its words');
   assert.equal(autoSendText('Prüfe die Klasse. Abschicken.', 'send it, abschicken'), 'Prüfe die Klasse.', 'one of several');
   assert.equal(autoSendText('send it', 'send it'), '', 'only the phrase: nothing to send');
+  assert.equal(autoSendText('and then the loop. Stop it.', 'stop it, aufhören'), 'and then the loop.', 'a stop phrase: the same matching');
+  assert.equal(autoSendText('Stop it now', 'stop it'), null, 'dictation went on: no stop');
 });
 
 test('no match: elsewhere, inside a word, or no phrases', () => {

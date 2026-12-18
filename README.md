@@ -337,6 +337,12 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   whole words at the end ("resend it" is no match). Next to ↑ it counts down ("sends in 3 s");
   Esc or a click cancels, typing starts it again. While an answer still runs, it sends once
   that is done.
+- **Stop phrase** (⚙ › *Stop phrase › On*, default "stop it"; several with commas): while the
+  AI answers, reads aloud or an auto-send counts down, a message ending with it stops all of
+  that (after a moment without typing: "stop it now" is no stop); the phrase goes from the
+  input, the text before it stays. With nothing running it is plain text.
+- **▶ and ■** next to the speaker under the input (shown when the send or stop phrase is set up
+  in ⚙) turn each on and off as you work; off, the phrase is plain text.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected
   lines in a box under them; the answer's code can *Replace selection* (⌘Z undoes it), and
   *Open in Chat* carries the conversation to the panel.

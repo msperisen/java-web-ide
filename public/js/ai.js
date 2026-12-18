@@ -35,7 +35,11 @@ const DEFAULTS = {
   speech: { on: false, auto: true, engine: 'piper', piper: { de: null, en: null }, voice: '', rate: 1 },
   // auto-send: a message ending with one of the phrases (commas between them) is sent after
   // `seconds` without typing (autosend.js)
-  autoSend: { on: false, phrases: 'send it', seconds: 5 },
+  // `on`: set up in ⚙; `active`: its ▶ next to the speaker (off: the phrase is plain text)
+  autoSend: { on: false, active: true, phrases: 'send it', seconds: 5 },
+  // the stop phrase: a message ending with it stops the AI's answer and the reading (■ next to
+  // the speaker: on or off)
+  stopPhrase: { on: false, active: true, phrases: 'stop it' },
 };
 /** An answer's text (its Markdown), without the tool steps, questions and notes. */
 export const textOf = (m) => (m.blocks || []).filter((b) => b.kind === 'text' && b.text).map((b) => b.text).join('\n\n');
@@ -54,6 +58,11 @@ const SPARK = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" strok
 const SPEAKER = '<path d="M3 7.5h2.8L9.5 4.5v11l-3.7-3H3z" fill="currentColor" stroke="none"/>';
 const SPEAKER_ON = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${SPEAKER}<path d="M12.5 7.5a3.5 3.5 0 0 1 0 5"/><path d="M14.8 5.2a6.7 6.7 0 0 1 0 9.6"/></svg>`;
 const SPEAKER_OFF = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${SPEAKER}<path d="M12.5 7.5l5 5M17.5 7.5l-5 5"/></svg>`;
+const PLAY = '<path d="M6.5 4.8v10.4L15 10z" fill="currentColor" stroke="none"/>';
+const STOP = '<rect x="5.5" y="5.5" width="9" height="9" rx="1.2" fill="currentColor" stroke="none"/>';
+const SLASH = '<path d="M4 16L16 4" stroke-width="1.6"/>';
+const icon = (body) => `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-linecap="round">${body}</svg>`;
+const PLAY_ON = icon(PLAY), PLAY_OFF = icon(PLAY + SLASH), STOP_ON = icon(STOP), STOP_OFF = icon(STOP + SLASH);
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 export class AI {
@@ -71,6 +80,7 @@ export class AI {
     this.live = new Set();
     this.settings.speech.piper = { ...DEFAULTS.speech.piper, ...(this.settings.speech.piper || {}) };
     this.settings.autoSend = { ...DEFAULTS.autoSend, ...(this.settings.autoSend || {}) };
+    this.settings.stopPhrase = { ...DEFAULTS.stopPhrase, ...(this.settings.stopPhrase || {}) };
     this.tts = null; // the Piper voices (/api/tts/voices)
     this.piper = new PiperSynth({ onError: (e) => toast(`Read aloud (Piper): ${e.message}`, 'error', 6000) });
     this.speaker = new Speaker({ piper: this.piper, piperVoice: (lang) => this.piperVoice(lang), settings: () => this.settings.speech, onChange: () => this.speechChanged() });
@@ -128,7 +138,7 @@ export class AI {
       if (e.key === 'Escape' && this.autoSendAt) { e.preventDefault(); this.cancelAutoSend(); return; }
       if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.editor.focus(); }
     });
-    this.input.addEventListener('input', () => { this.autosize(); this.armAutoSend(); });
+    this.input.addEventListener('input', () => { this.autosize(); if (!this.checkStopPhrase()) this.armAutoSend(); });
     this.ctxRow = h('div', { class: 'ai-ctx' });
     this.footRow = h('div', { class: 'ai-foot' });
     // the input's height: dragged at the line over it (kept; a double click: as tall as its text)
@@ -266,7 +276,7 @@ export class AI {
   armAutoSend() {
     this.cancelAutoSend(false);
     const a = this.settings.autoSend;
-    if (!a.on) return;
+    if (!a.on || !a.active) return this.drawAutoSend();
     const msg = autoSendText(this.input.value, a.phrases);
     if (!msg?.trim()) return this.drawAutoSend();
     this.autoSendAt = Date.now() + Math.max(1, Number(a.seconds) || 5) * 1000;
@@ -293,6 +303,38 @@ export class AI {
     this.cancelAutoSend();
     this.input.value = msg;
     this.sendFromInput();
+  }
+  /** Is there something a stop phrase stops: an answer, the reading, an auto-send to come. */
+  stoppable() { return this.busy() || this.speaker.id !== null || !!this.autoSendAt; }
+  /**
+   * After each change of the input: it ends with the stop phrase and something runs → a moment
+   * later (dictation may go on: "stop it now" is no stop) the answer stops, the reading stops,
+   * an auto-send to come is cancelled; the phrase goes from the input. True: it is one.
+   */
+  checkStopPhrase() {
+    clearTimeout(this.stopTimer);
+    const st = this.settings.stopPhrase;
+    if (!st.on || !st.active || autoSendText(this.input.value, st.phrases) === null || !this.stoppable()) return false;
+    this.stopTimer = setTimeout(() => {
+      const before = autoSendText(this.input.value, st.phrases);
+      if (before === null || !this.stoppable()) return;
+      this.cancelAutoSend();
+      this.stopSpeaking();
+      if (this.busy()) this.stop();
+      this.input.value = before;
+      this.inputHistory.reset();
+      this.autosize();
+      toast('Stopped (stop phrase)', 'info', 2000);
+    }, 400);
+    return true;
+  }
+  /** ▶ / ■ next to the speaker: the send or stop phrase on or off (set up in ⚙). */
+  togglePhrase(which) {
+    const x = this.settings[which];
+    x.active = !x.active;
+    this.save();
+    if (which === 'autoSend') this.armAutoSend(); else clearTimeout(this.stopTimer);
+    this.drawFoot();
   }
   /** Next to ↑: "sends in 4 s" (a click, or Esc, cancels). */
   drawAutoSend() {
@@ -713,7 +755,17 @@ export class AI {
       ? h('button', { class: 'ai-mute' + (sp.auto ? '' : ' muted'), title: sp.auto ? 'Read aloud: new answers are read (click: mute)' : 'Read aloud: muted (click: read new answers)', 'aria-pressed': String(!!sp.auto), onclick: () => this.toggleMute() })
       : null;
     if (speaker) speaker.innerHTML = sp.auto ? SPEAKER_ON : SPEAKER_OFF;
-    this.footRow.replaceChildren(...[mode, model, h('span', { class: 'spacer' }), this.autoSendEl, speaker, send].filter(Boolean));
+    const phrase = (which, offTitle, onTitle, svgOn, svgOff) => {
+      const x = s[which];
+      if (!x.on) return null;
+      const b = h('button', { class: 'ai-mute ai-phrase' + (x.active ? '' : ' muted'), title: x.active ? onTitle : offTitle, 'aria-pressed': String(!!x.active), onclick: () => this.togglePhrase(which) });
+      b.innerHTML = x.active ? svgOn : svgOff;
+      return b;
+    };
+    const quote = (p) => p.split(',').map((x) => x.trim()).filter(Boolean).map((x) => `“${x}”`).join(' or ');
+    const play = phrase('autoSend', `Send phrase off: ${quote(s.autoSend.phrases)} is plain text (click: on)`, `Send phrase on: a message ending with ${quote(s.autoSend.phrases)} is sent after ${s.autoSend.seconds} s (click: off)`, PLAY_ON, PLAY_OFF);
+    const stopB = phrase('stopPhrase', `Stop phrase off: ${quote(s.stopPhrase.phrases)} is plain text (click: on)`, `Stop phrase on: ${quote(s.stopPhrase.phrases)} at the end stops the answer and the reading (click: off)`, STOP_ON, STOP_OFF);
+    this.footRow.replaceChildren(...[mode, model, h('span', { class: 'spacer' }), this.autoSendEl, play, stopB, speaker, send].filter(Boolean));
   }
   modelMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -804,11 +856,18 @@ export class AI {
     const a = this.settings.autoSend;
     const fields = [row('Auto-send', h('div', { class: 'ai-checks' },
       h('label', { title: 'A message that ends with one of the phrases is sent after the seconds without typing (the phrase is left out): for dictating' },
-        h('input', { type: 'checkbox', checked: !!a.on, onchange: (e) => { a.on = e.target.checked; this.save(); this.armAutoSend(); this.drawSettings(); } }), 'On')))];
+        h('input', { type: 'checkbox', checked: !!a.on, onchange: (e) => { a.on = e.target.checked; if (a.on) a.active = true; this.save(); this.armAutoSend(); this.drawFoot(); this.drawSettings(); } }), 'On')))];
     if (a.on) fields.push(row('Phrases',
-      h('input', { class: 'ai-autosend-phrases', value: a.phrases, placeholder: 'send it, abschicken', title: 'The message ends with one of these (commas between them): it is sent, without the phrase', spellcheck: 'false', onchange: (e) => { a.phrases = e.target.value; this.save(); this.armAutoSend(); } }),
+      h('input', { class: 'ai-autosend-phrases', value: a.phrases, placeholder: 'send it, abschicken', title: 'The message ends with one of these (commas between them): it is sent, without the phrase', spellcheck: 'false', onchange: (e) => { a.phrases = e.target.value; this.save(); this.armAutoSend(); this.drawFoot(); } }),
       h('input', { type: 'number', class: 'ai-autosend-secs', min: 1, max: 60, value: a.seconds, title: 'Seconds without typing', onchange: (e) => { a.seconds = Math.max(1, Math.min(60, Number(e.target.value) || 5)); this.save(); } }),
       h('span', { class: 'muted' }, 's')));
+    const st = this.settings.stopPhrase;
+    fields.push(row('Stop phrase', h('div', { class: 'ai-checks' },
+      h('label', { title: 'A message that ends with one of the phrases stops the AI’s answer and the reading aloud (the phrase is left out)' },
+        h('input', { type: 'checkbox', checked: !!st.on, onchange: (e) => { st.on = e.target.checked; if (st.on) st.active = true; this.save(); this.drawFoot(); this.drawSettings(); } }), 'On'))));
+    if (st.on) fields.push(row('Phrases',
+      h('input', { class: 'ai-autosend-phrases', value: st.phrases, placeholder: 'stop it, aufhören', title: 'The message ends with one of these (commas between them) while the AI answers or reads: it stops', spellcheck: 'false', onchange: (e) => { st.phrases = e.target.value; this.save(); this.drawFoot(); } })));
+    if (a.on || st.on) fields.push(row('', h('span', { class: 'muted ai-tts-note' }, `${[a.on ? '▶' : '', st.on ? '■' : ''].filter(Boolean).join(' and ')} next to the speaker under the input turn${a.on && st.on ? '' : 's'} ${a.on && st.on ? 'them' : 'it'} off and on.`)));
     return fields;
   }
   /** Settings › Read aloud: new answers, the voice, the rate, a test. */

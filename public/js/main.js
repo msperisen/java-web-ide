@@ -16,6 +16,7 @@ import { AI } from './ai.js';
 import { RightBar } from './rightbar.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
+import { IdeVersion } from './self-update.js';
 import { Build } from './build.js';
 import { Debugger } from './debug.js';
 import { Runs } from './run.js';
@@ -48,6 +49,7 @@ async function boot() {
   ide.lsp = new LspClient(ide.socket);
   ide.dialogs = new Dialogs(ide);
   ide.settings = new Settings(ide);
+  ide.version = new IdeVersion(ide);
   ide.editors = new Editors(ide);
   // inside atf-web: atf-web's theme (and again when it changes), not the IDE's own
   if (ide.host?.theme) {

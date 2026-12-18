@@ -31,7 +31,10 @@ export class ToolStack {
    * title, run | toggle, on}]): a header is made, with the window's label, its buttons and –.
    */
   add(id, { svg, label, title, panel, body, actions = () => [], onShow, onHide }) {
-    const button = h('button', { class: 'rb-btn', title: `${title}\n${STACK_KEY}-click: show it beside the others (or take it away)`, onclick: (e) => this.click(id, e) });
+    // title: a text, or a function (a key the keymap may change: asked when the mouse comes)
+    const tip = () => `${typeof title === 'function' ? title() : title}\n${STACK_KEY}-click: show it beside the others (or take it away)`;
+    const button = h('button', { class: 'rb-btn', title: tip(), onclick: (e) => this.click(id, e) });
+    button.addEventListener('mouseenter', () => { button.title = tip(); });
     button.innerHTML = svg;
     button.append(h('span', { class: 'rb-label' }, label));
     this.stripe.append(button);

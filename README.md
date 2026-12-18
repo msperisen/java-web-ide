@@ -556,8 +556,26 @@ each waits on a port of its own and gets a debug session of its own (Gradle:
 
 ## Keyboard shortcuts
 
-Mac keymap (use Ctrl instead of ⌘ on Windows/Linux). Browser-reserved keys like ⌘W/⌘T/⌘N cannot
-be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows the full list.
+The IDE's own keys, as IntelliJ IDEA's Mac keymap has them (use Ctrl instead of ⌘ on
+Windows/Linux; there Go to Symbol is Ctrl+Alt+Shift+N, as in IntelliJ, since Ctrl+Alt+O is
+Optimize Imports). Browser-reserved keys like ⌘W/⌘T/⌘N cannot be captured by a web page, so
+closing a tab is ⌥W.
+
+**Keymap** – `?` in the toolbar (also *Keymap…* in the commands and in Settings) lists every
+action that has a key, or can have one:
+- **Find**: search by name, or by a shortcut typed the way you write it (`⇧⌘O`, `cmd shift o`,
+  `ctrl alt h`, `F12`); *⌨ Find by keys* takes the keys you press. Search Everywhere's *Actions*
+  (⇧⇧, ⇧⌘A) finds actions by their shortcut the same way and shows each one's key.
+- **Change a key**: click it and press the new one (Esc: cancel, ⌫: no key). A key another
+  action has asks first (*Assign* takes it from there); a key the browser keeps (⌘W, ⌘T, ⌘N,
+  ⌘Q, …) or one that types in the editor (a letter without ⌘, ⌃ or ⌥) is refused. Keys of the
+  editor itself work the same (⌘/ comment, ⌃Space completion, ⇧F12 peek usages); ⇧⇧ stays fixed.
+- **Presets**: *IntelliJ IDEA* (the default, the table below) and *VS Code* (⌘P go to file,
+  ⇧⌘P find action, F12 / ⌥F12 declaration / peek, F2 rename, ⌘. quick fix, F5 / F10 / F11
+  debugger, …). Your own changes stay on top of the preset you choose.
+- **Back to the defaults**: ↺ beside a changed key gives it the preset's key again; *Reset all*
+  drops every change. Changes take effect at once and are kept with the IDE's settings
+  (`settings.json`, `keymap`), for every browser that uses this IDE.
 
 | Action | Key | | Action | Key |
 |---|---|---|---|---|
@@ -583,10 +601,11 @@ be captured by a web page, so closing a tab is ⌥W. `?` in the toolbar shows th
 | Build: Compile | ⌘F9 | | Run Test at Cursor | ⌃⇧R |
 | Build: Run Again | ⇧⌘F9 | | Build tool window | ⌘4 |
 | Debug: toggle breakpoint | ⌘F8 | | Debug tool window | ⌘5 |
-| Debug: resume / step over | F9 / F8 | | Debug: step into / step out | F7 / ⇧F8 |
+| Debug: resume / step over (when stopped) | F9 / F8 | | Debug: step into / step out | F7 / ⇧F8 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
 | MR diff: comment on this line | ⌥⌘C | | | |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
+| Keymap (search, change keys) | `?` in the toolbar | | | |
 
 ## Language server: jdtls or cafebabe
 
@@ -627,7 +646,7 @@ applies from the next run.
 ```
  Browser (no build step; ES modules + Monaco AMD build)                     Node server (server/)
 ┌──────────────────────────────────────────────────────────┐   HTTP /api/*  ┌───────────────────────────────┐
-│ main.js      bootstrap, actions & keymap, status bar     │ ─────────────▶ │ index.js     Express + ws     │
+│ main.js      bootstrap, actions, status bar; keys.js     │ ─────────────▶ │ index.js     Express + ws     │
 │ editors.js   Monaco instance, models, tabs, history      │                │ workspace.js safe fs access,  │
 │ tree.js      project view; toolstack.js the side windows │                │              tree, watcher ───┼──▶ fs.watch (recursive)
 │ panels.js    Find/Usages/Hierarchy/Problems/Structure/   │                │ search.js    ripgrep / JS     │

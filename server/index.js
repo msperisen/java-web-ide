@@ -22,7 +22,7 @@ import { Workspace, httpError } from './workspace.js';
 import { searchProject, searchEngine } from './search.js';
 import { ProjectIndex, langOf } from './indexer/index.js';
 import { LspBridge, installCafebabe, findCafebabe, findJdtls, javaFor, pickServer } from './lsp.js';
-import { loadSettings, saveSettings, normalize, settingsFile, installDir } from './settings.js';
+import { loadSettings, saveSettings, normalize, normalizeKeymap, settingsFile, installDir } from './settings.js';
 import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
@@ -632,12 +632,17 @@ function settingsView() {
 }
 app.get('/api/settings', route(() => settingsView()));
 app.put('/api/settings', route((req) => {
-  const before = JSON.stringify(loadSettings().lsp);
-  const saved = saveSettings(normalize(req.body.settings));
+  const was = loadSettings();
+  const before = JSON.stringify(was.lsp);
+  // the keymap has its own place (/api/keymap): Settings leave it as it is
+  const saved = saveSettings({ ...normalize(req.body.settings), keymap: was.keymap });
   // the language server's settings changed: start it again with them
   if (JSON.stringify(saved.lsp) !== before) startLsp();
   return settingsView();
 }));
+// the keymap: its preset and the keys the person changed (the Keymap dialog)
+app.get('/api/keymap', route(() => loadSettings().keymap));
+app.put('/api/keymap', route((req) => saveSettings({ ...loadSettings(), keymap: normalizeKeymap(req.body) }).keymap));
 // cafebabe: clone (or update) and build it where the settings say, or the IDE's own folder
 let cafeInstall = null;
 app.post('/api/settings/cafebabe/install', route(() => {

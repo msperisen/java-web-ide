@@ -70,7 +70,7 @@ export class AI {
     const panel = h('aside', { id: 'aipanel', class: 'rpanel' });
     this.panel = panel;
     this.btn = this.ide.right.add('ai', {
-      svg: SPARK, label: 'AI Chat', title: `AI Chat (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`, panel,
+      svg: SPARK, label: 'AI Chat', title: () => `AI Chat (${this.ide.keys?.label('aiChat') || (isMac ? '⇧⌘I' : 'Ctrl+Shift+I')})`, panel,
       onShow: ({ focus = true } = {}) => { this.draw(); if (focus) setTimeout(() => this.input.focus(), 0); this.poll(); },
     });
     this.head = h('div', { class: 'tw-header ai-head' });

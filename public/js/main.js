@@ -14,6 +14,7 @@ import { Git } from './git.js';
 import { applyHostTheme } from './theme.js';
 import { AI } from './ai.js';
 import { RightBar } from './rightbar.js';
+import { Keys } from './keys.js';
 import { ToolStack, LEFT_ICONS } from './toolstack.js';
 import { MergeRequests } from './mr.js';
 import { Settings } from './settings.js';
@@ -25,7 +26,6 @@ import { MavenPanel } from './maven-panel.js';
 import { GradlePanel } from './gradle-panel.js';
 
 const monaco = window.monaco;
-const KM = monaco.KeyMod, KC = monaco.KeyCode;
 
 async function boot() {
   registerLanguages();
@@ -85,14 +85,18 @@ async function boot() {
   ide.gradle = new GradlePanel(ide);
   ide.right.restore();
   ide.actions = createActions(ide);
+  // the keymap (keys.js): the actions' keys, a preset's, the person's own; until the
+  // settings come: the actions' own
+  ide.keys = new Keys(ide, ide.actions.list(), { menu: { gotoDeclaration: ['0_ide', 0], findUsages: ['0_ide', 1], callHierarchy: ['0_ide', 2], typeHierarchy: ['0_ide', 3], gotoImplementation: ['0_ide', 4] } });
+  ide.keys.apply();
+  api.get('/api/keymap').then((k) => ide.keys.set(k)).catch(() => {});
 
   // ------------------------------------------------------------ sidebar (toolstack.js)
   // before the stack: one view at a time (`sideView`)
   ide.side = new ToolStack({ stripe: $('#leftbar'), area: $('#sidebar'), split: $('#split-side'), key: 'sidePanes', initial: [localGet('sideView', 'project')] });
-  const C1 = isMac ? '⌘' : 'Ctrl+';
-  ide.side.add('project', { svg: LEFT_ICONS.project, label: 'Project', title: `Project (${C1}1)`, body: $('#view-project'), actions: () => ide.tree.actions() });
-  ide.side.add('structure', { svg: LEFT_ICONS.structure, label: 'Structure', title: `Structure (${C1}7)`, body: $('#view-structure'), actions: () => ide.structure.actions(), onShow: () => ide.structure.load() });
-  ide.side.add('endpoints', { svg: LEFT_ICONS.endpoints, label: 'Endpoints', title: `Spring Endpoints (${C1}8)`, body: $('#view-endpoints'), actions: () => ide.endpoints.actions(), onShow: () => { if (!ide.endpoints.list.length) ide.endpoints.load(); } });
+  ide.side.add('project', { svg: LEFT_ICONS.project, label: 'Project', title: () => `Project (${ide.keys.label('projectView') || 'no key'})`, body: $('#view-project'), actions: () => ide.tree.actions() });
+  ide.side.add('structure', { svg: LEFT_ICONS.structure, label: 'Structure', title: () => `Structure (${ide.keys.label('structureView') || 'no key'})`, body: $('#view-structure'), actions: () => ide.structure.actions(), onShow: () => ide.structure.load() });
+  ide.side.add('endpoints', { svg: LEFT_ICONS.endpoints, label: 'Endpoints', title: () => `Spring Endpoints (${ide.keys.label('endpointsView') || 'no key'})`, body: $('#view-endpoints'), actions: () => ide.endpoints.actions(), onShow: () => { if (!ide.endpoints.list.length) ide.endpoints.load(); } });
   $('#side-bodies').remove();
   /** Shows a tool window on the left (the others stay as they are). */
   ide.showSide = (name) => ide.side.show(name);
@@ -325,44 +329,44 @@ function createActions(ide) {
   const Ct = isMac ? '⌃' : 'Ctrl+';
   const list = [
     // global
-    { id: 'searchEverywhere', label: 'Search Everywhere', key: `${S}${S}`, run: () => ide.dialogs.searchEverywhere('all') },
-    { id: 'gotoClass', label: 'Go to Class…', key: `${C}O`, global: { mod: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('classes') },
-    { id: 'gotoFile', label: 'Go to File…', key: `${S}${C}O`, global: { mod: true, shift: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('files') },
-    { id: 'gotoSymbol', label: 'Go to Symbol…', key: `${A}${C}O`, global: { mod: true, alt: true, code: 'KeyO' }, run: () => ide.dialogs.searchEverywhere('symbols') },
-    { id: 'findAction', label: 'Find Action…', key: `${S}${C}A`, global: { mod: true, shift: true, code: 'KeyA' }, run: () => ide.dialogs.searchEverywhere('actions') },
-    { id: 'recentFiles', label: 'Recent Files', key: `${C}E`, global: { mod: true, code: 'KeyE' }, run: () => ide.dialogs.recentFiles() },
-    { id: 'findInFiles', label: 'Find in Files…', key: `${S}${C}F`, global: { mod: true, shift: true, code: 'KeyF' }, run: () => ide.dialogs.findInFiles() },
-    { id: 'save', label: 'Save', key: `${C}S`, global: { mod: true, code: 'KeyS' }, run: () => ide.editors.save() },
-    { id: 'saveAll', label: 'Save All', key: `${A}${C}S`, global: { mod: true, alt: true, code: 'KeyS' }, run: () => ide.editors.saveAll() },
-    { id: 'closeTab', label: 'Close Tab', key: `${A}W`, global: { alt: true, code: 'KeyW' }, run: () => ide.editors.close(ide.editors.shown || ide.editors.active) },
+    { id: 'searchEverywhere', label: 'Search Everywhere', fixed: isMac ? '⇧⇧' : 'Shift Shift', run: () => ide.dialogs.searchEverywhere('all') },
+    { id: 'gotoClass', label: 'Go to Class…', keys: 'Mod+O', scope: 'global', run: () => ide.dialogs.searchEverywhere('classes') },
+    { id: 'gotoFile', label: 'Go to File…', keys: 'Shift+Mod+O', scope: 'global', run: () => ide.dialogs.searchEverywhere('files') },
+    { id: 'gotoSymbol', label: 'Go to Symbol…', keys: 'Alt+Mod+O', scope: 'global', keysOther: 'Alt+Shift+Mod+N' /* IntelliJ's off the Mac: Ctrl+Alt+O is Optimize Imports */, run: () => ide.dialogs.searchEverywhere('symbols') },
+    { id: 'findAction', label: 'Find Action…', keys: 'Shift+Mod+A', scope: 'global', run: () => ide.dialogs.searchEverywhere('actions') },
+    { id: 'recentFiles', label: 'Recent Files', keys: 'Mod+E', scope: 'global', run: () => ide.dialogs.recentFiles() },
+    { id: 'findInFiles', label: 'Find in Files…', keys: 'Shift+Mod+F', scope: 'global', run: () => ide.dialogs.findInFiles() },
+    { id: 'save', label: 'Save', keys: 'Mod+S', scope: 'global', run: () => ide.editors.save() },
+    { id: 'saveAll', label: 'Save All', keys: 'Alt+Mod+S', scope: 'global', run: () => ide.editors.saveAll() },
+    { id: 'closeTab', label: 'Close Tab', keys: 'Alt+W', scope: 'global', run: () => ide.editors.close(ide.editors.shown || ide.editors.active) },
     { id: 'closeOthers', label: 'Close Other Tabs', run: () => { const t = ide.editors.shown || ide.editors.active; if (t) ide.editors.closeOthers(t); } },
-    { id: 'nextTab', label: 'Next Tab', key: `${A}${S}→`, global: { alt: true, shift: true, code: 'ArrowRight' }, run: () => ide.editors.nextTab(1) },
-    { id: 'prevTab', label: 'Previous Tab', key: `${A}${S}←`, global: { alt: true, shift: true, code: 'ArrowLeft' }, run: () => ide.editors.nextTab(-1) },
-    { id: 'back', label: 'Navigate Back', key: `${C}[`, global: { mod: true, code: 'BracketLeft' }, run: () => ide.editors.goBack() },
-    { id: 'forward', label: 'Navigate Forward', key: `${C}]`, global: { mod: true, code: 'BracketRight' }, run: () => ide.editors.goForward() },
-    { id: 'projectView', label: 'Project View', key: `${C}1`, global: { mod: true, code: 'Digit1' }, run: () => ide.toggleSide('project', '#tree') },
-    { id: 'structureView', label: 'Structure View', key: `${C}7`, global: { mod: true, code: 'Digit7' }, run: () => ide.toggleSide('structure', '#structure') },
-    { id: 'endpointsView', label: 'Spring Endpoints', key: `${C}8`, global: { mod: true, code: 'Digit8' }, run: () => ide.toggleSide('endpoints', '#endpoint-filter') },
+    { id: 'nextTab', label: 'Next Tab', keys: 'Alt+Shift+Right', scope: 'global', run: () => ide.editors.nextTab(1) },
+    { id: 'prevTab', label: 'Previous Tab', keys: 'Alt+Shift+Left', scope: 'global', run: () => ide.editors.nextTab(-1) },
+    { id: 'back', label: 'Navigate Back', keys: 'Mod+BracketLeft', scope: 'global', run: () => ide.editors.goBack() },
+    { id: 'forward', label: 'Navigate Forward', keys: 'Mod+BracketRight', scope: 'global', run: () => ide.editors.goForward() },
+    { id: 'projectView', label: 'Project View', keys: 'Mod+1', scope: 'global', run: () => ide.toggleSide('project', '#tree') },
+    { id: 'structureView', label: 'Structure View', keys: 'Mod+7', scope: 'global', run: () => ide.toggleSide('structure', '#structure') },
+    { id: 'endpointsView', label: 'Spring Endpoints', keys: 'Mod+8', scope: 'global', run: () => ide.toggleSide('endpoints', '#endpoint-filter') },
     { id: 'hideSide', label: 'Hide All Tool Windows on the Left', run: () => ide.side.hideAll() },
     { id: 'hideRight', label: 'Hide All Tool Windows on the Right', run: () => ide.right.hideAll() },
-    { id: 'findView', label: 'Find Tool Window', key: `${C}3`, global: { mod: true, code: 'Digit3' }, run: () => ide.bottom.toggle('find') },
-    { id: 'problemsView', label: 'Problems', key: `${C}6`, global: { mod: true, code: 'Digit6' }, run: () => ide.bottom.toggle('problems') },
-    { id: 'hideBottom', label: 'Hide Tool Window', key: `${S}Esc`, global: { shift: true, code: 'Escape' }, run: () => ide.bottom.hide() },
-    { id: 'selectInProject', label: 'Select Opened File in Project View', key: `${A}F1`, global: { alt: true, code: 'F1' }, run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
+    { id: 'findView', label: 'Find Tool Window', keys: 'Mod+3', scope: 'global', run: () => ide.bottom.toggle('find') },
+    { id: 'problemsView', label: 'Problems', keys: 'Mod+6', scope: 'global', run: () => ide.bottom.toggle('problems') },
+    { id: 'hideBottom', label: 'Hide Tool Window', keys: 'Shift+Escape', scope: 'global', run: () => ide.bottom.hide() },
+    { id: 'selectInProject', label: 'Select Opened File in Project View', keys: 'Alt+F1', scope: 'global', run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
     // git (git.js)
-    { id: 'gitCommit', label: 'Git: Commit…', key: `${C}K`, global: { mod: true, code: 'KeyK' }, run: () => ide.git.showCommit() },
-    { id: 'gitPush', label: 'Git: Push', key: `${S}${C}K`, global: { mod: true, shift: true, code: 'KeyK' }, run: () => ide.git.push() },
+    { id: 'gitCommit', label: 'Git: Commit…', keys: 'Mod+K', scope: 'global', run: () => ide.git.showCommit() },
+    { id: 'gitPush', label: 'Git: Push', keys: 'Shift+Mod+K', scope: 'global', run: () => ide.git.push() },
     { id: 'gitPull', label: 'Git: Update Project (Pull)…', run: () => ide.git.pull() },
     // Maven (build.js)
-    { id: 'mavenCompile', label: 'Build: Compile (Check Main and Test Code)', key: `${C}F9`, global: { mod: true, code: 'F9' }, run: () => ide.build.compile() },
+    { id: 'mavenCompile', label: 'Build: Compile (Check Main and Test Code)', keys: 'Mod+F9', scope: 'global', run: () => ide.build.compile() },
     { id: 'mavenTestAll', label: 'Build: Run All Tests', run: () => ide.build.runAll() },
     { id: 'mavenTestAllIt', label: 'Build: Run All Tests incl. Integration Tests', run: () => ide.build.runAllWithIntegration() },
-    { id: 'runTestAtCursor', label: 'Maven: Run Test at Cursor', key: `${Ct}${S}R`, editor: [KM.WinCtrl | KM.Shift | KC.KeyR], run: () => ide.build.runAtCursor() },
+    { id: 'runTestAtCursor', label: 'Maven: Run Test at Cursor', keys: 'Ctrl+Shift+R', scope: 'editor', run: () => ide.build.runAtCursor() },
     { id: 'runFileTests', label: 'Maven: Run Tests in This File', run: () => ide.build.runFileTests() },
-    { id: 'mavenRerun', label: 'Build: Run Again', key: `${S}${C}F9`, global: { mod: true, shift: true, code: 'F9' }, run: () => ide.build.rerun() },
+    { id: 'mavenRerun', label: 'Build: Run Again', keys: 'Shift+Mod+F9', scope: 'global', run: () => ide.build.rerun() },
     { id: 'mavenRerunFailed', label: 'Build: Run Failed Tests Again', run: () => ide.build.rerunFailed() },
     { id: 'mavenStop', label: 'Build: Stop', run: () => ide.build.stop() },
-    { id: 'mavenView', label: 'Build Tool Window (Maven and Gradle Runs, Test Results)', key: `${C}4`, global: { mod: true, code: 'Digit4' }, run: () => ide.bottom.toggle('maven') },
+    { id: 'mavenView', label: 'Build Tool Window (Maven and Gradle Runs, Test Results)', keys: 'Mod+4', scope: 'global', run: () => ide.bottom.toggle('maven') },
     { id: 'mavenPanel', label: 'Maven: Projects, Lifecycle, Profiles', run: () => ide.right.toggle('maven') },
     { id: 'mavenGoal', label: 'Maven: Run Maven Goal…', run: () => ide.maven.goalDialog() },
     { id: 'gradlePanel', label: 'Gradle: Projects and Tasks', run: () => ide.right.toggle('gradle') },
@@ -376,8 +380,14 @@ function createActions(ide) {
     { id: 'runEdit', label: 'Run: Edit Configurations…', run: () => ide.runs.editConfigs() },
     { id: 'runStop', label: 'Run: Stop', run: () => ide.runs.stopCurrent() },
     { id: 'runView', label: 'Run Tool Window', run: () => ide.bottom.toggle('run') },
-    { id: 'debugView', label: 'Debug Tool Window', key: `${C}5`, global: { mod: true, code: 'Digit5' }, run: () => ide.bottom.toggle('debug') },
-    { id: 'toggleBreakpoint', label: 'Debug: Toggle Breakpoint', key: `${C}F8`, editor: [KM.CtrlCmd | KC.F8], run: () => ide.debugger.toggleAtCursor() },
+    { id: 'debugView', label: 'Debug Tool Window', keys: 'Mod+5', scope: 'global', run: () => ide.bottom.toggle('debug') },
+    { id: 'toggleBreakpoint', label: 'Debug: Toggle Breakpoint', keys: 'Mod+F8', scope: 'editor', run: () => ide.debugger.toggleAtCursor() },
+    // the program stopped at a breakpoint: else these keys go on (to the editor, the browser)
+    { id: 'debugResume', label: 'Debug: Resume', keys: 'F9', scope: 'global', when: () => ide.debugger.isStopped, run: () => ide.debugger.go('continue') },
+    { id: 'debugStepOver', label: 'Debug: Step Over', keys: 'F8', scope: 'global', when: () => ide.debugger.isStopped, run: () => ide.debugger.go('next') },
+    { id: 'debugStepInto', label: 'Debug: Step Into', keys: 'F7', scope: 'global', when: () => ide.debugger.isStopped, run: () => ide.debugger.go('stepIn') },
+    { id: 'debugStepOut', label: 'Debug: Step Out', keys: 'Shift+F8', scope: 'global', when: () => ide.debugger.isStopped, run: () => ide.debugger.go('stepOut') },
+    { id: 'keymap', label: 'Keymap…', run: () => ide.dialogs.keymap() },
     { id: 'debugTestAtCursor', label: 'Debug: Debug Test at Cursor', run: () => ide.build.runAtCursor(true) },
     { id: 'debugResume', label: 'Debug: Resume (F9)', run: () => ide.debugger.resume() },
     { id: 'debugStepOver', label: 'Debug: Step Over (F8)', run: () => ide.debugger.stepOver() },
@@ -393,7 +403,7 @@ function createActions(ide) {
     { id: 'gitFileHistory', label: 'Git: Show History for Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.historyOfFile(t.rel); } },
     { id: 'gitFileDiff', label: 'Git: Compare Current File with Branch…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWith(t.rel); } },
     { id: 'gitWorktrees', label: 'Git: Worktrees…', run: () => ide.git.worktreesDialog() },
-    { id: 'gitRollback', label: 'Git: Rollback…', key: `${A}${C}Z`, global: { mod: true, alt: true, code: 'KeyZ' }, run: () => {
+    { id: 'gitRollback', label: 'Git: Rollback…', keys: 'Alt+Mod+Z', scope: 'global', run: () => {
       // the files selected in the project tree when it has the focus, else the file in the editor
       const inTree = document.activeElement && ide.tree.el.contains(document.activeElement);
       const rels = inTree ? ide.tree.selection() : ide.editors.active?.rel != null ? [ide.editors.active.rel] : [];
@@ -405,56 +415,46 @@ function createActions(ide) {
     { id: 'compareClipboard', label: 'Compare with Clipboard', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareWithClipboard(t.rel); } },
     { id: 'compareWith', label: 'Compare Current File With…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWithPicked(t.rel); } },
     // AI (ai.js): the chat on the right, a question in the code
-    { id: 'aiChat', label: 'AI Chat', key: `${S}${C}I`, global: { mod: true, shift: true, code: 'KeyI' }, run: () => ide.ai.toggle() },
+    { id: 'aiChat', label: 'AI Chat', keys: 'Shift+Mod+I', scope: 'global', run: () => ide.ai.toggle() },
     { id: 'aiNewChat', label: 'AI: New Chat', run: () => { ide.ai.toggle(true); ide.ai.newChat(); } },
-    { id: 'aiAsk', label: 'AI: Ask About This…', key: `${C}I`, editor: [KM.CtrlCmd | KC.KeyI], run: () => ide.ai.inlineAsk() },
+    { id: 'aiAsk', label: 'AI: Ask About This…', keys: 'Mod+I', scope: 'editor', run: () => ide.ai.inlineAsk() },
     { id: 'aiAddSelection', label: 'AI: Add Selection to Chat', run: () => ide.ai.addSelection() },
     ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
     // embedded in atf-web: its coordinator and terminals
     ...(ide.host ? [
-      { id: 'askCoordinator', label: 'Ask the ATF Coordinator About This…', key: `${Ct}${A}A`, editor: [KM.WinCtrl | KM.Alt | KC.KeyA], run: () => askCoordinator(ide) },
-      { id: 'shellHere', label: 'Open Terminal in This File’s Folder', key: `${A}F12`, global: { alt: true, code: 'F12' }, run: () => ide.host.shell?.(window, ide.editors.active?.rel ?? '') },
+      { id: 'askCoordinator', label: 'Ask the ATF Coordinator About This…', keys: 'Ctrl+Alt+A', scope: 'editor', run: () => askCoordinator(ide) },
+      { id: 'shellHere', label: 'Open Terminal in This File’s Folder', keys: 'Alt+F12', scope: 'global', run: () => ide.host.shell?.(window, ide.editors.active?.rel ?? '') },
     ] : []),
     { id: 'shortcuts', label: 'Keyboard Shortcuts', run: () => ide.dialogs.shortcuts() },
     { id: 'restartLsp', label: 'Restart Java Language Server', run: () => api.post('/api/lsp/restart') },
     // editor
-    { id: 'gotoDeclaration', label: 'Go to Declaration or Usages', key: `${C}B`, editor: [KM.CtrlCmd | KC.KeyB], run: navigate('Declarations', declarationOrUsages) },
-    { id: 'gotoImplementation', label: 'Go to Implementation(s)', key: `${A}${C}B`, editor: [KM.CtrlCmd | KM.Alt | KC.KeyB], run: navigate('Implementations', (m, p) => ide.intel.implementations(m, p)) },
-    { id: 'peekDefinition', label: 'Quick Definition', key: `${A}Space`, editor: [KM.Alt | KC.Space], run: trigger('editor.action.peekDefinition') },
-    { id: 'findUsages', label: 'Find Usages', key: `${A}F7`, editor: [KM.Alt | KC.F7], run: withEditor((m, p) => ide.bottom.findUsages(m, p)) },
-    { id: 'showUsages', label: 'Show Usages (popup)', key: `${A}${C}F7`, editor: [KM.CtrlCmd | KM.Alt | KC.F7], run: navigate('Usages', async (m, p) => (await ide.intel.references(m, p, { includeDeclaration: false })).refs.map((x) => ({ uri: x.uri, range: x.range }))) },
-    { id: 'peekUsages', label: 'Peek Usages (inline)', key: `${S}F12`, run: trigger('editor.action.referenceSearch.trigger') },
-    { id: 'callHierarchy', label: 'Call Hierarchy', key: `${Ct}${A}H`, editor: [KM.WinCtrl | KM.Alt | KC.KeyH], run: withEditor((m, p) => ide.bottom.callHierarchy(m, p, 'incoming')) },
+    { id: 'gotoDeclaration', label: 'Go to Declaration or Usages', keys: 'Mod+B', scope: 'editor', run: navigate('Declarations', declarationOrUsages) },
+    { id: 'gotoImplementation', label: 'Go to Implementation(s)', keys: 'Alt+Mod+B', scope: 'editor', run: navigate('Implementations', (m, p) => ide.intel.implementations(m, p)) },
+    { id: 'peekDefinition', label: 'Quick Definition', keys: 'Alt+Space', scope: 'editor', run: trigger('editor.action.peekDefinition') },
+    { id: 'findUsages', label: 'Find Usages', keys: 'Alt+F7', scope: 'editor', run: withEditor((m, p) => ide.bottom.findUsages(m, p)) },
+    { id: 'showUsages', label: 'Show Usages (popup)', keys: 'Alt+Mod+F7', scope: 'editor', run: navigate('Usages', async (m, p) => (await ide.intel.references(m, p, { includeDeclaration: false })).refs.map((x) => ({ uri: x.uri, range: x.range }))) },
+    { id: 'peekUsages', label: 'Peek Usages (inline)', keys: 'Shift+F12', builtin: 'editor.action.referenceSearch.trigger', run: trigger('editor.action.referenceSearch.trigger') },
+    { id: 'callHierarchy', label: 'Call Hierarchy', keys: 'Ctrl+Alt+H', scope: 'editor', run: withEditor((m, p) => ide.bottom.callHierarchy(m, p, 'incoming')) },
     { id: 'calleeHierarchy', label: 'Callee Hierarchy', run: withEditor((m, p) => ide.bottom.callHierarchy(m, p, 'outgoing')) },
-    { id: 'typeHierarchy', label: 'Type Hierarchy', key: `${Ct}H`, editor: [KM.WinCtrl | KC.KeyH], run: withEditor((m, p) => ide.bottom.typeHierarchy(m, p)) },
-    { id: 'fileStructure', label: 'File Structure', key: `${C}F12`, editor: [KM.CtrlCmd | KC.F12], run: trigger('editor.action.quickOutline') },
-    { id: 'rename', label: 'Rename…', key: `${S}F6`, editor: [KM.Shift | KC.F6], run: trigger('editor.action.rename') },
-    { id: 'reformat', label: 'Reformat Code', key: `${A}${C}L`, editor: [KM.CtrlCmd | KM.Alt | KC.KeyL], run: trigger('editor.action.formatDocument') },
-    { id: 'optimizeImports', label: 'Optimize Imports', key: `${Ct}${A}O`, editor: [KM.WinCtrl | KM.Alt | KC.KeyO], run: trigger('editor.action.organizeImports') },
-    { id: 'quickFix', label: 'Show Context Actions', key: `${A}⏎`, editor: [KM.Alt | KC.Enter], run: trigger('editor.action.quickFix') },
-    { id: 'paramInfo', label: 'Parameter Info', key: `${C}P`, editor: [KM.CtrlCmd | KC.KeyP], run: trigger('editor.action.triggerParameterHints') },
-    { id: 'duplicateLine', label: 'Duplicate Line', key: `${C}D`, editor: [KM.CtrlCmd | KC.KeyD], run: trigger('editor.action.copyLinesDownAction') },
-    { id: 'deleteLine', label: 'Delete Line', key: `${C}⌫`, editor: [KM.CtrlCmd | KC.Backspace], run: trigger('editor.action.deleteLines') },
-    { id: 'moveLineUp', label: 'Move Line Up', key: `${S}${C}↑`, editor: [KM.CtrlCmd | KM.Shift | KC.UpArrow], run: trigger('editor.action.moveLinesUpAction') },
-    { id: 'moveLineDown', label: 'Move Line Down', key: `${S}${C}↓`, editor: [KM.CtrlCmd | KM.Shift | KC.DownArrow], run: trigger('editor.action.moveLinesDownAction') },
-    { id: 'expandSelection', label: 'Extend Selection', key: `${A}↑`, editor: [KM.Alt | KC.UpArrow], run: trigger('editor.action.smartSelect.expand') },
-    { id: 'shrinkSelection', label: 'Shrink Selection', key: `${A}↓`, editor: [KM.Alt | KC.DownArrow], run: trigger('editor.action.smartSelect.shrink') },
-    { id: 'gotoLine', label: 'Go to Line…', key: `${C}L`, editor: [KM.CtrlCmd | KC.KeyL], run: trigger('editor.action.gotoLine') },
-    { id: 'commentLine', label: 'Comment with Line Comment', key: `${C}/`, run: trigger('editor.action.commentLine') },
-    { id: 'completion', label: 'Basic Completion', key: `${Ct}Space`, run: trigger('editor.action.triggerSuggest') },
+    { id: 'typeHierarchy', label: 'Type Hierarchy', keys: 'Ctrl+H', scope: 'editor', run: withEditor((m, p) => ide.bottom.typeHierarchy(m, p)) },
+    { id: 'fileStructure', label: 'File Structure', keys: 'Mod+F12', scope: 'editor', run: trigger('editor.action.quickOutline') },
+    { id: 'rename', label: 'Rename…', keys: 'Shift+F6', scope: 'editor', run: trigger('editor.action.rename') },
+    { id: 'reformat', label: 'Reformat Code', keys: 'Alt+Mod+L', scope: 'editor', run: trigger('editor.action.formatDocument') },
+    { id: 'optimizeImports', label: 'Optimize Imports', keys: 'Ctrl+Alt+O', scope: 'editor', run: trigger('editor.action.organizeImports') },
+    { id: 'quickFix', label: 'Show Context Actions', keys: 'Alt+Enter', scope: 'editor', run: trigger('editor.action.quickFix') },
+    { id: 'paramInfo', label: 'Parameter Info', keys: 'Mod+P', scope: 'editor', run: trigger('editor.action.triggerParameterHints') },
+    { id: 'duplicateLine', label: 'Duplicate Line', keys: 'Mod+D', scope: 'editor', run: trigger('editor.action.copyLinesDownAction') },
+    { id: 'deleteLine', label: 'Delete Line', keys: 'Mod+Backspace', scope: 'editor', run: trigger('editor.action.deleteLines') },
+    { id: 'moveLineUp', label: 'Move Line Up', keys: 'Shift+Mod+Up', scope: 'editor', run: trigger('editor.action.moveLinesUpAction') },
+    { id: 'moveLineDown', label: 'Move Line Down', keys: 'Shift+Mod+Down', scope: 'editor', run: trigger('editor.action.moveLinesDownAction') },
+    { id: 'expandSelection', label: 'Extend Selection', keys: 'Alt+Up', scope: 'editor', run: trigger('editor.action.smartSelect.expand') },
+    { id: 'shrinkSelection', label: 'Shrink Selection', keys: 'Alt+Down', scope: 'editor', run: trigger('editor.action.smartSelect.shrink') },
+    { id: 'gotoLine', label: 'Go to Line…', keys: 'Mod+L', scope: 'editor', run: trigger('editor.action.gotoLine') },
+    { id: 'commentLine', label: 'Comment with Line Comment', keys: 'Mod+Slash', builtin: 'editor.action.commentLine', run: trigger('editor.action.commentLine') },
+    { id: 'completion', label: 'Basic Completion', keys: 'Ctrl+Space', builtin: 'editor.action.triggerSuggest', run: trigger('editor.action.triggerSuggest') },
   ];
-  // editor actions (also appear in Monaco's context menu / F1 palette)
+  // the editor's actions with keys (also in its context menu, F1): keys.js, as the keymap has them
   const e = ide.editors.editor;
-  const menuGroups = { gotoDeclaration: 'navigation', findUsages: 'navigation', callHierarchy: 'navigation', typeHierarchy: 'navigation', gotoImplementation: 'navigation' };
-  for (const a of list) {
-    if (!a.editor) continue;
-    e.addAction({
-      id: 'ide.' + a.id, label: a.label, keybindings: a.editor,
-      contextMenuGroupId: menuGroups[a.id] ? '0_ide' : undefined,
-      contextMenuOrder: Object.keys(menuGroups).indexOf(a.id),
-      run: () => a.run(),
-    });
-  }
   // in the editor's context menu, as in IntelliJ
   e.addAction({ id: 'ide.runTestMenu', label: 'Maven: Run Test at Cursor', contextMenuGroupId: '7_run', contextMenuOrder: 0, run: () => ide.build.runAtCursor() });
   e.addAction({ id: 'ide.aiAskMenu', label: 'AI: Ask About This…', contextMenuGroupId: '8_ai', contextMenuOrder: 0, run: () => ide.ai.inlineAsk() });
@@ -465,8 +465,8 @@ function createActions(ide) {
   return { list: () => list, byId: (id) => list.find((x) => x.id === id) };
 }
 
+/** Double ⇧: Search Everywhere (a fixed key; the others: keys.js). */
 function installKeys(ide) {
-  const actions = ide.actions.list().filter((a) => a.global);
   let lastShift = 0;
   window.addEventListener('keydown', (e) => {
     // double shift = Search Everywhere
@@ -477,18 +477,6 @@ function installKeys(ide) {
       return;
     }
     if (e.key !== 'Shift') lastShift = 0;
-    if (ide.dialogs.isOpen) return;
-    const mod = isMac ? e.metaKey : e.ctrlKey;
-    for (const a of actions) {
-      const g = a.global;
-      if (e.code !== g.code) continue;
-      if (!!g.mod !== mod || !!g.shift !== e.shiftKey || !!g.alt !== e.altKey) continue;
-      if (!isMac && e.metaKey) continue;
-      e.preventDefault();
-      e.stopPropagation();
-      a.run();
-      return;
-    }
   }, true);
   window.addEventListener('keyup', (e) => { if (e.key !== 'Shift') lastShift = 0; });
 }

@@ -33,7 +33,6 @@ export class Debugger {
     this.saveBps = new Map(); // rel -> debounced save
     ide.socket.on('debug', ({ ev }) => this.onEvent(ev));
     this.registerEditor();
-    this.installKeys();
     this.draw();
   }
   get watches() { return localGet('debug.watches:' + this.ide.project.root, []); }
@@ -272,17 +271,6 @@ export class Debugger {
     const c = this.currentLine;
     if (c && !monaco.editor.getModel(c.uri)?.getDecorationRange(c.ids[0])) this.showLine(c.rel, c.line);
   }
-  installKeys() {
-    window.addEventListener('keydown', (e) => {
-      if (this.ide.dialogs.isOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-      const act = e.code === 'F9' && !e.shiftKey ? 'continue' : e.code === 'F8' && !e.shiftKey ? 'next' : e.code === 'F8' && e.shiftKey ? 'stepOut' : e.code === 'F7' && !e.shiftKey ? 'stepIn' : null;
-      if (!act || !this.isStopped) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.go(act);
-    }, true);
-  }
-
   // ------------------------------------------------------------------ the window
   draw() {
     const v = this.view;

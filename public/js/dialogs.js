@@ -3,7 +3,8 @@
 // prompt / confirm / choice dialogs.
 
 import { api } from './api.js';
-import { h, esc, basename, dirname, fileIconClass, symIcon, fuzzy, highlight, markRange, debounce, localGet, localSet, splitter } from './util.js';
+import { looseParse, display, fromEvent, reserved } from './keymap.js';
+import { h, esc, basename, dirname, fileIconClass, symIcon, fuzzy, highlight, markRange, debounce, localGet, localSet, splitter, isMac, toast } from './util.js';
 
 export class Dialogs {
   constructor(ide) {
@@ -190,10 +191,13 @@ export class Dialogs {
         run: () => ide.editors.open(s.uri, { line: s.line, col: s.col }),
       }));
     };
+    // actions: by name, or by their key (typed as "⇧⌘O", "cmd shift o", "ctrl alt h", "F12")
     const actions = async (q) => {
-      return ide.actions.list().map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score).slice(0, 40).map(({ a, m }) => ({
-        group: 'Actions', icon: h('span', { class: 'ico' }, '⚡'), label: highlight(a.label, m.indices), hint: esc(a.key || ''), run: () => a.run(),
-      }));
+      const item = (a, label) => ({ group: 'Actions', icon: h('span', { class: 'ico' }, '⚡'), label, hint: esc(ide.keys.label(a.id)), run: () => a.run() });
+      const byKey = looseParse(q, isMac);
+      const hits = byKey ? ide.actions.list().filter((a) => ide.keys.key(a.id) === byKey) : [];
+      const named = ide.actions.list().filter((a) => !hits.includes(a)).map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score);
+      return [...hits.map((a) => item(a, esc(a.label))), ...named.map(({ a, m }) => item(a, highlight(a.label, m.indices)))].slice(0, 40);
     };
     this.listPopup({
       placeholder: 'Search classes, files, symbols and actions…',
@@ -404,15 +408,118 @@ export class Dialogs {
     });
   }
 
-  shortcuts() {
-    const rows = this.ide.actions.list().filter((a) => a.key);
-    const dlg = h('div', { class: 'dialog' },
-      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Keyboard Shortcuts'), h('span', { class: 'spacer' })),
-      h('div', { class: 'dlg-list', style: { padding: '6px 0' } }, ...rows.map((a) => h('div', { class: 'row', onclick: () => { this.close(); a.run(); } }, h('span', { class: 'label' }, a.label), h('span', { class: 'hint' }, h('kbd', {}, a.key))))),
-      h('div', { class: 'dlg-foot' }, h('span', {}, 'Mac keymap shown; on Windows/Linux use Ctrl for ⌘. Browser-reserved keys (⌘W, ⌘T, ⌘N) cannot be captured, so use ⌥W to close a tab.')));
+  /** The **?** button: the keymap. */
+  shortcuts() { return this.keymap(); }
+
+  /**
+   * The keymap (keys.js, keymap.js): every action that can have a key, searchable by its name
+   * or its key (typed: "⇧⌘O", "ctrl alt h"; or pressed: ⌨). Click a key to change it: press the
+   * new one (Esc: cancel, ⌫: no key); a key another action has asks first, a key the browser
+   * keeps is refused. ↺ goes back to the preset's key; *Reset all* drops every change.
+   */
+  keymap() {
+    const ide = this.ide, keys = ide.keys;
+    const all = ide.actions.list().filter((a) => keys.rebindable(a) || a.fixed);
+    let editing = null; // {id, key?, clash?: [ids], error?}
+    let finding = false;
+    const search = h('input', { class: 'km-search', placeholder: 'Search actions, or a shortcut (⇧⌘O, ctrl alt h)…', spellcheck: 'false' });
+    const findBtn = h('button', { class: 'km-find', title: 'Find by shortcut: press the keys' }, '⌨ Find by keys');
+    const preset = h('select', { class: 'km-preset', title: 'Keymap preset: your own changes stay on top of it' }, ...keys.presets().map((p) => h('option', { value: p.id }, p.label)));
+    const resetAll = h('button', { class: 'km-reset-all', title: 'Drop all your changes: the preset’s keys again' }, 'Reset all');
+    const list = h('div', { class: 'dlg-list km-list' });
+    const changed = h('span', { class: 'km-count' });
+    const save = async (cfg) => {
+      try { keys.set(await api.put('/api/keymap', cfg)); } catch (e) { toast(e.message, 'error'); }
+      draw();
+    };
+    /** `id` gets `key`; the actions in `clear` (that had it) lose theirs. A key as the preset's is no change. */
+    const setKey = (id, key, clear = []) => {
+      const own = { ...keys.config.keys };
+      for (const c of clear) { if (keys.presetKey(c) === '') delete own[c]; else own[c] = ''; }
+      if (key === keys.presetKey(id)) delete own[id]; else own[id] = key;
+      editing = null;
+      save({ preset: keys.config.preset, keys: own });
+    };
+    const resetOne = (id) => { const own = { ...keys.config.keys }; delete own[id]; save({ preset: keys.config.preset, keys: own }); };
+    preset.onchange = () => save({ preset: preset.value, keys: keys.config.keys });
+    resetAll.onclick = () => { if (Object.keys(keys.config.keys).length) save({ preset: keys.config.preset, keys: {} }); };
+    findBtn.onclick = () => { finding = !finding; editing = null; draw(); dlg.focus(); };
+    search.addEventListener('input', () => draw());
+    // who else has a key
+    const holders = () => { const m = new Map(); for (const a of all) { const k = keys.key(a.id); if (k) m.set(k, [...(m.get(k) || []), a.id]); } return m; };
+    const labelOf = (id) => all.find((a) => a.id === id)?.label || id;
+    const draw = () => {
+      preset.value = keys.config.preset;
+      const n = Object.keys(keys.config.keys).length;
+      changed.textContent = n ? `${n} changed` : '';
+      resetAll.disabled = !n;
+      findBtn.classList.toggle('on', finding);
+      const q = search.value.trim();
+      const byKey = looseParse(q, isMac);
+      const ql = q.toLowerCase();
+      const exact = (a) => !!byKey && keys.key(a.id) === byKey;
+      // a shortcut searched: the action that has exactly it first
+      const rows = all.filter((a) => !q || exact(a) || a.label.toLowerCase().includes(ql) || keys.label(a.id).toLowerCase().includes(ql) || a.id.toLowerCase().includes(ql))
+        .sort((a, b) => exact(b) - exact(a));
+      const own = holders();
+      list.replaceChildren(...(finding ? [h('div', { class: 'km-hint' }, 'Press the keys to find what has them (Esc: stop)…')] : []), ...rows.map((a) => {
+        const k = keys.key(a.id);
+        const others = k ? (own.get(k) || []).filter((x) => x !== a.id) : [];
+        const ed = editing?.id === a.id;
+        const keyCell = a.fixed
+          ? h('span', { class: 'km-key fixed', title: 'A fixed key' }, h('kbd', {}, a.fixed))
+          : h('button', { class: 'km-key' + (ed ? ' editing' : ''), title: 'Change the key', onclick: (e) => { e.stopPropagation(); editing = { id: a.id }; finding = false; draw(); dlg.focus(); } },
+            ed ? h('span', { class: 'km-press' }, editing.key ? h('kbd', {}, display(editing.key, isMac)) : 'Press keys…') : k ? h('kbd', {}, keys.label(a.id)) : h('span', { class: 'km-none' }, 'no key'));
+        const row = h('div', { class: 'row km-row' + (ed ? ' selected' : '') },
+          h('span', { class: 'label', title: 'Run it', onclick: () => { if (!ed) { this.close(); a.run(); } } }, a.label),
+          h('span', { class: 'km-scope' }, a.scope === 'editor' || a.builtin ? 'editor' : ''),
+          others.length ? h('span', { class: 'km-clash', title: 'Also: ' + others.map(labelOf).join(', ') }, '⚠') : null,
+          keyCell,
+          keys.isChanged(a.id) ? h('button', { class: 'km-reset', title: `Back to ${keys.presetKey(a.id) ? display(keys.presetKey(a.id), isMac) : 'no key'} (the preset’s)`, onclick: (e) => { e.stopPropagation(); resetOne(a.id); } }, '↺') : h('span', { class: 'km-reset-gap' }));
+        if (!ed) return row;
+        const msg = editing.error ? h('span', { class: 'km-err' }, editing.error)
+          : editing.clash ? h('span', {}, h('span', { class: 'km-err' }, `${display(editing.key, isMac)} is also: ${editing.clash.map(labelOf).join(', ')}. `),
+            h('button', { class: 'primary', onclick: () => setKey(a.id, editing.key, editing.clash) }, 'Assign (take it from there)'), ' ',
+            h('button', { onclick: () => { editing = null; draw(); } }, 'Cancel'))
+          : h('span', {}, 'Press the new keys · Esc: cancel · ⌫: no key');
+        return h('div', { class: 'km-edit' }, row, h('div', { class: 'km-msg' }, msg));
+      }));
+      if (!rows.length) list.append(h('div', { class: 'empty' }, 'No action has that.'));
+    };
+    const dlg = h('div', { class: 'dialog keymap', tabindex: '-1' },
+      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Keymap'), preset, h('span', { class: 'spacer' }), changed, resetAll),
+      h('div', { class: 'km-bar' }, search, findBtn),
+      list,
+      h('div', { class: 'dlg-foot' }, h('span', {}, `Kept with the IDE’s settings. ⌘ is Ctrl off the Mac. The browser keeps some keys (⌘W, ⌘T, ⌘N): they cannot be had.`)));
+    dlg.addEventListener('keydown', (e) => {
+      if (finding) {
+        if (['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) return;
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Escape' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) { finding = false; draw(); search.focus(); return; }
+        const k = fromEvent(e, isMac);
+        if (k) { search.value = display(k, isMac); finding = false; draw(); search.focus(); }
+        return;
+      }
+      if (editing) {
+        if (['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) return;
+        e.preventDefault(); e.stopPropagation();
+        const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+        if (e.key === 'Escape' && plain) { editing = null; draw(); return; }
+        if (e.key === 'Backspace' && plain) return setKey(editing.id, '');
+        if (editing.clash && e.key === 'Enter' && plain) return setKey(editing.id, editing.key, editing.clash);
+        const k = fromEvent(e, isMac);
+        if (!k) return;
+        const why = reserved(k, isMac);
+        if (why) { editing = { id: editing.id, key: k, error: `${display(k, isMac)}: ${why}` }; draw(); return; }
+        const clash = (holders().get(k) || []).filter((x) => x !== editing.id);
+        if (clash.length) { editing = { id: editing.id, key: k, clash }; draw(); return; }
+        return setKey(editing.id, k);
+      }
+      if (e.key === 'Escape') this.close();
+    });
     this.open(dlg);
-    dlg.tabIndex = -1;
-    dlg.focus();
-    dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.close(); });
+    draw();
+    search.focus();
   }
+
 }

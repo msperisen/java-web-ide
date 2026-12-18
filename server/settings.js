@@ -4,6 +4,9 @@
 //
 //   ~/.config/java-web-ide/settings.json   ($XDG_CONFIG_HOME, or JAVA_IDE_SETTINGS for the file)
 //
+// The keymap is here too: a preset and the keys the person changed ({actionId: 'Mod+Shift+O' |
+// '' for none}); the IDE's own keys are in the browser's code (public/js/main.js, keymap.js).
+//
 // Environment variables stay the defaults (JDTLS_HOME, CAFEBABE_HOME, LOMBOK_JAR, …): a setting
 // left empty falls back to them.
 
@@ -54,8 +57,21 @@ function clean(shape, value) {
   }
   return out;
 }
+export const KEYMAP_PRESETS = ['intellij', 'vscode'];
+const KEY_TEXT = /^((Ctrl|Alt|Shift|Mod)\+){0,4}[A-Za-z0-9]+$/;
+/** A keymap as it may be kept: a known preset, at most 500 keys, each an action id and a key text (or ''). */
+export function normalizeKeymap(k) {
+  const out = { preset: KEYMAP_PRESETS.includes(k?.preset) ? k.preset : 'intellij', keys: {} };
+  if (isObj(k?.keys)) {
+    for (const [id, v] of Object.entries(k.keys).slice(0, 500)) {
+      if (/^[A-Za-z][\w.-]{0,80}$/.test(id) && typeof v === 'string' && (v === '' || (v.length <= 60 && KEY_TEXT.test(v)))) out.keys[id] = v;
+    }
+  }
+  return out;
+}
 export function normalize(s) {
   const out = clean(DEFAULTS, s);
+  out.keymap = normalizeKeymap(s?.keymap);
   if (!SERVERS.includes(out.lsp.server)) out.lsp.server = DEFAULTS.lsp.server;
   if (!SEVERITIES.includes(out.lsp.cafebabe.groovyUnresolved)) out.lsp.cafebabe.groovyUnresolved = DEFAULTS.lsp.cafebabe.groovyUnresolved;
   return out;

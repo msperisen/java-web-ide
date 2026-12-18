@@ -326,6 +326,13 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
     Mac: System Settings › Accessibility › Spoken Content › System voice › Manage Voices.
 - **The input** grows with its text; drag the line above it to give it a height of its own
   (kept; a double click lets it follow the text again). ⏎ sends, ⇧⏎ is a new line.
+- **Auto-send** (⚙ › *Auto-send › On*), for dictating: a message that ends with one of your
+  phrases (default "send it"; several with commas, e.g. `send it, abschicken`) is sent once
+  nothing was typed for the seconds set (default 5); the phrase itself is not sent. Case,
+  punctuation and spaces around it do not matter ("…the tests. Send it."), but it must be
+  whole words at the end ("resend it" is no match). Next to ↑ it counts down ("sends in 3 s");
+  Esc or a click cancels, typing starts it again. While an answer still runs, it sends once
+  that is done.
 - **In the code**: ⌘I (or *AI: Ask About This…* in the editor menu) asks about the selected
   lines in a box under them; the answer's code can *Replace selection* (⌘Z undoes it), and
   *Open in Chat* carries the conversation to the panel.

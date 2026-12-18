@@ -14,6 +14,7 @@ import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac
 import { renderMarkdown } from './markdown.js';
 import { Speaker, voiceName } from './speech.js';
 import { PiperSynth } from './piper.js';
+import { autoSendText } from './autosend.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -31,6 +32,9 @@ const DEFAULTS = {
   // computer's), the Piper voice per language (null: the default), the system voice ('' by the
   // answer's language), the rate
   speech: { on: false, auto: true, engine: 'piper', piper: { de: null, en: null }, voice: '', rate: 1 },
+  // auto-send: a message ending with one of the phrases (commas between them) is sent after
+  // `seconds` without typing (autosend.js)
+  autoSend: { on: false, phrases: 'send it', seconds: 5 },
 };
 /** An answer's text (its Markdown), without the tool steps, questions and notes. */
 export const textOf = (m) => (m.blocks || []).filter((b) => b.kind === 'text' && b.text).map((b) => b.text).join('\n\n');
@@ -65,6 +69,7 @@ export class AI {
     // that are read as they come (new ones with Read aloud on, one whose 🔊 was clicked)
     this.live = new Set();
     this.settings.speech.piper = { ...DEFAULTS.speech.piper, ...(this.settings.speech.piper || {}) };
+    this.settings.autoSend = { ...DEFAULTS.autoSend, ...(this.settings.autoSend || {}) };
     this.tts = null; // the Piper voices (/api/tts/voices)
     this.piper = new PiperSynth({ onError: (e) => toast(`Read aloud (Piper): ${e.message}`, 'error', 6000) });
     this.speaker = new Speaker({ piper: this.piper, piperVoice: (lang) => this.piperVoice(lang), settings: () => this.settings.speech, onChange: () => this.speechChanged() });
@@ -103,9 +108,10 @@ export class AI {
     this.input = h('textarea', { class: 'ai-input', rows: 3, placeholder: 'Ask about the code, or what to change…  (⏎ send, ⇧⏎ new line)', spellcheck: 'false' });
     this.input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.sendFromInput(); }
+      if (e.key === 'Escape' && this.autoSendAt) { e.preventDefault(); this.cancelAutoSend(); return; }
       if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.editor.focus(); }
     });
-    this.input.addEventListener('input', () => this.autosize());
+    this.input.addEventListener('input', () => { this.autosize(); this.armAutoSend(); });
     this.ctxRow = h('div', { class: 'ai-ctx' });
     this.footRow = h('div', { class: 'ai-foot' });
     // the input's height: dragged at the line over it (kept; a double click: as tall as its text)
@@ -238,7 +244,51 @@ export class AI {
   }
 
   // ------------------------------------------------------------------ sending
+  // ------------------------------------------------------------------ auto-send
+  /** After each change of the input: a phrase at its end starts the countdown (again). */
+  armAutoSend() {
+    this.cancelAutoSend(false);
+    const a = this.settings.autoSend;
+    if (!a.on) return;
+    const msg = autoSendText(this.input.value, a.phrases);
+    if (!msg?.trim()) return this.drawAutoSend();
+    this.autoSendAt = Date.now() + Math.max(1, Number(a.seconds) || 5) * 1000;
+    const tick = () => {
+      if (!this.autoSendAt) return;
+      if (Date.now() >= this.autoSendAt) return this.fireAutoSend();
+      this.drawAutoSend();
+      this.autoSendTimer = setTimeout(tick, 200);
+    };
+    tick();
+  }
+  cancelAutoSend(draw = true) {
+    clearTimeout(this.autoSendTimer);
+    this.autoSendAt = null;
+    this.autoSendWaiting = false;
+    if (draw) this.drawAutoSend();
+  }
+  /** The time is up: send (the phrase left out); an answer still runs: once it is done. */
+  fireAutoSend() {
+    clearTimeout(this.autoSendTimer);
+    const msg = autoSendText(this.input.value, this.settings.autoSend.phrases);
+    if (!msg?.trim()) return this.cancelAutoSend();
+    if (this.busy()) { this.autoSendAt = Date.now(); this.autoSendWaiting = true; return this.drawAutoSend(); }
+    this.cancelAutoSend();
+    this.input.value = msg;
+    this.sendFromInput();
+  }
+  /** Next to ↑: "sends in 4 s" (a click, or Esc, cancels). */
+  drawAutoSend() {
+    const el = (this.autoSendEl ||= h('button', { class: 'ai-autosend', onclick: () => { this.cancelAutoSend(); this.input.focus(); } }));
+    el.hidden = !this.autoSendAt;
+    if (!this.autoSendAt) return;
+    el.textContent = this.autoSendWaiting ? 'sends when the answer is done' : `sends in ${Math.ceil((this.autoSendAt - Date.now()) / 1000)} s`;
+    el.title = 'Auto-send (⚙): Esc or a click cancels; typing starts it again';
+    if (!el.isConnected) this.drawFoot();
+  }
+
   async sendFromInput() {
+    this.cancelAutoSend();
     const text = this.input.value.trim();
     if (!text) return;
     if (this.busy()) return toast('Wait for the answer, or stop it (■)');
@@ -322,6 +372,7 @@ export class AI {
   }
   apply(c, m, ev) {
     applyEvent(m, ev, c);
+    if (ev.type === 'done' && this.autoSendWaiting) setTimeout(() => { if (this.autoSendWaiting && !this.busy()) this.fireAutoSend(); }, 0);
     this.readAloud(m);
     if (ev.type === 'permission' && ev.options?.length && (!this.isOpen() || c.id !== this.chatId || document.hidden))
       toast(`AI Chat asks: ${ev.tool ? ev.tool + ' — ' : ''}${ev.title || 'a permission'}`, 'info', 8000, { label: 'Show', run: () => { this.chatId = c.id; this.toggle(true); this.draw(); } });
@@ -644,7 +695,7 @@ export class AI {
       ? h('button', { class: 'ai-mute' + (sp.auto ? '' : ' muted'), title: sp.auto ? 'Read aloud: new answers are read (click: mute)' : 'Read aloud: muted (click: read new answers)', 'aria-pressed': String(!!sp.auto), onclick: () => this.toggleMute() })
       : null;
     if (speaker) speaker.innerHTML = sp.auto ? SPEAKER_ON : SPEAKER_OFF;
-    this.footRow.replaceChildren(...[mode, model, h('span', { class: 'spacer' }), speaker, send].filter(Boolean));
+    this.footRow.replaceChildren(...[mode, model, h('span', { class: 'spacer' }), this.autoSendEl, speaker, send].filter(Boolean));
   }
   modelMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -719,6 +770,7 @@ export class AI {
         h('label', {}, h('input', { type: 'checkbox', checked: !!s.ctx[k], onchange: (e) => { s.ctx[k] = e.target.checked; changed(); } }), label)))),
       row('Tool steps', h('div', { class: 'ai-radios' }, ...[['show', 'Show', 'Each tool call on a line of its own'], ['fold', 'Fold', 'One line per run of tool calls, opened on a click'], ['hide', 'Hide', 'Only the answers']].map(([v, label, title]) =>
         h('label', { class: 'ai-radio', title }, h('input', { type: 'radio', name: 'steps', checked: s.steps === v, onchange: () => this.setSteps(v) }), label)))),
+      ...this.autoSendFields(row),
       ...this.speechFields(row),
       row('Runs in', h('select', { onchange: (e) => { s.cwd = e.target.value; changed(); } },
         h('option', { value: 'root', selected: s.cwd === 'root' }, 'this folder'),
@@ -729,6 +781,18 @@ export class AI {
     el.replaceChildren(...fields.filter(Boolean));
   }
 
+  /** Settings › Auto-send: on, the phrases, the seconds. */
+  autoSendFields(row) {
+    const a = this.settings.autoSend;
+    const fields = [row('Auto-send', h('div', { class: 'ai-checks' },
+      h('label', { title: 'A message that ends with one of the phrases is sent after the seconds without typing (the phrase is left out): for dictating' },
+        h('input', { type: 'checkbox', checked: !!a.on, onchange: (e) => { a.on = e.target.checked; this.save(); this.armAutoSend(); this.drawSettings(); } }), 'On')))];
+    if (a.on) fields.push(row('Phrases',
+      h('input', { class: 'ai-autosend-phrases', value: a.phrases, placeholder: 'send it, abschicken', title: 'The message ends with one of these (commas between them): it is sent, without the phrase', spellcheck: 'false', onchange: (e) => { a.phrases = e.target.value; this.save(); this.armAutoSend(); } }),
+      h('input', { type: 'number', class: 'ai-autosend-secs', min: 1, max: 60, value: a.seconds, title: 'Seconds without typing', onchange: (e) => { a.seconds = Math.max(1, Math.min(60, Number(e.target.value) || 5)); this.save(); } }),
+      h('span', { class: 'muted' }, 's')));
+    return fields;
+  }
   /** Settings › Read aloud: new answers, the voice, the rate, a test. */
   speechFields(row) {
     if (!this.speaker.supported) return [];

@@ -404,6 +404,7 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-head .tw-actions { align-items: center; flex: 0 0 auto; }
 .cu-pie { display: inline-flex; align-items: center; padding: 2px 3px !important; }
 .cu-pie[hidden] { display: none; }
+.cu-pie .cu-count { margin-left: 4px; font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
 .cu-pie .cu-rest { fill: var(--bg-hover); }
 .cu-pie .cu-ring { fill: none; stroke: var(--fg-dim); stroke-width: 1; opacity: .7; }
 .cu-pie .cu-used, .cu-bar span { fill: var(--accent); background: var(--accent); }

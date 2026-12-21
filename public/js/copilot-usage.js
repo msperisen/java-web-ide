@@ -1,6 +1,8 @@
 // GitHub Copilot's usage in the AI Chat header, as github.com/settings/copilot/features shows it:
-// a small pie of the main quota (premium requests, else chat), hover: how much is used (x of y,
-// the percentage, when it resets), click: every quota, the reset date, Refresh, the GitHub page.
+// a small pie of the main quota (premium requests or AI credits, else chat), hover: how much is
+// used (x of y, the percentage, when it resets), click: every quota, the reset date, Refresh, the
+// GitHub page. Without a limit of your own (a company's pooled plan) there is no share to draw:
+// the ring has what you used beside it.
 // The numbers come from the server (/api/ai/copilot-usage: GitHub's /copilot_internal/user, with
 // gh's login or a token of Copilot's). When the server has no login that can read them, the pie
 // is grey while Copilot CLI is installed (hover: why; click: what the server tried), and not
@@ -14,6 +16,11 @@ const EVERY = 10 * 60000; // asked again this often (and after each answer of th
 
 const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString();
 const pct = (p) => `${p < 10 && p > 0 ? fmt(p) : Math.round(p)}%`;
+const plural = { credits: 'credit', requests: 'request', completions: 'completion' };
+const units = (n, unit) => (n === 1 ? plural[unit] || unit : unit);
+/** "236 of 300 credits"; without a limit: "236 credits used · no limit of your own (pooled)". */
+export const usedText = (q) => (!q.unlimited ? `${fmt(q.used)} of ${fmt(q.total)} ${units(q.total, q.unit)}`
+  : `${q.used == null ? '' : `${fmt(q.used)} ${units(q.used, q.unit)} used · `}no limit of your own (pooled)`);
 const level = (p) => (p >= 90 ? 'high' : p >= 75 ? 'mid' : 'low');
 function resetText(iso) {
   if (!iso) return null;
@@ -62,8 +69,9 @@ export class CopilotUsage {
     if (!q) return;
     this.el.className = `cu-pie ${level(q.percentUsed)}`;
     this.el.innerHTML = pie(q.percentUsed);
+    if (q.unlimited && q.used != null) this.el.append(h('span', { class: 'cu-count' }, `${fmt(q.used)} ${q.unit === 'credits' ? 'cr' : 'req'}`));
     const reset = resetText(this.data.resetDate);
-    this.el.title = `Copilot ${q.label.toLowerCase()}: ${pct(q.percentUsed)} used · ${fmt(q.used)} of ${fmt(q.total)}${reset ? `\nResets ${reset}` : ''}\n(click: details)`;
+    this.el.title = `Copilot ${q.label.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}: ${q.unlimited ? '' : `${pct(q.percentUsed)} used · `}${usedText(q)}${reset ? `\nResets ${reset}` : ''}\n(click: details)`;
   }
   toggleDetails() {
     if (this.pop) return this.closeDetails();
@@ -97,7 +105,7 @@ export class CopilotUsage {
     const reset = resetText(d.resetDate);
     const rows = d.quotas.map((q) => h('div', { class: `cu-q ${q.id === d.main ? 'main' : ''}` },
       h('div', { class: 'cu-q-head' }, h('span', {}, q.label),
-        h('span', { class: 'muted' }, q.unlimited ? 'unlimited' : !q.included ? 'not in your plan' : `${fmt(q.used)} of ${fmt(q.total)} · ${pct(q.percentUsed)}`)),
+        h('span', { class: 'muted' }, !q.included ? 'not in your plan' : q.unlimited ? (q.used ? `${fmt(q.used)} ${units(q.used, q.unit)} · no limit` : 'no limit') : `${usedText(q)} · ${pct(q.percentUsed)}`)),
       q.included && !q.unlimited ? h('div', { class: `cu-bar ${level(q.percentUsed)}` }, h('span', { style: { width: `${q.percentUsed}%` } })) : null,
       q.overage ? h('div', { class: 'muted' }, `${fmt(q.overage)} over the quota${q.overagePermitted ? ' (paid)' : ''}`) : null));
     this.pop.replaceChildren(

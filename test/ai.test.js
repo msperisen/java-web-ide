@@ -406,6 +406,16 @@ test('Copilot usage: the quotas from GitHub, the one to show, one not in the pla
   assert.equal(f.main, 'chat');
   assert.deepEqual([f.quotas[0].included, f.quotas[0].percentUsed], [false, 0]);
   assert.deepEqual([f.quotas[1].used, f.quotas[1].percentUsed], [50, 25]);
+  assert.deepEqual([p.label, p.unit, f.quotas[1].unit], ['Premium requests', 'requests', 'requests']);
+  // billed by tokens: credits (GitHub says so per quota, or for all)
+  const c = copilotQuotas({ token_based_billing: true, quota_snapshots: { premium_interactions: snap({ entitlement: 1500, remaining: 1000, percent_remaining: 66.7 }), completions: snap({ entitlement: 2000, remaining: 2000, percent_remaining: 100 }) } });
+  assert.deepEqual(c.quotas.map((q) => [q.label, q.unit]), [['AI credits', 'credits'], ['Code completions', 'completions']]);
+  // a company's pooled plan: no limit of your own, shown with what you used (null: not said)
+  const pooled = (o) => copilotQuotas({ quota_snapshots: { premium_interactions: snap({ unlimited: true, entitlement: 0, remaining: 0, percent_remaining: 100, token_based_billing: true, ...o }), chat: snap({ entitlement: 200, remaining: 150, percent_remaining: 75 }) } });
+  const w = pooled({ credits_used: 236.4 });
+  assert.deepEqual([w.main, w.quotas[0].used, w.quotas[0].unit, w.quotas[0].percentUsed], ['premium_interactions', 236.4, 'credits', 0]);
+  assert.equal(pooled({ credits_used: 0 }).quotas[0].used, 0);
+  assert.equal(pooled({}).quotas[0].used, null);
 });
 
 test('Copilot usage: a token in Copilot CLI’s or the editors’ files, under any key', async () => {

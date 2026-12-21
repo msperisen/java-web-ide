@@ -183,10 +183,12 @@ const modelCache = new Map();
 const QUOTA_LABELS = { premium_interactions: 'Premium requests', chat: 'Chat', completions: 'Code completions' };
 const QUOTA_ORDER = ['premium_interactions', 'chat', 'completions'];
 /**
- * Copilot's answer, for the page: {plan, sku, resetDate, quotas: [{id, label, used, total,
+ * Copilot's answer, for the page: {plan, sku, resetDate, quotas: [{id, label, unit, used, total,
  * remaining, percentUsed, unlimited, included (not: 0 of 0, not in the plan), overage,
- * overagePermitted}], main (the quota to show: the
- * first of premium, chat, completions that has a limit)}.
+ * overagePermitted}], main (the quota to show: the first of premium, chat, completions that is
+ * in the plan)}. unit: 'credits' where GitHub bills by tokens (AI credits), else 'requests'
+ * (completions: 'completions'). unlimited: no limit of your own (a company's plan: its pool);
+ * used is what you used of it, null when GitHub does not say.
  */
 export function copilotQuotas(d) {
   const snaps = d?.quota_snapshots || {};
@@ -195,11 +197,13 @@ export function copilotQuotas(d) {
     const q = snaps[id];
     const total = Number(q.entitlement ?? 0);
     const remaining = Number(q.remaining ?? q.quota_remaining ?? 0);
-    const used = q.credits_used != null && Number(q.credits_used) > 0 ? Number(q.credits_used) : Math.max(0, total - remaining);
+    const counted = q.credits_used != null && Number.isFinite(Number(q.credits_used)) ? Number(q.credits_used) : null;
+    const used = q.unlimited ? counted : counted > 0 ? counted : Math.max(0, total - remaining);
+    const unit = id === 'completions' ? 'completions' : q.token_based_billing ?? d.token_based_billing ? 'credits' : 'requests';
     const percentUsed = q.unlimited || !total ? 0 : q.percent_remaining != null ? Math.max(0, Math.min(100, 100 - Number(q.percent_remaining))) : total ? Math.min(100, (used / total) * 100) : 0;
-    return { id, label: QUOTA_LABELS[id] || id.replace(/_/g, ' '), used, total, remaining, percentUsed, unlimited: !!q.unlimited, included: !!q.unlimited || total > 0, overage: Number(q.overage_count || 0), overagePermitted: !!q.overage_permitted };
+    return { id, label: id === 'premium_interactions' && unit === 'credits' ? 'AI credits' : QUOTA_LABELS[id] || id.replace(/_/g, ' '), unit, used, total, remaining, percentUsed, unlimited: !!q.unlimited, included: !!q.unlimited || total > 0, overage: Number(q.overage_count || 0), overagePermitted: !!q.overage_permitted };
   });
-  const main = quotas.find((q) => !q.unlimited && q.total > 0) || null;
+  const main = quotas.find((q) => q.included) || null;
   return { plan: d?.copilot_plan || null, sku: d?.access_type_sku || null, resetDate: d?.quota_reset_date_utc || d?.quota_reset_date || null, quotas, main: main?.id || null };
 }
 const COPILOT_URL = 'https://api.github.com/copilot_internal/user';

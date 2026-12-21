@@ -239,8 +239,10 @@ need credentials that work without a prompt (SSH agent, credential helper).
 right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in the code.
 
 - **GitHub Copilot usage**: a small pie in the chat's header shows how much of Copilot's main
-  quota is used (premium requests, or chat on a free plan; orange from 75 %, red from 90 %);
-  hovering shows the percentage, *x of y* and when it resets, a click every quota with a link to
+  quota is used (premium requests or, where GitHub bills by tokens, AI credits; chat on a free
+  plan; orange from 75 %, red from 90 %). On a plan without a limit of your own (a company's
+  pool) the pie stays empty and what you used stands beside it (*236 cr*). Hovering shows the
+  percentage, *x of y* and when it resets, a click every quota with a link to
   github.com/settings/copilot/features. It is read from GitHub's `/copilot_internal/user` (the
   endpoint Copilot's editors use, not GitHub's documented API), every 10 minutes and after each
   answer, with the first login of the server that works: gh (`gh api`), else
@@ -810,7 +812,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/git/{commit,rollback,checkout,fetch,pull,push}` | `{repo, message, paths, amend}` · `{repo, paths}` · `{repo, ref \| create, base}` · `{repo}` · `{repo, how}` · `{repo}` | |
 | `POST /api/git/worktree/{add,remove}` | `{repo, dir, branch, newBranch, base}` · `{repo, dir}` | |
 | `GET /api/ai/harnesses` | | the harnesses: installed or not, thinking levels, model suggestions |
-| `GET /api/ai/copilot-usage` | `fresh=1`: ask GitHub now (else at most once a minute) | Copilot's quotas: used, total, percentage, the reset date, the one to show |
+| `GET /api/ai/copilot-usage` | `fresh=1`: ask GitHub now (else at most once a minute) | Copilot's quotas: used, total, unit, percentage, the reset date, the one to show |
 | `POST /api/ai/run` · `POST /api/ai/stop` · `GET /api/ai/run?id=` | `{harness, model, thinking, mode, session, text, context, cwd}` · `{run}` | `{run, session}`, its events as `ai` messages on the socket · stopped · its events so far |
 | `POST /api/ai/args` · `GET /api/ai/command?harness=&mode=&model=&thinking=` | `{harness, extraArgs, modeArgs: {default, ask, agent}}` (lists or command lines) · | saved in ai.json (400: an argument the IDE sets) · `{bin, args, line}` a message's command line |
 | `POST /api/ai/permission` | `{run, question, answer}` (an option's id, `chat`, or `null`: cancel) | `{ok}`; the answer as a `permission` event of the run (409: answered already) |

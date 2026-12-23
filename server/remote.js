@@ -1,6 +1,7 @@
 // Attaching the debugger to programs the IDE did not start: a JVM at a host and port, or the
 // pods of a workload in a cluster (server/kube.js forwards their debug port to this machine).
-// Nothing is changed there: when the debug port is not on, the page shows what to add.
+// Attaching changes nothing there; the debug option is turned on and off apart from it
+// (server/kube-debug.js).
 //
 // A configuration, kept in the browser with the run configurations:
 //   {kind: 'remote', name, host, port, suspend}
@@ -87,6 +88,9 @@ export async function attach(config, { debug, kube, javaHome }) {
   // a ready one first: with one pod, the one that gets requests
   pods.sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
   const problems = [];
+  // while the workload's pods are being replaced, those of before have no debug port
+  const ready = pods.filter((p) => p.containers.some((k) => k.jdwp));
+  if (ready.length && ready.length < pods.length) { problems.push(`${pods.length - ready.length} pod(s) run without debugging still: not attached`); pods = ready; }
   if (c.pods === 'one') pods = pods.slice(0, 1);
   else if (pods.length > MAX_PODS) { problems.push(`${pods.length} pods run: attached to the first ${MAX_PODS}`); pods = pods.slice(0, MAX_PODS); }
   const sessions = [];

@@ -1,6 +1,7 @@
 // The cluster, for attaching the debugger to a pod: read with `kubectl` and the person's
-// kubeconfig (its sign-in too), never changed. The only thing started is `kubectl port-forward`,
-// on 127.0.0.1 of this machine, for as long as a debug session lasts.
+// kubeconfig (its sign-in too). `kubectl port-forward` runs on 127.0.0.1 of this machine for as
+// long as a debug session lasts. The one change made there, only when the person applies it, is a
+// workload's debug option, on and off again (debugOption, planned in server/kube-debug.js).
 //
 // Every call names its context, and only contexts the person allowed for debugging are asked
 // (settings `debug.contexts`): a kubeconfig may also hold clusters where nobody should attach a
@@ -8,6 +9,7 @@
 
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { mapsOf, optionsOf, notesOf, managerOf, planOn, planOff } from './kube-debug.js';
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 const NAME = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
@@ -101,6 +103,7 @@ export function workloadsOf(list) {
     kind: String(o.kind || '').toLowerCase(), name: o.metadata?.name, labels: o.metadata?.labels || {},
     replicas: o.spec?.replicas ?? 1, ready: o.status?.readyReplicas || 0,
     selector: selectorText(o.spec?.selector), containers: debugSetup(o.spec?.template?.spec),
+    turnedOn: Object.keys(notesOf(o)), managedBy: managerOf(o),
   }));
 }
 /** Pods from kubectl's list: {name, ready, running, terminating, status, started, containers (as they are in the pod itself)}. */
@@ -143,6 +146,15 @@ export function createKube({ settings = () => ({}), env = process.env } = {}) {
     });
   }
   const json = async (args, o) => { const text = await run([...args, '-o', 'json'], o); try { return JSON.parse(text); } catch { throw bad('kubectl did not answer with JSON', 502); } };
+  /** The config maps a workload's containers have their environment from: {name: {data} | {error} | null}. */
+  async function mapsFor(c, ns, o) {
+    const names = [...new Set((o.spec?.template?.spec?.containers || []).flatMap(mapsOf))];
+    return Object.fromEntries(await Promise.all(names.map(async (n) => {
+      try { return [n, { data: (await json([...at(c, ns), 'get', 'configmap', kubeName(n, 'config map')])).data || {} }]; }
+      catch (e) { return [n, /not ?found/i.test(e.message) ? null : { error: e.message }]; }
+    })));
+  }
+  const raw = (c, ns, kind, name) => { if (!KINDS[kind]) throw bad('a deployment or a stateful set'); return json([...at(c, ns), 'get', kind, kubeName(name, 'workload')]); };
   const at = (c, ns) => [`--context=${ctx(c)}`, ...(ns ? [`--namespace=${kubeName(ns, 'namespace')}`] : [])];
 
   return {
@@ -158,8 +170,34 @@ export function createKube({ settings = () => ({}), env = process.env } = {}) {
     },
     async workloads(c, ns) { return workloadsOf(await json([...at(c, ns), 'get', 'deployments,statefulsets'])); },
     async workload(c, ns, kind, name) {
-      if (!KINDS[kind]) throw bad('a deployment or a stateful set');
-      return workloadsOf({ items: [await json([...at(c, ns), 'get', kind, kubeName(name, 'workload')])] })[0];
+      return workloadsOf({ items: [await raw(c, ns, kind, name)] })[0];
+    },
+    /** A workload with its config maps read: `inherited` JVM options, debugging turned on there. */
+    async workloadFully(c, ns, kind, name) {
+      const o = await raw(c, ns, kind, name);
+      const maps = await mapsFor(c, ns, o);
+      const w = workloadsOf({ items: [o] })[0];
+      const specs = o.spec?.template?.spec?.containers || [];
+      w.containers = w.containers.map((k, i) => {
+        const x = optionsOf(specs[i], maps);
+        const jdwp = k.jdwp || x.jdwp;
+        return { ...k, jdwp, inherited: x.inherited, unknown: jdwp ? [] : x.unread };
+      });
+      return w;
+    },
+    /**
+     * Turns a container's debug option on or off: {was, value, from, warnings, applied}. Without
+     * `expect` nothing is changed, only planned; with it (the value the person saw) it is applied,
+     * unless the plan is another one by now.
+     */
+    async debugOption(c, ns, kind, name, { container, port, on, expect }) {
+      const o = await raw(c, ns, kind, name);
+      const maps = await mapsFor(c, ns, o);
+      const { patch, ...plan } = on ? planOn(o, container, port, maps) : planOff(o, container, maps);
+      if (expect === undefined) return { ...plan, applied: false };
+      if (expect !== plan.value) throw bad(`${name} changed meanwhile: look at it again`, 409);
+      await run([...at(c, ns), 'patch', kind, kubeName(name, 'workload'), '--type=strategic', `--patch=${JSON.stringify(patch)}`, '-o', 'name']);
+      return { ...plan, applied: true };
     },
     async pods(c, ns, selector) {
       if (!selector) return []; // all of the namespace's would be wrong

@@ -288,6 +288,7 @@ export class Debugger {
   }
   // ------------------------------------------------------------------ the window
   draw() {
+    this.ide.runs?.drawBar(); // its ■ detaches, too
     const v = this.view;
     if (!v) return;
     const k = (this.skel ||= this.skeleton());
@@ -318,7 +319,7 @@ export class Debugger {
         ...this.threads.filter((t) => t.group !== 'system').map((t) => h('option', { value: t.id, selected: t.id === s.stoppedAt.threadId }, t.name + (t.status === 'running' ? '' : ` (${t.status})`)))) : null,
       ...(stopped ? this.frames.map((f, i) => h('div', { class: 'tree-row dbg-frame' + (i === this.frame ? ' selected' : '') + (f.path ? ' mine' : ''), title: f.className, onclick: () => this.selectFrame(i) },
         h('span', { class: 'label' }, `${simple(f.className).replace(/\$\$Lambda.*$/, '$$Lambda')}.${f.method}`), h('span', { class: 'hint' }, f.line > 0 ? `${f.sourceName || ''}:${f.line}` : '')))
-        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? (s.remote ? 'Attaching…' : 'Waiting for the program to start…') : 'Running. It stops at a breakpoint (click just right of the line numbers).') : 'Debug an application (🐞 in the Run window, Debug above a main) or a test (Debug above it).')])].filter(Boolean));
+        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? (s.remote ? 'Attaching…' : 'Waiting for the program to start…') : 'Running. It stops at a breakpoint (click just right of the line numbers).') : 'Debug an application (🐞 in the toolbar, Debug above a main) or a test (Debug above it).')])].filter(Boolean));
     // variables
     k.vars.replaceChildren(...(stopped ? (this.vars ? this.vars.map((n) => this.varNode(n, 0)) : [h('div', { class: 'mvn-note muted' }, 'Loading…')]) : []));
     // watches

@@ -1,6 +1,6 @@
 // Attach: the forms of the run configurations for programs the IDE does not start (a remote JVM,
 // the pods of a workload), and what such a program needs for it. The server attaches
-// (server/remote.js); nothing is changed in a cluster, the forms only show what to add.
+// (server/remote.js). A workload's debug option is changed only by its Apply and Remove.
 
 import { api } from './api.js';
 import { h, toast, copyText, contextMenu } from './util.js';
@@ -32,7 +32,7 @@ export function addMenu(e, add) {
   ]);
 }
 
-const helpBox = (title, items) => h('details', { class: 'rem-help', open: true }, h('summary', {}, title),
+const helpBox = (title, items, open = true) => h('details', { class: 'rem-help', open }, h('summary', {}, title),
   ...items.map((x) => h('div', { class: 'rem-item' },
     h('div', { class: 'rem-item-head' }, h('b', {}, x.title), h('span', { class: 'spacer' }), h('button', { class: 'mvn-btn small', type: 'button', title: 'Copy', onclick: async (e) => { const b = e.currentTarget; if (await copyText(x.text)) { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); } } }, 'Copy')),
     h('pre', {}, x.text), x.note ? h('small', { class: 'muted' }, x.note) : null)));
@@ -81,7 +81,7 @@ export class RemoteForm {
     if (!w) return this.help.replaceChildren();
     const k = this.container;
     const off = !k?.jdwp;
-    this.help.replaceChildren(off ? helpBox('Turn debugging on', podHelp({ context: c.context, namespace: c.namespace, workload: c.workload, port: c.port }, k)) : '');
+    this.help.replaceChildren(off && this.pods ? helpBox('By hand instead', podHelp({ context: c.context, namespace: c.namespace, workload: c.workload, port: c.port }, k), false) : '');
   }
 
   // ------------------------------------------------------------------ pods
@@ -98,6 +98,7 @@ export class RemoteForm {
       const r = await api.get(url);
       if (seq !== this.seq || !this.alive) return false;
       this[key] = r[key];
+      if (key === 'pods') this.last = r.workload;
       this.busy = null;
       return r;
     } catch (e) {
@@ -145,7 +146,59 @@ export class RemoteForm {
   }
   async loadPods() {
     const c = this.c;
-    if (await this.load('pods', '/api/debug/kube/pods?' + this.q({ context: c.context, namespace: c.namespace, kind: c.workload.kind, name: c.workload.name }), 'pods')) this.draw();
+    if (await this.load('pods', '/api/debug/kube/pods?' + this.q({ context: c.context, namespace: c.namespace, kind: c.workload.kind, name: c.workload.name }), 'pods')) { this.full(); this.draw(); this.follow(); }
+  }
+  /** The chosen workload as it was read last, with its config maps (`last`, from the pods' answer). */
+  full() {
+    const w = this.last;
+    const i = (this.workloads || []).findIndex((x) => w && x.kind === w.kind && x.name === w.name);
+    if (i < 0) return;
+    const old = this.workloads[i];
+    this.workloads[i] = { ...old, ...w, containers: w.containers.map((k) => { const was = old.containers.find((o) => o.container === k.container); return { ...k, sameCommit: was?.image === k.image ? was.sameCommit : null }; }) };
+  }
+  /** Running pods that were started before the workload's options changed last. */
+  outdated() {
+    const k = this.container;
+    if (!k) return [];
+    return (this.pods || []).filter((p) => p.running && !p.terminating && (p.containers.find((o) => o.container === k.container)?.javaToolOptions ?? null) !== k.javaToolOptions);
+  }
+  /** After a change: looks at the pods until they are the new ones (5 minutes at most). */
+  follow(until = Date.now() + 300000) {
+    clearTimeout(this.timer);
+    const w = this.workload;
+    if (!w || Date.now() > until || (!this.outdated().length && !(this.applied && w.ready < w.replicas))) { this.applied = false; return; }
+    const at = this.seq;
+    this.timer = setTimeout(async () => {
+      if (!this.alive || at !== this.seq) return;
+      const c = this.c;
+      let r; try { r = await api.get('/api/debug/kube/pods?' + this.q({ context: c.context, namespace: c.namespace, kind: c.workload.kind, name: c.workload.name })); } catch { r = null; }
+      if (!this.alive || at !== this.seq) return;
+      if (r) { this.pods = r.pods; this.last = r.workload; this.full(); if (!this.el.contains(document.activeElement)) this.draw(); }
+      this.follow(until);
+    }, 3000);
+  }
+  /** The debug option of the workload, on or off: shown first, then applied. */
+  async setOption(on) {
+    const c = this.c, k = this.container;
+    if (this.applying) return;
+    this.applying = true;
+    this.draw();
+    const body = { context: c.context, namespace: c.namespace, workload: c.workload, container: k.container, port: c.port, on };
+    try {
+      const plan = await api.post('/api/debug/kube/option', body);
+      const w = this.workload;
+      const restarts = plan.gone ? 'It was taken away already; only the IDE’s note is removed. No pod restarts.' : `${w.replicas} pod${w.replicas === 1 ? '' : 's'} of ${w.name} restart${w.replicas === 1 ? 's' : ''}, for everyone who uses it.`;
+      const value = plan.value === null ? (plan.gone ? null : `The entry is removed${plan.from ? `; ${plan.from} counts again` : ''}.`) : `JAVA_TOOL_OPTIONS will be:\n${plan.value}${on && plan.from ? `\n(with the options of ${plan.from}, which is not changed)` : ''}`;
+      const text = [`${on ? 'Turn debugging on' : 'Remove the debug option'} in ${c.context}?`, `${c.namespace}/${c.workload.name}, container ${k.container}`, value, restarts,
+        w.managedBy ? `${w.managedBy} deploys it and may take this change back.` : null, ...(plan.warnings || [])].filter(Boolean).join('\n\n');
+      if (!confirm(text)) return;
+      await api.post('/api/debug/kube/option', { ...body, expect: plan.value });
+      this.applied = true;
+      toast(on ? 'Debugging is on: the pods start again' : 'The debug option is removed');
+    } catch (e) { toast(e.message, 'error', 12000); } finally {
+      this.applying = false;
+      if (this.alive && this.c.workload) { if (this.applied) this.loadPods(); else this.draw(); }
+    }
   }
   async allow(allow) {
     if (allow && !confirm(`Allow debugging in ${this.c.context}?\n\nOnly for a development cluster: a debugger can read and change everything in the program, and a request stops at your breakpoints. Colleagues use the same pods.`)) return;
@@ -205,12 +258,21 @@ export class RemoteForm {
       notes.push(['ok', `Debugging is on${j.port ? `: port ${j.port}` : ''} (${j.from}).`]);
       if (j.suspend) notes.push(['warn', 'suspend=y: this program waits at every start until a debugger attaches.']);
       if (/^(\*|0\.0\.0\.0)$/.test(j.host)) notes.push(['warn', `The debug port listens on ${j.host}: every program in the cluster that reaches the pod can run code in it. address=127.0.0.1:${j.port} is enough for the IDE.`]);
-    } else if (k?.unknown.length) notes.push(['warn', `Debugging is not on in the workload itself; it may come from ${k.unknown.join(', ')}, which the IDE does not read.`]);
-    else notes.push(['warn', 'Debugging is not on in this workload: it needs the option below first.']);
-    // pods still running with an older template than the workload's
-    if (j && up.length && up.some((p) => !p.containers.find((o) => o.container === k.container)?.jdwp)) notes.push(['warn', 'Some pods still run without it (from before the change).']);
+    } else if (this.pods) notes.push(['warn', 'Debugging is off: apply the debug option first.']);
+    if (!j && k?.unknown.length) notes.push(['warn', `Not read: ${k.unknown.join(', ')}. JVM options may come from there too.`]);
+    if (this.pods && k && !j) {
+      const had = k.javaToolOptions ?? k.inherited?.value;
+      if (had) notes.push(['ok', `Its options stay: ${had}${k.javaToolOptions == null ? ` (${k.inherited.from})` : ''}`]);
+    }
+    const old = this.outdated().length;
+    if (old) notes.push(['warn', `Pods are starting again: ${old} of ${up.length} still run${old === 1 ? 's' : ''} from before the change.`]);
     if (this.pods && !up.length) notes.push(['warn', 'No pod runs now.']);
     if (k?.image) notes.push(k.sameCommit === true ? ['ok', `Its image is built from your commit (${k.image}).`] : ['warn', `${k.sameCommit === false ? 'Its image is from another commit than yours' : 'Its image may not be your code'}: breakpoints then sit on the wrong lines (${k.image}).`]);
+    const mine = w.turnedOn?.includes(k?.container);
+    if (this.pods && k && (mine || !j)) {
+      rows.push(h('div', { class: 'rem-note' }, h('div', {}, mine ? 'The IDE turned debugging on here. Remove takes only the debug option away; the pods start again.' : 'Adds the debug option to the options this container has. The config map stays as it is; the pods start again.'),
+        h('button', { class: mine ? 'secondary' : 'primary', type: 'button', disabled: this.applying, onclick: () => this.setOption(!mine) }, mine ? 'Remove Debug Option' : 'Apply Debug Option')));
+    }
     rows.push(h('div', { class: 'rem-notes' }, ...notes.map(([cls, text]) => h('div', { class: cls }, text))));
     return rows;
   }

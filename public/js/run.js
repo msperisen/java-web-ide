@@ -148,26 +148,44 @@ export class Runs {
 
   // ------------------------------------------------------------------ the window
   draw() {
+    this.drawBar();
     const v = this.view;
     if (!v) return;
     const k = (this.skel ||= this.skeleton());
     if (!v.contains(k.root)) v.replaceChildren(k.root);
+    const running = [...this.runs.values()].filter((r) => r.status === 'running').length;
+    k.head.replaceChildren(h('b', {}, 'Runs'), h('span', { class: 'muted' }, running ? `${running} running` : ''));
+    const list = [...this.runs.values()].reverse();
+    k.list.replaceChildren(...(list.length ? list.map((r) => this.runRow(r)) : [h('div', { class: 'mvn-empty muted' }, 'Nothing has run yet. ▶ Run above a main method or a Spring Boot application, or a configuration in the toolbar.')]));
+    this.drawOutput();
+  }
+  /** The toolbar's part: the configuration, ▶, 🐞 and ■. */
+  drawBar() {
+    const bar = document.getElementById('runbar');
+    if (!bar) return;
     const configs = this.configs;
     const cur = this.selected;
-    k.head.replaceChildren(...[
-      h('select', { class: 'run-config', title: 'Run configuration', onchange: (e) => { if (e.target.value === '\u0000edit') { this.editConfigs(); this.draw(); return; } this.selected = e.target.value; this.draw(); } },
-        ...configs.map((c) => h('option', { value: c.name, selected: cur?.name === c.name }, c.name)),
-        !configs.length ? h('option', { value: '' }, 'No configurations') : null,
+    if (!configs.length) return bar.replaceChildren(h('button', { class: 'tb-btn', title: 'Run configurations: applications, remote JVMs, Kubernetes pods', onclick: () => this.editConfigs() }, 'Add Configuration…'));
+    const remote = isRemote(cur);
+    const active = this.active();
+    const options = (list) => list.map((c) => h('option', { value: c.name, selected: cur?.name === c.name }, c.name));
+    const apps = configs.filter((c) => !isRemote(c)), others = configs.filter(isRemote);
+    bar.replaceChildren(
+      h('select', { title: 'Run configuration', onchange: (e) => { if (e.target.value === '\u0000edit') { this.drawBar(); return this.editConfigs(); } this.selected = e.target.value; this.drawBar(); } },
+        ...(apps.length && others.length ? [h('optgroup', { label: 'Applications' }, ...options(apps)), h('optgroup', { label: 'Attach' }, ...options(others))] : options(configs)),
         h('option', { value: '\u0000edit' }, 'Edit Configurations…')),
-      isRemote(cur) ? null : h('button', { class: 'mvn-btn', title: 'Run the configuration', disabled: !cur, onclick: () => this.runSelected(false) }, '▶ Run'),
-      isRemote(cur) ? h('button', { class: 'mvn-btn', title: 'Attach the debugger to the program: it runs elsewhere already', onclick: () => this.runSelected(true) }, '🐞 Attach')
-        : h('button', { class: 'mvn-btn', title: 'Debug the configuration: breakpoints stop it', disabled: !cur, onclick: () => this.runSelected(true) }, '🐞 Debug'),
-      h('button', { class: 'mvn-btn', title: 'Run configurations: main class, arguments, JVM options, environment, Spring profiles', onclick: () => this.editConfigs() }, 'Edit…'),
-      h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, [...this.runs.values()].filter((r) => r.status === 'running').length ? `${[...this.runs.values()].filter((r) => r.status === 'running').length} running` : '')].filter(Boolean));
-    const list = [...this.runs.values()].reverse();
-    k.list.replaceChildren(...(list.length ? list.map((r) => this.runRow(r)) : [h('div', { class: 'mvn-empty muted' }, 'Nothing has run yet. ▶ Run above a main method or a Spring Boot application, or pick a configuration above.')]));
-    this.drawOutput();
+      h('button', { class: 'tb-btn run-go', title: remote ? 'It runs elsewhere already: attach with 🐞' : `Run ${cur.name}`, disabled: remote, onclick: () => this.runSelected(false) }, '▶'),
+      h('button', { class: 'tb-btn', title: remote ? `Attach the debugger to ${cur.name}` : `Debug ${cur.name}`, onclick: () => this.runSelected(true) }, '🐞'),
+      h('button', { class: 'tb-btn run-stop', title: active.length ? active.map((a) => a.label).join('\n') : 'Nothing runs', disabled: !active.length, onclick: (e) => { if (active.length === 1) return active[0].run(); const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, active); } }, '■'));
+  }
+  /** What ■ can end: runs, and programs the debugger is attached to. */
+  active() {
+    const attached = [...(this.ide.debugger?.sessions.values() || [])].filter((s) => s.remote);
+    return [
+      ...[...this.runs.values()].filter((r) => r.status === 'running').map((r) => ({ label: `Stop ${r.name}`, run: () => this.stop(r.id) })),
+      ...attached.map((s) => ({ label: `Detach from ${s.label}`, run: () => this.ide.debugger.detach([s]) })),
+      attached.length > 1 && { label: 'Detach from all', run: () => this.ide.debugger.detach(attached) },
+    ].filter(Boolean);
   }
   skeleton() {
     const head = h('div', { class: 'mvn-head' });
@@ -255,7 +273,7 @@ export class Runs {
     const drawList = () => {
       left.replaceChildren(
         h('div', { class: 'runcfg-tools' },
-          h('button', { class: 'mvn-btn small', title: 'Add a configuration', onclick: (e) => addMenu(e, (kind) => { if (kind) { cur = newRemote(kind); cur.name = uniq(cur.name); list.push(cur); drawList(); drawForm(); return; } const m = mains.find((x) => !list.some((c) => c.mainClass === x.className)) || mains[0]; cur = { name: uniq(m ? m.simpleName : 'Application'), mainClass: m?.className || '', module: m?.module || null, args: '', vmArgs: '', env: '', profiles: '' }; list.push(cur); drawList(); drawForm(); }) }, '+'),
+          h('button', { class: 'mvn-btn small', title: 'Add a configuration', onclick: (e) => addMenu(e, (kind) => { if (kind) { cur = newRemote(kind); cur.name = uniq(cur.name); list.push(cur); drawList(); drawForm(); return; } const m = mains.find((x) => !list.some((c) => c.mainClass === x.className)) || mains[0]; cur = { name: uniq(m ? m.simpleName : 'Application'), mainClass: m?.className || '', module: m?.module || null, args: '', vmArgs: '', env: '', profiles: '' }; list.push(cur); drawList(); drawForm(); }) }, '+ Add'),
           h('button', { class: 'mvn-btn small', title: 'Copy the configuration', disabled: !cur, onclick: () => { cur = { ...cur, name: uniq(cur.name) }; list.push(cur); drawList(); drawForm(); } }, '⧉'),
           h('button', { class: 'mvn-btn small', title: 'Remove the configuration', disabled: !cur, onclick: () => { list = list.filter((c) => c !== cur); cur = list[0] || null; drawList(); drawForm(); } }, '−')),
         ...list.map((c) => h('div', { class: 'row' + (c === cur ? ' selected' : ''), onclick: () => { cur = c; drawList(); drawForm(); } }, h('span', { class: 'label' }, c.name || '(no name)'), isRemote(c) ? h('span', { class: 'hint' }, c.kind === 'pod' ? ' pods' : ' remote') : null)));

@@ -615,8 +615,13 @@ app.get('/api/debug/kube/workloads', route(async (req) => {
   return { workloads, names };
 }));
 app.get('/api/debug/kube/pods', route(async (req) => {
-  const w = await kube.workload(req.query.context, req.query.namespace, req.query.kind, req.query.name);
-  return { pods: await kube.pods(req.query.context, req.query.namespace, w.selector) };
+  const w = await kube.workloadFully(req.query.context, req.query.namespace, req.query.kind, req.query.name);
+  return { workload: w, pods: await kube.pods(req.query.context, req.query.namespace, w.selector) };
+}));
+// a workload's debug option, on or off: planned, or with `expect` applied (it starts the pods again)
+app.post('/api/debug/kube/option', route((req) => {
+  const { context, namespace, workload, container, port, on, expect } = req.body || {};
+  return kube.debugOption(context, namespace, workload?.kind, workload?.name, { container, port, on: !!on, expect });
 }));
 app.post('/api/debug/stop', route((req) => { debug.stop(String(req.body?.session || ''), { terminate: !!req.body?.terminate }); return { ok: true }; }));
 app.post('/api/debug/:cmd', route((req) => { const b = req.body || {}; return debug.command(String(b.session || ''), req.params.cmd, b.args || {}); }));

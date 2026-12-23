@@ -543,7 +543,7 @@ the same format), read while the build runs: those written by this run only.
 **Run applications** – the *Run* tool window (at the bottom) runs the project's applications: a
 Spring Boot application or any class with a `main` (Java or Groovy). ▶ *Run* and *Debug* above
 every `main` and `@SpringBootApplication` start one; the first time a *run configuration* is made
-for it. *Edit Configurations…* (in the window, or the commands) sets its main class (the ones
+for it. The toolbar has the configurations with ▶, 🐞 and ■; *Edit Configurations…* (there, or in the commands) sets its main class (the ones
 found under `src/main` are offered), its module, program arguments, JVM options, environment
 (`NAME=value OTHER="two words"`) and Spring profiles (`-Dspring.profiles.active`); they are kept
 per project in this browser. A run has two steps: Maven compiles the module with the modules it
@@ -577,23 +577,30 @@ each waits on a port of its own and gets a debug session of its own (Gradle:
   the mouse on a name in the code shows its value.
 - **Stepping**: ▶ Resume (F9), Step Over (F8), Step Into (F7), Step Out (⇧F8), ⏸ Pause, ■ Stop.
   Steps do not stop in the JDK or Groovy's runtime, nor in a lambda's generated class.
-- **Remote JVM** (*Edit…* → ＋ → *Remote JVM*): attaches to a program that runs already, at a
+- **Remote JVM** (the toolbar's configurations → *Edit Configurations…* → *+ Add* → *Remote JVM*): attaches to a program that runs already, at a
   host and port. The dialog shows the JVM option it needs, for `java`, Docker and a remote
   machine (through an SSH tunnel), to copy. Keep the debug port on `127.0.0.1`: it has no
   password, and whoever reaches it can run code in the program. ■ detaches; the program goes on
   and is never ended from here. Only the thread at a breakpoint stops (a server goes on answering
   its health checks); several stopped threads are shown one after the other. *The whole program
   stops* can be chosen instead. ⏸ Pause works only then.
-- **Kubernetes pods** (＋ → *Kubernetes pods*): attaches to one or all running pods of a
+- **Kubernetes pods** (*+ Add* → *Kubernetes pods*): attaches to one or all running pods of a
   deployment or stateful set, through `kubectl port-forward`, one session each. It needs
   `kubectl` and a kubeconfig on the IDE's machine (not the browser's). Choose the context, once
   *Allow Debugging Here* (for development clusters only; no context is allowed at first) and the
   namespace; the IDE proposes the workload (★) by comparing its name, labels and image with the
   project's artifact ids, `spring.application.name` and folder. It says whether debugging is on
-  there and, if not, what to add to the manifest or Helm values. **It changes nothing in the
-  cluster**: it only reads and forwards ports. It warns when the image was not built from your
+  there. *Apply Debug Option* turns it on, *Remove Debug Option* off again; both show the change
+  and ask first, and the pods start again. The container gets a `JAVA_TOOL_OPTIONS` entry of its
+  own with the options it has already – those of a config map (`envFrom`) are copied into it,
+  since an entry replaces them – plus the debug option. The config map is never changed. Remove
+  takes only the debug option away: the entry goes when it was made for it (the config map
+  counts again), and options added meanwhile stay. What was there before is noted on the
+  workload (annotation `java-web-ide/debug`). Secrets are not read; the IDE says so when one may
+  hold options. Applying needs the right to patch the workload and read its config maps;
+  attaching itself changes nothing in the cluster. It warns when the image was not built from your
   commit (recognized by a commit hash in the tag): breakpoints may then sit on the wrong lines.
-  Not yet: scaling to one pod or turning debugging on from the IDE. `kubectl` and `kubeconfig`
+  Not yet: scaling to one pod. `kubectl` and `kubeconfig`
   can be set in `settings.json` (`debug`).
 - Not yet: conditional breakpoints, hit counts, expressions beyond names and fields (calls,
   arithmetic), exception breakpoints, changing code in the running program. The debugger
@@ -811,6 +818,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET/POST /api/debug/breakpoints` | `{path, lines}` | all breakpoints and sessions · a file's breakpoints (to every session) |
 | `POST /api/debug/{continue,next,stepIn,stepOut,pause,threads,stack,scopes,variables,evaluate}` · `/api/debug/stop` | `{session, args}` · `{session, terminate}` | the adapter's answer; events (`stopped`, `continued`, `breakpoints`, `session`) come as `debug` messages |
 | `POST /api/debug/attach` | `{config}`: `{kind: 'remote', name, host, port, suspend}` or `{kind: 'pod', name, context, namespace, workload: {kind, name}, container, port, pods: 'all' \| 'one', suspend}` (`suspend`: `thread`, `all`) | `{sessions, problems}` |
+| `POST /api/debug/kube/option` | `{context, namespace, workload, container, port, on, expect?}`: planned only, or with `expect` (the planned value) applied | `{was, value, from, warnings, applied}` |
 | `GET /api/debug/kube/{contexts,namespaces,workloads,pods}` · `POST /api/debug/kube/allow` | `context`, `namespace`, `kind`, `name` · `{context, allow}` | read with `kubectl`; only contexts allowed for debugging answer (403) |
 | `GET /api/lsp/file?path=` | | a file the language server points to outside the project (cafebabe's cache only) |
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |

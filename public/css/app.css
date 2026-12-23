@@ -851,8 +851,15 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 .runcfg-field input { width: 100%; }
 .runcfg-field small { grid-column: 2; font-size: 11px; }
 .runcfg-field select { width: 100%; }
+#runbar { display: flex; align-items: center; gap: 2px; }
+#runbar select { max-width: 200px; height: 26px; margin-right: 4px; }
+#runbar button:disabled { opacity: .4; }
+#runbar .run-go:not(:disabled) { color: #6aab73; }
+#runbar .run-stop:not(:disabled) { color: #db5c5c; }
 .rem-with { display: flex; gap: 6px; }
 .rem-note { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; font-size: 12px; background: var(--bg-hover); border-left: 3px solid var(--border); }
+.rem-note button.primary, .rem-note button.secondary { padding: 4px 12px; border-radius: 5px; white-space: nowrap; border: 1px solid var(--border); }
+.rem-note button.primary { background: var(--accent, #3574f0); border-color: transparent; color: #fff; }
 .rem-note > div { flex: 1; overflow-wrap: anywhere; }
 .rem-note.warn { border-left-color: #d29922; }
 .rem-note.err { border-left-color: var(--err); }

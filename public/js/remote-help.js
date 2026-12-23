@@ -24,17 +24,20 @@ export function jvmHelp({ host = 'localhost', port = 5005 } = {}) {
  * {container, javaToolOptions, unknown} (server/kube.js debugSetup).
  */
 export function podHelp({ context, namespace, workload, port = 5005 }, container) {
-  const had = container?.javaToolOptions;
+  const explicit = container?.javaToolOptions;
+  // an entry of the container replaces the config map's value: it needs those options too
+  // (`$(` would be a reference to a variable in an entry)
+  const had = explicit || container?.inherited?.value.replace(/\$\(/g, '$$$$(');
   const value = [had, jdwpOption(port)].filter(Boolean).join(' ');
-  const from = container?.unknown?.includes('JAVA_TOOL_OPTIONS');
+  const from = (container?.unknown || []).join(', ');
   const target = `kubectl --context=${sh(context)} --namespace=${namespace} set env ${workload.kind}/${workload.name}${container ? ` --containers=${container.container}` : ''}`;
   const out = [{
     title: 'In the manifest or the Helm values', text: `env:\n  - name: JAVA_TOOL_OPTIONS\n    value: ${yaml(value)}`,
-    note: from ? 'JAVA_TOOL_OPTIONS comes from a config map or a secret here: add the option to its value there.' : `${had ? 'With the options it has already. ' : ''}Left on in the dev values, there is nothing to change or undo for a debug session. The port listens inside the pod only.`,
+    note: from ? `JAVA_TOOL_OPTIONS may come from ${from}, which the IDE did not read: an entry here replaces it, so its options have to be added.` : `${had ? 'With the options it has already. ' : ''}The port listens inside the pod only.`,
   }];
   if (!from) {
     out.push({ title: 'Or once, by hand', text: `${target} JAVA_TOOL_OPTIONS=${sh(value)}`, note: 'This starts the pods again. A deployment by Helm, Argo CD or Flux may take it back.' });
-    out.push({ title: 'And to undo it', text: `${target} ${had ? `JAVA_TOOL_OPTIONS=${sh(had)}` : 'JAVA_TOOL_OPTIONS-'}` });
+    out.push({ title: 'And to undo it', text: `${target} ${explicit ? `JAVA_TOOL_OPTIONS=${sh(explicit)}` : 'JAVA_TOOL_OPTIONS-'}`, note: explicit ? null : 'Takes the entry away; what a config map sets counts again.' });
   }
   return out;
 }

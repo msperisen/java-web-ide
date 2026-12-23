@@ -73,7 +73,10 @@ test('the help: options kept, quoted, undone', () => {
   assert.deepEqual(said, ['--context=dev', '--namespace=shop', 'set', 'env', 'deployment/orders', '--containers=app', `JAVA_TOOL_OPTIONS=-Dx="it's" ${jdwpOption(5005)}`]);
   assert.match(undo.text, /JAVA_TOOL_OPTIONS='-Dx=/);
   assert.match(podHelp(at, { container: 'app', javaToolOptions: null, unknown: [] })[2].text, / JAVA_TOOL_OPTIONS-$/);
-  assert.equal(podHelp(at, { container: 'app', javaToolOptions: null, unknown: ['JAVA_TOOL_OPTIONS'] }).length, 1, 'from a config map: no command that would hide it');
+  assert.equal(podHelp(at, { container: 'app', javaToolOptions: null, unknown: ['config map x'] }).length, 1, 'not read: no command that would hide its options');
+  const inherited = podHelp(at, { container: 'app', javaToolOptions: null, inherited: { value: '-Xmx1g -Da=$(B)' }, unknown: [] });
+  assert.ok(inherited[1].text.includes("'-Xmx1g -Da=$$(B) -agentlib"), inherited[1].text);
+  assert.match(inherited[2].text, /JAVA_TOOL_OPTIONS-$/);
 });
 
 const hasJdk = (() => { try { execFileSync('javac', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();

@@ -39,6 +39,12 @@ export const DEFAULTS = {
     gradle: '', // a Gradle folder or program; empty: the build's gradlew, gradle on the PATH, ~/.gradle/wrapper's
     gradleArgs: '', // more arguments for every Gradle run (--offline, -Pprofile=dev, …)
   },
+  // attaching to pods (server/kube.js); contexts are allowed in the Run Configurations dialog
+  debug: {
+    contexts: '', // the kubeconfig's contexts allowed for debugging, one per line; empty: none
+    kubectl: '', // the program; empty: kubectl on the PATH
+    kubeconfig: '', // empty: kubectl's own ($KUBECONFIG, ~/.kube/config)
+  },
 };
 
 export const settingsFile = () => process.env.JAVA_IDE_SETTINGS || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'java-web-ide', 'settings.json');

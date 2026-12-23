@@ -8,6 +8,10 @@
 // in Groovy (closures, Spock features are classes of their own, compiled from the same file).
 // While the program is stopped every thread is (suspend policy "all"): the IDE shows the stack
 // and the variables of the thread that stopped; continuing or stepping resumes them all.
+//
+// A program that runs elsewhere (attach with suspend: "thread") stops only the thread that hit a
+// breakpoint: a server keeps answering its health checks and everyone else. Threads that hit one
+// while another is shown wait, suspended, and are shown one after the other.
 
 import com.sun.jdi.*;
 import com.sun.jdi.connect.*;
@@ -33,6 +37,13 @@ public class IdeDebugger {
     volatile ThreadReference stopped; // the thread the program stopped in (null: running)
     final Map<Integer, Object> refs = new HashMap<>(); // variables' children, while stopped
     int nextRef = 1;
+    boolean threadOnly; // stop only the thread that hit the breakpoint
+    boolean remote; // not started by the IDE: maybe running already
+    volatile boolean heldAtStart; // it waited for us (suspend=y)
+    final Deque<ThreadReference> waiting = new ArrayDeque<>(); // stopped at a breakpoint while another is shown
+    final Timer timer = new Timer("waiting", true);
+
+    int policy() { return threadOnly ? EventRequest.SUSPEND_EVENT_THREAD : EventRequest.SUSPEND_ALL; }
 
     static class FileBps {
         String file, pkg, sourceName;
@@ -89,10 +100,13 @@ public class IdeDebugger {
     Map<String, Object> handle(Map<String, Object> r) throws Exception {
         String cmd = str(r, "cmd");
         switch (cmd) {
-            case "attach": return attach(str(r, "host"), num(r, "port"), num(r, "timeout"));
+            case "attach":
+                threadOnly = "thread".equals(str(r, "suspend"));
+                remote = Boolean.TRUE.equals(r.get("remote"));
+                return attach(str(r, "host"), num(r, "port"), num(r, "timeout"));
             case "setBreakpoints": return setBreakpoints(r);
-            case "resume": resume(); return null;
-            case "continue": resume(); return null;
+            case "resume": if (!remote) resume(); else if (heldAtStart) { vm.resume(); event("continued"); } return null;
+            case "continue": choose(r); resume(); return null;
             case "next": step(StepRequest.STEP_OVER, r); return null;
             case "stepIn": step(StepRequest.STEP_INTO, r); return null;
             case "stepOut": step(StepRequest.STEP_OUT, r); return null;
@@ -116,13 +130,27 @@ public class IdeDebugger {
         long until = System.currentTimeMillis() + Math.max(1000, timeout);
         IOException last = null;
         while (System.currentTimeMillis() < until) {
-            try { vm = c.attach(a); break; } catch (IOException e) { last = e; Thread.sleep(200); }
+            try { vm = remote ? within(until - System.currentTimeMillis(), () -> c.attach(a)) : c.attach(a); break; } catch (IOException e) { last = e; Thread.sleep(200); }
         }
         if (vm == null) throw last != null ? last : new IOException("no JVM to attach to");
         Thread t = new Thread(this::events, "events");
         t.setDaemon(true);
         t.start();
         return map("vm", vm.name() + " " + vm.version());
+    }
+
+    /**
+     * Attaches within a time: something else may listen there, or a forward to nothing, and the
+     * connector waits for the handshake without an end (its timeout is for connecting only).
+     */
+    static VirtualMachine within(long ms, java.util.concurrent.Callable<VirtualMachine> attach) throws Exception {
+        var job = new java.util.concurrent.FutureTask<>(attach);
+        Thread t = new Thread(job, "attach");
+        t.setDaemon(true);
+        t.start();
+        try { return job.get(Math.max(500, ms), java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (java.util.concurrent.TimeoutException e) { throw new IOException("something listens there, but it does not answer as a JVM's debug port"); }
+        catch (java.util.concurrent.ExecutionException e) { if (e.getCause() instanceof Exception x) throw x; throw e; }
     }
 
     /** All breakpoints of a file, replacing its earlier ones. Answers which lines are verified. */
@@ -172,7 +200,7 @@ public class IdeDebugger {
             for (Location l : locs) {
                 if (b.requests.stream().anyMatch(q -> q.location().equals(l))) continue;
                 BreakpointRequest q = vm.eventRequestManager().createBreakpointRequest(l);
-                q.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+                q.setSuspendPolicy(policy());
                 q.enable();
                 b.requests.add(q);
                 if (!b.verified) { b.verified = true; changed = true; }
@@ -182,24 +210,66 @@ public class IdeDebugger {
     }
 
     void resume() {
+        if (threadOnly) {
+            ThreadReference t = stopped;
+            if (t == null) return;
+            clearStopped();
+            event("continued");
+            t.resume();
+            showWaiting();
+            return;
+        }
         clearStopped();
         vm.resume();
         event("continued");
     }
+    /** The page looks at a thread that waits: it goes on, and the one shown before waits instead. */
+    synchronized void choose(Map<String, Object> r) {
+        if (!threadOnly || !(r.get("threadId") instanceof Number id)) return;
+        for (ThreadReference t : waiting) if (t.uniqueID() == id.longValue()) {
+            waiting.remove(t);
+            if (stopped != null) waiting.addFirst(stopped);
+            stopped = t;
+            return;
+        }
+    }
+    /** The next thread that stopped at a breakpoint while another was shown. */
+    void showWaiting() {
+        ThreadReference t;
+        synchronized (this) { if (stopped != null || (t = waiting.poll()) == null) return; stopped = t; }
+        stopped(t, "breakpoint");
+    }
+    /** A thread stopped by itself (threadOnly): shown, or it waits while another one is. */
+    void hit(ThreadReference t, String reason) {
+        synchronized (this) {
+            if (threadOnly && stopped != null && !stopped.equals(t)) { waiting.add(t); return; }
+            stopped = t;
+        }
+        stopped(t, reason);
+    }
     void step(int depth, Map<String, Object> r) {
+        choose(r);
         ThreadReference t = thread(r);
         EventRequestManager erm = vm.eventRequestManager();
         for (StepRequest s : new ArrayList<>(erm.stepRequests())) if (s.thread().equals(t)) erm.deleteEventRequest(s);
         StepRequest s = erm.createStepRequest(t, StepRequest.STEP_LINE, depth);
         for (String x : STEP_EXCLUDES) s.addClassExclusionFilter(x);
         s.addCountFilter(1);
-        s.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        s.setSuspendPolicy(policy());
         s.enable();
         clearStopped();
+        if (threadOnly) {
+            event("continued");
+            t.resume();
+            // a step may never end (the thread went back to its pool): the waiting ones show then
+            timer.schedule(new TimerTask() { public void run() { safe(IdeDebugger.this::showWaiting); } }, 2000);
+            return;
+        }
         vm.resume();
         event("continued");
     }
     void pause() {
+        if (threadOnly) throw new IllegalStateException("only threads at a breakpoint stop here: Pause would stop the whole program");
         vm.suspend();
         ThreadReference t = vm.allThreads().stream().filter(x -> x.name().equals("main")).findFirst()
             .orElse(vm.allThreads().stream().filter(x -> x.threadGroup() == null || !"system".equals(x.threadGroup().name())).findFirst().orElse(vm.allThreads().get(0)));
@@ -213,7 +283,11 @@ public class IdeDebugger {
 
     Map<String, Object> threads() {
         List<Object> out = new ArrayList<>();
-        for (ThreadReference t : vm.allThreads()) {
+        List<ThreadReference> all;
+        // the others run on: only the stopped ones have a stack to show
+        if (threadOnly) synchronized (this) { all = new ArrayList<>(waiting); if (stopped != null) all.add(0, stopped); }
+        else all = vm.allThreads();
+        for (ThreadReference t : all) {
             String group;
             try { group = t.threadGroup() == null ? "" : t.threadGroup().name(); } catch (Exception e) { group = ""; }
             out.add(map("id", t.uniqueID(), "name", t.name(), "group", group, "status", status(t), "current", t.equals(stopped)));
@@ -485,6 +559,10 @@ public class IdeDebugger {
         Object id = r.get("threadId");
         if (id == null) { if (stopped == null) throw new IllegalStateException("the program is running"); return stopped; }
         long want = ((Number) id).longValue();
+        synchronized (this) {
+            if (stopped != null && stopped.uniqueID() == want) return stopped;
+            for (ThreadReference t : waiting) if (t.uniqueID() == want) return t;
+        }
         for (ThreadReference t : vm.allThreads()) if (t.uniqueID() == want) return t;
         throw new IllegalArgumentException("no thread " + want);
     }
@@ -501,7 +579,7 @@ public class IdeDebugger {
                         for (FileBps f : bps.values()) if (matches(f, cp.referenceType())) place(f, cp.referenceType());
                     } else if (e instanceof BreakpointEvent b) {
                         deleteSteps(b.thread());
-                        stopped(b.thread(), "breakpoint");
+                        hit(b.thread(), "breakpoint");
                         resume = false;
                     } else if (e instanceof StepEvent s) {
                         StepRequest req = (StepRequest) s.request();
@@ -511,13 +589,14 @@ public class IdeDebugger {
                             StepRequest again = vm.eventRequestManager().createStepRequest(s.thread(), StepRequest.STEP_LINE, req.depth() == StepRequest.STEP_INTO ? StepRequest.STEP_INTO : StepRequest.STEP_OUT);
                             for (String x : STEP_EXCLUDES) again.addClassExclusionFilter(x);
                             again.addCountFilter(1);
-                            again.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+                            again.setSuspendPolicy(policy());
                             again.enable();
                             continue;
                         }
-                        stopped(s.thread(), "step");
+                        hit(s.thread(), "step");
                         resume = false;
                     } else if (e instanceof VMStartEvent) {
+                        heldAtStart = set.suspendPolicy() == EventRequest.SUSPEND_ALL;
                         resume = false; // started suspended (suspend=y): the IDE resumes it once breakpoints are set
                     } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {
                         event("terminated");

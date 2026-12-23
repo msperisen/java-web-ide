@@ -850,6 +850,23 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 .runcfg-field { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 2px 10px; }
 .runcfg-field input { width: 100%; }
 .runcfg-field small { grid-column: 2; font-size: 11px; }
+.runcfg-field select { width: 100%; }
+.rem-with { display: flex; gap: 6px; }
+.rem-note { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; font-size: 12px; background: var(--bg-hover); border-left: 3px solid var(--border); }
+.rem-note > div { flex: 1; overflow-wrap: anywhere; }
+.rem-note.warn { border-left-color: #d29922; }
+.rem-note.err { border-left-color: var(--err); }
+.rem-notes { display: flex; flex-direction: column; gap: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.rem-notes > div::before { display: inline-block; width: 16px; }
+.rem-notes .ok::before { content: "✓"; color: #6aab73; }
+.rem-notes .warn::before { content: "!"; color: #d29922; font-weight: 700; }
+.rem-help summary { cursor: pointer; font-weight: 600; margin: 4px 0; }
+.rem-item { margin: 8px 0; }
+.rem-item-head { display: flex; align-items: center; font-size: 12px; }
+.rem-item pre { margin: 3px 0; padding: 6px 8px; border-radius: 5px; background: var(--bg-hover); font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.rem-item small { font-size: 11px; }
+.dbg-where { margin-left: 8px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--border); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dbg-where.cluster { border-color: #d29922; color: #d29922; }
 
 /* ---------------------------------------------------------------- Debug (debug.js) */
 .dbg-body > .dbg-pane { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }

@@ -82,7 +82,9 @@ export class Debugger {
       case 'stopped': {
         const s = this.sessions.get(ev.session);
         if (s) { s.status = 'stopped'; s.stoppedAt = ev; }
-        // another session's stop takes over the window
+        // another session's stop takes over the window, but not from one of several pods that is
+        // being looked at: the list of sessions says that this one stopped
+        if (s?.remote && ev.session !== this.cur && this.isStopped) { this.draw(); break; }
         this.cur = ev.session;
         this.afterStop();
         break;
@@ -98,16 +100,20 @@ export class Debugger {
   async afterStop() {
     const s = this.session;
     if (!s?.stoppedAt) return;
+    const at = s.stoppedAt;
     this.frame = 0;
     try {
       const [st, th] = await Promise.all([this.cmd('stack', { threadId: s.stoppedAt.threadId }), this.cmd('threads')]);
+      if (!this.shows(at)) return; // it went on meanwhile, or another session is shown
       this.frames = st.frames;
       this.threads = th.threads;
-    } catch (e) { this.frames = []; toast(e.message, 'error'); }
+    } catch (e) { if (!this.shows(at)) return; this.frames = []; toast(e.message, 'error'); }
     this.ide.bottom.show('debug');
     window.focus();
     await this.selectFrame(0, { reveal: true });
   }
+  /** Whether a stop is still the one shown (answers come later than the next stop, or session). */
+  shows(at) { return !!at && this.session?.stoppedAt === at; }
   clearStop() {
     this.frames = [];
     this.threads = [];
@@ -122,14 +128,17 @@ export class Debugger {
     this.vars = null;
     this.draw();
     if (!f) return;
+    const at = this.session?.stoppedAt;
     if (reveal) {
-      if (f.path && f.line > 0) { await this.ide.editors.open(f.path, { line: f.line, noHistory: false }); this.showLine(f.path, f.line); }
+      if (f.path && f.line > 0) { await this.ide.editors.open(f.path, { line: f.line, noHistory: false }); if (!this.shows(at)) return; this.showLine(f.path, f.line); }
       else { this.showLine(null); }
     }
     try {
-      const sc = await this.cmd('scopes', { threadId: this.session.stoppedAt.threadId, frame: i });
-      this.vars = await this.children(sc.ref, '');
-    } catch (e) { this.vars = [{ name: '', value: e.message, type: '' }]; }
+      const sc = await this.cmd('scopes', { threadId: at.threadId, frame: i });
+      const vars = this.shows(at) ? await this.children(sc.ref, '') : null;
+      if (!this.shows(at) || this.frame !== i) return;
+      this.vars = vars;
+    } catch (e) { if (!this.shows(at)) return; this.vars = [{ name: '', value: e.message, type: '' }]; }
     await this.evalWatches();
     this.draw();
   }
@@ -156,7 +165,7 @@ export class Debugger {
     const s = this.session;
     if (!s) return toast('Nothing is being debugged');
     if (cmd !== 'pause' && s.status !== 'stopped') return;
-    try { await this.cmd(cmd, cmd === 'continue' || cmd === 'pause' ? {} : { threadId: s.stoppedAt.threadId }); } catch (e) { toast(e.message, 'error'); }
+    try { await this.cmd(cmd, cmd === 'pause' ? {} : { threadId: s.stoppedAt.threadId }); } catch (e) { toast(e.message, 'error'); }
   }
   resume() { return this.go('continue'); }
   stepOver() { return this.go('next'); }
@@ -167,10 +176,16 @@ export class Debugger {
   async stopSession() {
     const s = this.session;
     if (!s) return;
+    if (s.remote) return this.detach([s]);
     const run = this.ide.runs?.runs.get(s.id);
     if (run && run.status === 'running') return this.ide.runs.stop(s.id);
     if (s.id.startsWith('test-')) return this.ide.build.stop();
     try { await api.post('/api/debug/stop', { session: s.id, terminate: true }); } catch (e) { toast(e.message, 'error'); }
+  }
+
+  /** Leaves programs that run elsewhere: they go on. */
+  async detach(list) {
+    for (const s of list) try { await api.post('/api/debug/stop', { session: s.id }); } catch (e) { toast(e.message, 'error'); }
   }
 
   // ------------------------------------------------------------------ breakpoints in the editor
@@ -281,26 +296,29 @@ export class Debugger {
     const stopped = s?.status === 'stopped';
     const btn = (label, title, run, enabled) => h('button', { class: 'mvn-btn dbg-btn', title, disabled: !enabled, onclick: run }, label);
     const where = stopped && s.stoppedAt?.location ? `${s.stoppedAt.location.sourceName || s.stoppedAt.location.className}:${s.stoppedAt.location.line}` : '';
-    k.head.replaceChildren(
+    const remotes = [...this.sessions.values()].filter((x) => x.remote);
+    k.head.replaceChildren(...[
       this.sessions.size > 1
-        ? h('select', { class: 'run-config', onchange: (e) => { this.cur = e.target.value; this.clearStop(); if (this.isStopped) this.afterStop(); } }, ...[...this.sessions.values()].map((x) => h('option', { value: x.id, selected: x.id === this.cur }, x.label)))
+        ? h('select', { class: 'run-config', onchange: (e) => { this.cur = e.target.value; this.clearStop(); if (this.isStopped) this.afterStop(); } }, ...[...this.sessions.values()].map((x) => h('option', { value: x.id, selected: x.id === this.cur }, x.label + (x.status === 'stopped' && x.id !== this.cur ? ' (stopped)' : ''))))
         : h('b', {}, s ? s.label : 'Debug'),
-      h('span', { class: 'muted' }, !s ? ' nothing is being debugged' : s.status === 'attaching' ? ' waiting for the program…' : stopped ? ` stopped ${STOPPED_LABEL[s.stoppedAt?.reason] || ''} · ${s.stoppedAt?.threadName || ''}${where ? ' · ' + where : ''}` : ' running'),
+      h('span', { class: 'muted' }, !s ? ' nothing is being debugged' : s.status === 'attaching' ? (s.remote ? ' attaching…' : ' waiting for the program…') : stopped ? ` stopped ${STOPPED_LABEL[s.stoppedAt?.reason] || ''} · ${s.stoppedAt?.threadName || ''}${where ? ' · ' + where : ''}` : ' running'),
+      s?.remote ? h('span', { class: 'dbg-where' + (s.remote.context ? ' cluster' : ''), title: s.remote.context ? 'A shared cluster: requests of others stop at your breakpoints too' : 'A program the IDE did not start' }, s.remote.context ? `${s.remote.context} · ${s.remote.where}` : s.remote.where) : null,
       h('span', { class: 'spacer' }),
       btn('▶', 'Resume (F9)', () => this.resume(), stopped),
-      btn('⏸', 'Pause', () => this.pause(), s && s.status === 'running'),
+      btn('⏸', s?.suspend === 'thread' ? 'Pause: not here, it would stop the whole program' : 'Pause', () => this.pause(), s && s.status === 'running' && s.suspend !== 'thread'),
       btn('↷', 'Step Over (F8)', () => this.stepOver(), stopped),
       btn('↓', 'Step Into (F7)', () => this.stepInto(), stopped),
       btn('↑', 'Step Out (⇧F8)', () => this.stepOut(), stopped),
-      btn('■', 'Stop the program', () => this.stopSession(), !!s),
-      h('button', { class: 'mvn-btn', title: 'The program’s output', disabled: !s, onclick: () => this.ide.bottom.show(s?.id.startsWith('test-') ? 'maven' : 'run') }, 'Output'));
+      btn('■', s?.remote ? 'Detach: the program goes on' : 'Stop the program', () => this.stopSession(), !!s),
+      remotes.length > 1 ? h('button', { class: 'mvn-btn', title: 'Leave all programs the debugger is attached to: they go on', onclick: () => this.detach(remotes) }, 'Detach All') : null,
+      h('button', { class: 'mvn-btn', title: 'The program’s output', disabled: !s || !!s.remote, onclick: () => this.ide.bottom.show(s?.id.startsWith('test-') ? 'maven' : 'run') }, 'Output')].filter(Boolean));
     // frames
-    k.frames.replaceChildren(
+    k.frames.replaceChildren(...[
       stopped && this.threads.length > 1 ? h('select', { class: 'dbg-thread', title: 'Thread', onchange: (e) => this.showThread(Number(e.target.value)) },
         ...this.threads.filter((t) => t.group !== 'system').map((t) => h('option', { value: t.id, selected: t.id === s.stoppedAt.threadId }, t.name + (t.status === 'running' ? '' : ` (${t.status})`)))) : null,
       ...(stopped ? this.frames.map((f, i) => h('div', { class: 'tree-row dbg-frame' + (i === this.frame ? ' selected' : '') + (f.path ? ' mine' : ''), title: f.className, onclick: () => this.selectFrame(i) },
         h('span', { class: 'label' }, `${simple(f.className).replace(/\$\$Lambda.*$/, '$$Lambda')}.${f.method}`), h('span', { class: 'hint' }, f.line > 0 ? `${f.sourceName || ''}:${f.line}` : '')))
-        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? 'Waiting for the program to start…' : 'Running. It stops at a breakpoint (click just right of the line numbers).') : 'Debug an application (🐞 in the Run window, Debug above a main) or a test (Debug above it).')]));
+        : [h('div', { class: 'mvn-note muted' }, s ? (s.status === 'attaching' ? (s.remote ? 'Attaching…' : 'Waiting for the program to start…') : 'Running. It stops at a breakpoint (click just right of the line numbers).') : 'Debug an application (🐞 in the Run window, Debug above a main) or a test (Debug above it).')])].filter(Boolean));
     // variables
     k.vars.replaceChildren(...(stopped ? (this.vars ? this.vars.map((n) => this.varNode(n, 0)) : [h('div', { class: 'mvn-note muted' }, 'Loading…')]) : []));
     // watches
@@ -355,7 +373,10 @@ export class Debugger {
     if (!s?.stoppedAt) return;
     try {
       s.stoppedAt = { ...s.stoppedAt, threadId, threadName: this.threads.find((t) => t.id === threadId)?.name };
-      this.frames = (await this.cmd('stack', { threadId })).frames;
+      const at = s.stoppedAt;
+      const { frames } = await this.cmd('stack', { threadId });
+      if (!this.shows(at)) return;
+      this.frames = frames;
     } catch (e) { this.frames = []; toast(e.message, 'error'); }
     this.selectFrame(0);
   }

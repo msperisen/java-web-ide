@@ -3,10 +3,12 @@
 // profiles), kept per project in this browser. The Run window (bottom) lists the runs – several
 // can run at once – with their output; ▶ Run and Debug above every `main` and every
 // @SpringBootApplication class start one (a configuration is made for it the first time).
+// A configuration may also be a program that runs elsewhere, to attach to (remote.js).
 
 import { api } from './api.js';
 import { h, toast, localGet, localSet, splitter, contextMenu } from './util.js';
 import { logFind } from './log-find.js';
+import { isRemote, newRemote, remoteProblem, attachTo, addMenu, RemoteForm } from './remote.js';
 
 const ICON = { running: '●', exited: '✓', failed: '✗', stopped: '■' };
 
@@ -74,6 +76,12 @@ export class Runs {
   // ------------------------------------------------------------------ running
   async start(config, debug = false) {
     if (!config) return this.editConfigs();
+    if (isRemote(config)) {
+      const problem = remoteProblem(config);
+      if (problem) { toast(`${config.name}: ${problem}`, 'error'); return this.editConfigs(config.name); }
+      try { await attachTo(config); this.ide.bottom.show('debug'); } catch (e) { toast(e.message, 'error', 12000); }
+      return;
+    }
     try {
       await api.post('/api/run/start', { config, debug, options: this.ide.build.runOptions() });
       this.ide.bottom.show(debug ? 'debug' : 'run');
@@ -146,16 +154,17 @@ export class Runs {
     if (!v.contains(k.root)) v.replaceChildren(k.root);
     const configs = this.configs;
     const cur = this.selected;
-    k.head.replaceChildren(
+    k.head.replaceChildren(...[
       h('select', { class: 'run-config', title: 'Run configuration', onchange: (e) => { if (e.target.value === '\u0000edit') { this.editConfigs(); this.draw(); return; } this.selected = e.target.value; this.draw(); } },
         ...configs.map((c) => h('option', { value: c.name, selected: cur?.name === c.name }, c.name)),
         !configs.length ? h('option', { value: '' }, 'No configurations') : null,
         h('option', { value: '\u0000edit' }, 'Edit Configurations…')),
-      h('button', { class: 'mvn-btn', title: 'Run the configuration', disabled: !cur, onclick: () => this.runSelected(false) }, '▶ Run'),
-      h('button', { class: 'mvn-btn', title: 'Debug the configuration: breakpoints stop it', disabled: !cur, onclick: () => this.runSelected(true) }, '🐞 Debug'),
+      isRemote(cur) ? null : h('button', { class: 'mvn-btn', title: 'Run the configuration', disabled: !cur, onclick: () => this.runSelected(false) }, '▶ Run'),
+      isRemote(cur) ? h('button', { class: 'mvn-btn', title: 'Attach the debugger to the program: it runs elsewhere already', onclick: () => this.runSelected(true) }, '🐞 Attach')
+        : h('button', { class: 'mvn-btn', title: 'Debug the configuration: breakpoints stop it', disabled: !cur, onclick: () => this.runSelected(true) }, '🐞 Debug'),
       h('button', { class: 'mvn-btn', title: 'Run configurations: main class, arguments, JVM options, environment, Spring profiles', onclick: () => this.editConfigs() }, 'Edit…'),
       h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, [...this.runs.values()].filter((r) => r.status === 'running').length ? `${[...this.runs.values()].filter((r) => r.status === 'running').length} running` : ''));
+      h('span', { class: 'muted' }, [...this.runs.values()].filter((r) => r.status === 'running').length ? `${[...this.runs.values()].filter((r) => r.status === 'running').length} running` : '')].filter(Boolean));
     const list = [...this.runs.values()].reverse();
     k.list.replaceChildren(...(list.length ? list.map((r) => this.runRow(r)) : [h('div', { class: 'mvn-empty muted' }, 'Nothing has run yet. ▶ Run above a main method or a Spring Boot application, or pick a configuration above.')]));
     this.drawOutput();
@@ -225,7 +234,13 @@ export class Runs {
       if (attrs.cls) inp.classList.add(attrs.cls);
       return h('label', { class: 'runcfg-field' }, h('span', {}, label), inp, hint ? h('small', { class: 'muted' }, hint) : null);
     };
+    const runBtn = h('button', { class: 'secondary', onclick: () => { if (save() && cur) this.start(cur, false); } }, '▶ Run');
+    const debugBtn = h('button', { class: 'secondary', onclick: () => { if (save() && cur) this.start(cur, true); } }, '🐞 Debug');
     const drawForm = () => {
+      runBtn.hidden = isRemote(cur);
+      debugBtn.textContent = isRemote(cur) ? '🐞 Attach' : '🐞 Debug';
+      form.rem = null; // a remote form's late answers are not this one's
+      if (isRemote(cur)) { new RemoteForm(form, cur, drawList); return; }
       if (!cur) { form.replaceChildren(h('div', { class: 'muted' }, mains.length ? 'Add a configuration with +.' : 'No main classes or Spring Boot applications found under src/main.')); return; }
       form.replaceChildren(
         field('Name', 'name'),
@@ -240,17 +255,17 @@ export class Runs {
     const drawList = () => {
       left.replaceChildren(
         h('div', { class: 'runcfg-tools' },
-          h('button', { class: 'mvn-btn small', title: 'Add a configuration', onclick: () => { const m = mains.find((x) => !list.some((c) => c.mainClass === x.className)) || mains[0]; cur = { name: uniq(m ? m.simpleName : 'Application'), mainClass: m?.className || '', module: m?.module || null, args: '', vmArgs: '', env: '', profiles: '' }; list.push(cur); drawList(); drawForm(); } }, '+'),
+          h('button', { class: 'mvn-btn small', title: 'Add a configuration', onclick: (e) => addMenu(e, (kind) => { if (kind) { cur = newRemote(kind); cur.name = uniq(cur.name); list.push(cur); drawList(); drawForm(); return; } const m = mains.find((x) => !list.some((c) => c.mainClass === x.className)) || mains[0]; cur = { name: uniq(m ? m.simpleName : 'Application'), mainClass: m?.className || '', module: m?.module || null, args: '', vmArgs: '', env: '', profiles: '' }; list.push(cur); drawList(); drawForm(); }) }, '+'),
           h('button', { class: 'mvn-btn small', title: 'Copy the configuration', disabled: !cur, onclick: () => { cur = { ...cur, name: uniq(cur.name) }; list.push(cur); drawList(); drawForm(); } }, '⧉'),
           h('button', { class: 'mvn-btn small', title: 'Remove the configuration', disabled: !cur, onclick: () => { list = list.filter((c) => c !== cur); cur = list[0] || null; drawList(); drawForm(); } }, '−')),
-        ...list.map((c) => h('div', { class: 'row' + (c === cur ? ' selected' : ''), onclick: () => { cur = c; drawList(); drawForm(); } }, h('span', { class: 'label' }, c.name || '(no name)'))));
+        ...list.map((c) => h('div', { class: 'row' + (c === cur ? ' selected' : ''), onclick: () => { cur = c; drawList(); drawForm(); } }, h('span', { class: 'label' }, c.name || '(no name)'), isRemote(c) ? h('span', { class: 'hint' }, c.kind === 'pod' ? ' pods' : ' remote') : null)));
     };
     const uniq = (base) => { const names = new Set(list.map((c) => c.name)); let n = base; for (let i = 2; names.has(n); i++) n = `${base} (${i})`; return n; };
     const save = () => {
       const names = new Set();
       for (const c of list) {
         if (!c.name || names.has(c.name)) { toast(`Two configurations are called “${c.name}”: names must differ`, 'error'); return false; }
-        if (!/^[\w$]+(\.[\w$]+)*$/.test(c.mainClass || '')) { toast(`${c.name}: which class runs? (e.g. com.acme.App)`, 'error'); return false; }
+        if (!isRemote(c) && !/^[\w$]+(\.[\w$]+)*$/.test(c.mainClass || '')) { toast(`${c.name}: which class runs? (e.g. com.acme.App)`, 'error'); return false; }
         names.add(c.name);
       }
       this.configs = list;
@@ -266,8 +281,7 @@ export class Runs {
       h('div', { class: 'runcfg-body' }, left, form),
       h('div', { class: 'dlg-foot' }, h('span', { class: 'muted' }, 'Kept for this project in this browser.'), h('span', { class: 'spacer' }),
         h('button', { class: 'secondary', onclick: () => d.close() }, 'Cancel'),
-        h('button', { class: 'secondary', onclick: () => { if (save() && cur) this.start(cur, true); } }, '🐞 Debug'),
-        h('button', { class: 'secondary', onclick: () => { if (save() && cur) this.start(cur, false); } }, '▶ Run'),
+        debugBtn, runBtn,
         h('button', { class: 'primary', onclick: save }, 'OK')));
     d.open(dlg);
     d.movable?.(dlg, 'runConfigDialog');

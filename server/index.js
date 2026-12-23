@@ -32,6 +32,8 @@ import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './mave
 import { gradleBuilds, gradleRootOf, findGradle, gradleVersion, listTasks } from './gradle.js';
 import { Runner, mainClasses } from './run.js';
 import { Debugger, freePort } from './debug.js';
+import { createKube, contextName } from './kube.js';
+import * as Remote from './remote.js';
 import * as Self from './self.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -590,6 +592,32 @@ app.post('/api/debug/breakpoints', route((req) => {
   if (!rel || rel.startsWith('/') || rel.includes('..')) throw httpError(400, 'a file of the project');
   return debug.setBreakpoints(rel, Array.isArray(req.body?.lines) ? req.body.lines.slice(0, 1000) : []);
 }));
+// a program the IDE did not start: a JVM at host:port, or a workload's pods (server/remote.js)
+const kube = createKube({ settings: () => loadSettings().debug });
+process.on('exit', () => kube.stopAll());
+app.post('/api/debug/attach', route((req) => Remote.attach(req.body?.config || {}, { debug, kube, javaHome: loadSettings().build?.javaHome })));
+app.get('/api/debug/kube/contexts', route(async () => ({ contexts: await kube.contexts() })));
+app.post('/api/debug/kube/allow', route(async (req) => {
+  const name = contextName(req.body?.context);
+  const s = loadSettings();
+  const list = s.debug.contexts.split('\n').map((x) => x.trim()).filter((x) => x && x !== name);
+  saveSettings({ ...s, debug: { ...s.debug, contexts: (req.body?.allow ? [...list, name] : list).join('\n') } });
+  return { contexts: await kube.contexts() };
+}));
+app.get('/api/debug/kube/namespaces', route(async (req) => ({ namespaces: await kube.namespaces(req.query.context) })));
+app.get('/api/debug/kube/workloads', route(async (req) => {
+  const [list, head] = await Promise.all([
+    kube.workloads(req.query.context, req.query.namespace),
+    new Promise((r) => execFile('git', ['rev-parse', 'HEAD'], { cwd: ws.root }, (e, out) => r(e ? null : out.trim()))),
+  ]);
+  const names = Remote.projectNames(ws.root);
+  const workloads = Remote.propose(list, names).map((w) => ({ ...w, containers: w.containers.map((c) => ({ ...c, sameCommit: Remote.sameCommit(c.image, head) })) }));
+  return { workloads, names };
+}));
+app.get('/api/debug/kube/pods', route(async (req) => {
+  const w = await kube.workload(req.query.context, req.query.namespace, req.query.kind, req.query.name);
+  return { pods: await kube.pods(req.query.context, req.query.namespace, w.selector) };
+}));
 app.post('/api/debug/stop', route((req) => { debug.stop(String(req.body?.session || ''), { terminate: !!req.body?.terminate }); return { ok: true }; }));
 app.post('/api/debug/:cmd', route((req) => { const b = req.body || {}; return debug.command(String(b.session || ''), req.params.cmd, b.args || {}); }));
 
@@ -641,8 +669,9 @@ app.get('/api/settings', route(() => settingsView()));
 app.put('/api/settings', route((req) => {
   const was = loadSettings();
   const before = JSON.stringify(was.lsp);
-  // the keymap has its own place (/api/keymap): Settings leave it as it is
-  const saved = saveSettings({ ...normalize(req.body.settings), keymap: was.keymap });
+  // the keymap has its own place (/api/keymap), so have the contexts allowed for debugging
+  // (/api/debug/kube/allow): Settings leave them as they are
+  const saved = saveSettings({ ...normalize(req.body.settings), keymap: was.keymap, debug: was.debug });
   // the language server's settings changed: start it again with them
   if (JSON.stringify(saved.lsp) !== before) startLsp();
   return settingsView();
@@ -718,7 +747,7 @@ function restartIde() {
   }, 300);
   return { restarting: true, mode };
 }
-const stopsOnRestart = [() => runner?.stopAll(), () => debug?.stopAll()];
+const stopsOnRestart = [() => runner?.stopAll(), () => debug?.stopAll()]; // a forward ends with its session, or on exit
 
 // ------------------------------------------------------------------ websocket
 const server = http.createServer(app);

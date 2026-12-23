@@ -7,6 +7,9 @@
 // Breakpoints belong to the IDE, not to a session: every session gets all of them, and a change
 // goes to every session at once. A file's breakpoints are given to the adapter by its package and
 // file name (from the source), so they also hit in classes compiled from Groovy.
+//
+// A session may also be a JVM the IDE did not start (`remote`: Attach, server/remote.js): it is
+// never terminated from here, only left; by default only the thread at a breakpoint stops there.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -70,11 +73,13 @@ export class Debugger {
   /**
    * A session for a JVM that waits for a debugger on `port` (suspend=y). It attaches (trying
    * until `timeout`: a test JVM starts only once Maven has compiled), sets the breakpoints and
-   * lets the program go.
+   * lets the program go. `remote` ({where, context?}): a program the IDE did not start, at
+   * `host`; `suspend`: 'thread' stops only the thread at a breakpoint, 'all' the whole program;
+   * `onEnd()`: once, when the session is over.
    */
-  start({ id, label, port, javaHome, timeout = 60000 }) {
+  start({ id, label, port, javaHome, timeout = 60000, host = '127.0.0.1', remote = null, suspend = 'all', onEnd = null }) {
     this.stop(id);
-    const s = new Session(this, { id, label, port, javaHome, timeout });
+    const s = new Session(this, { id, label, port, javaHome, timeout, host, remote, suspend, onEnd });
     this.sessions.set(id, s);
     s.start();
     return s.meta();
@@ -97,15 +102,15 @@ export class Debugger {
 }
 
 class Session {
-  constructor(dbg, { id, label, port, javaHome, timeout }) {
-    Object.assign(this, { dbg, id, label, port, javaHome, timeout });
+  constructor(dbg, { id, label, port, javaHome, timeout, host, remote, suspend, onEnd }) {
+    Object.assign(this, { dbg, id, label, port, javaHome, timeout, host, remote, suspend, onEnd });
     this.status = 'attaching'; // attaching, running, stopped, ended
     this.attached = false;
     this.pending = new Map();
     this.seq = 0;
     this.stoppedAt = null;
   }
-  meta() { return { id: this.id, label: this.label, status: this.status, stoppedAt: this.stoppedAt, error: this.error || null }; }
+  meta() { return { id: this.id, label: this.label, status: this.status, stoppedAt: this.stoppedAt, error: this.error || null, remote: this.remote, suspend: this.suspend }; }
   emit(ev) { this.dbg.send({ session: this.id, ...ev }); }
   start() {
     const java = javaBin(this.javaHome);
@@ -127,15 +132,18 @@ class Session {
   }
   async attach() {
     try {
-      const r = await this.request({ cmd: 'attach', host: '127.0.0.1', port: this.port, timeout: this.timeout }, this.timeout + 10000);
+      const r = await this.request({ cmd: 'attach', host: this.host, port: this.port, timeout: this.timeout, remote: !!this.remote, suspend: this.suspend }, this.timeout + 10000);
       this.attached = true;
       this.vm = r.vm;
       for (const rel of this.dbg.breakpoints.keys()) await this.sendBreakpoints(rel);
-      this.status = 'running';
+      // a program that runs already may have come to a breakpoint meanwhile
+      if (this.status === 'attaching') this.status = 'running';
       this.emit({ kind: 'session', meta: this.meta() });
       await this.request({ cmd: 'resume' });
     } catch (e) {
-      if (!this.closing) this.end(`could not attach to the program: ${e.message}`);
+      if (this.closing) return;
+      this.end(this.remote ? `could not attach to ${this.label} (${this.remote.where}): ${e.message.replace(/^\w+Exception: /, '')}. Is its debug port on, and no other debugger attached? (a JVM takes one at a time)`
+        : `could not attach to the program: ${e.message}`);
     }
   }
   async sendBreakpoints(rel) {
@@ -172,11 +180,13 @@ class Session {
     } else if (m.event === 'breakpoints') {
       this.emit({ kind: 'breakpoints', path: m.file, verified: m.verified });
     } else if (m.event === 'terminated') {
+      if (this.remote && this.attached && !this.closing) this.error = `${this.label}: the program ended, or the connection to it was lost`;
       this.close(false);
     }
   }
   close(terminate) {
     if (this.closing) return;
+    if (this.remote) terminate = false; // not ours to end
     this.closing = true;
     const p = this.proc;
     if (p && p.exitCode === null) {
@@ -196,5 +206,7 @@ class Session {
     this.emit({ kind: 'session', meta: this.meta() });
     if (this.dbg.sessions.get(this.id) === this) this.dbg.sessions.delete(this.id);
     if (this.proc && this.proc.exitCode === null && !this.closing) { this.closing = true; try { this.proc.kill(); } catch { /* gone */ } }
+    // what the session needs (a port forward) goes a moment later: the debugger leaves first
+    if (this.onEnd) setTimeout(this.onEnd, 1000);
   }
 }

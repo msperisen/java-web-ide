@@ -5,7 +5,7 @@
 // Compile too); what runs shows in the Build tool window at the bottom (build.js).
 
 import { api } from './api.js';
-import { h, toast, debounce, contextMenu, localGet, localSet } from './util.js';
+import { h, toast, debounce, localGet, localSet } from './util.js';
 
 export const PHASES = ['clean', 'validate', 'compile', 'test', 'package', 'verify', 'install', 'site', 'deploy'];
 const NO_AM = new Set(['clean', 'validate', 'site']); // phases that need nothing built first
@@ -166,10 +166,11 @@ export class MavenPanel {
     if (!this.projects) { b.replaceChildren(h('div', { class: 'mvn-note muted' }, 'Reading the poms…')); return; }
     if (!this.projects.length) { b.replaceChildren(h('div', { class: 'mvn-note muted' }, this.problem || 'No Maven project here: no pom.xml in this folder (or 3 folders down).')); return; }
     const rows = [];
-    const row = ({ depth, key, open, icon, label, hint, cls = '', title, onclick, ondblclick, oncontextmenu, extra }) => {
-      rows.push(h('div', { class: `row mvp-row ${cls}`, style: { paddingLeft: `${4 + depth * 16}px` }, title, onclick, ondblclick, oncontextmenu },
+    const row = ({ depth, key, open, icon, label, hint, cls = '', title, onclick, ondblclick, ctx, extra }) => {
+      const el = h('div', { class: `row mvp-row ${cls}`, style: { paddingLeft: `${4 + depth * 16}px` }, title, onclick, ondblclick, oncontextmenu: ctx && ((e) => this.ide.openMenu(e, ...ctx)) },
         open == null ? h('span', { class: 'twisty leaf' }) : h('span', { class: 'twisty ' + (open ? 'open' : 'closed'), onclick: (e) => { e.stopPropagation(); this.setOpenKey(key, !open); } }, '▶'),
-        icon, h('span', { class: 'label' }, label), hint ? h('span', { class: 'hint' }, hint) : null, extra || null));
+        icon, h('span', { class: 'label' }, label), hint ? h('span', { class: 'hint' }, hint) : null, extra || null);
+      rows.push(ctx ? this.ide.ctx.bind(el, ctx[0], ctx[1]) : el);
     };
     const project = (p, depth, top) => {
       const open = this.isOpenKey(p.dir, top);
@@ -179,7 +180,7 @@ export class MavenPanel {
         cls: this.focusDir === p.dir && !this.sel.phases.size ? 'selected' : '', title: `${p.groupId || ''}:${p.artifactId}${p.name ? ` – ${p.name}` : ''}\n${p.dir === '.' ? '' : p.dir + '/'}pom.xml`,
         onclick: () => { this.focusDir = p.dir; this.sel = { dir: null, phases: new Set() }; this.draw(); },
         ondblclick: () => this.ide.editors.open(`${p.dir === '.' ? '' : p.dir + '/'}pom.xml`),
-        oncontextmenu: (e) => { e.preventDefault(); this.projectMenu(e, p); },
+        ctx: ['mavenProject', p],
       });
       if (!open) return;
       if (top) {
@@ -227,19 +228,6 @@ export class MavenPanel {
     this.focusDir = dir;
     this.body.focus();
     this.draw();
-  }
-  projectMenu(e, p) {
-    const pom = `${p.dir === '.' ? '' : p.dir + '/'}pom.xml`;
-    contextMenu(e.clientX, e.clientY, [
-      { label: 'Run Maven Goal…', run: () => this.goalDialog(p.dir) },
-      { label: `Run: mvn clean install${p.dir === '.' ? '' : ' (-am)'}`, run: () => this.runPhases(p.dir, ['clean', 'install']) },
-      { label: 'Run Its Tests', run: () => this.build.runPath(p.dir === '.' ? '' : p.dir) },
-      '-',
-      { label: 'Open pom.xml', run: () => this.ide.editors.open(pom) },
-      { label: 'Select in Project', run: () => this.ide.tree.reveal?.(pom) },
-      '-',
-      { label: 'Reload All Maven Projects', run: () => this.reload() },
-    ]);
   }
 }
 

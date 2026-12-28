@@ -137,7 +137,7 @@ export class Dialogs {
       let lastGroup = null;
       items.forEach((it, i) => {
         if (it.group && it.group !== lastGroup) { list.append(h('div', { class: 'group' }, it.group)); lastGroup = it.group; }
-        const r = h('div', { class: 'row' + (i === sel ? ' selected' : ''), onmousemove: () => { if (sel !== i) { sel = i; mark(); } }, onclick: () => choose(i) },
+        const r = h('div', { class: `row ${it.cls || ''}` + (i === sel ? ' selected' : ''), title: it.title || null, onmousemove: () => { if (sel !== i) { sel = i; mark(); } }, onclick: () => choose(i) },
           it.icon || null, h('span', { class: 'label', html: it.label }), it.hint ? h('span', { class: 'hint', html: it.hint }) : null);
         list.append(r);
       });
@@ -174,6 +174,7 @@ export class Dialogs {
   // ------------------------------------------------------------ search everywhere
   searchEverywhere(initialTab = 'all', initialQuery = '') {
     const ide = this.ide;
+    const targetOf = ide.ctx.snapshot(); // before this dialog takes the focus
     const sel = ide.editors.editor.getModel() && ide.editors.editor.getModel().getValueInRange(ide.editors.editor.getSelection());
     if (!initialQuery && sel && sel.length < 80 && !sel.includes('\n')) initialQuery = sel;
     const classes = async (q, limit = 60) => {
@@ -224,17 +225,28 @@ export class Dialogs {
     };
     // actions: by name, or by key (pressed or typed: ⌘B, ⌥⌘, cmd shift o; as the Keymap searches)
     const actions = async (q) => {
-      const item = (a, label) => ({ group: 'Actions', icon: h('span', { class: 'ico' }, '⚡'), label, hint: esc(ide.keys.label(a.id)), run: () => a.run() });
+      // a context menu's action: with what it would act on now; when there is nothing, it still
+      // shows (that it exists, its key, where it works), and says so when chosen
       const list = ide.actions.list();
+      const checks = new Map(list.map((a) => [a.id, ide.ctx.check(a, targetOf)]));
+      const item = (a, label) => {
+        const c = checks.get(a.id);
+        const on = c.ok && a.context ? ide.ctx.describe(a.context, c.target) : '';
+        return { group: 'Actions', icon: h('span', { class: 'ico' }, '⚡'), cls: c.ok ? '' : 'off', off: !c.ok, title: c.why || '',
+          label: label + (on ? ` <span class="muted">— ${esc(on)}</span>` : c.ok || c.target ? '' : ` <span class="muted">needs ${esc(ide.ctx.label(a.context))}</span>`),
+          hint: esc(ide.keys.label(a.id)), run: () => (c.ok ? a.run(c.target) : toast(c.why, 'warn')) };
+      };
+      // what applies to the selected item first, what has nothing to act on last
+      const rank = (a) => (!checks.get(a.id).ok ? -2000 : ide.keys.place(a) !== 'ide' ? 150 : 0);
       const kq = parseQuery(q, isMac);
       if (kq) return findByKey(Object.fromEntries(list.map((a) => [a.id, ide.keys.key(a.id)])), kq, isMac).map((id) => list.find((a) => a.id === id)).map((a) => item(a, esc(a.label)));
-      return list.map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score).slice(0, 40).map(({ a, m }) => item(a, highlight(a.label, m.indices)));
+      return list.map((a) => ({ a, m: fuzzy(q, a.label) })).filter((x) => x.m).sort((x, y) => y.m.score + rank(y.a) - x.m.score - rank(x.a)).slice(0, q ? 40 : 400).map(({ a, m }) => item(a, highlight(a.label, m.indices)));
     };
     this.listPopup({
       placeholder: 'Search classes, files, symbols and actions (or press a shortcut)…',
       initialTab, initialQuery, keysTab: 'actions',
       tabs: [
-        { id: 'all', title: 'All', search: async (q) => { const [c, f, s, a] = await Promise.all([classes(q, 12), files(q, 12), symbols(q, 12), q ? actions(q) : []]); return [...c, ...f, ...s, ...a.slice(0, 6)]; } },
+        { id: 'all', title: 'All', search: async (q) => { const [c, f, s, a] = await Promise.all([classes(q, 12), files(q, 12), symbols(q, 12), q ? actions(q) : []]); return [...c, ...f, ...s, ...a.filter((x) => !x.off).slice(0, 6)]; } },
         { id: 'classes', title: 'Classes', search: (q) => classes(q) },
         { id: 'files', title: 'Files', search: (q) => files(q, 100) },
         { id: 'symbols', title: 'Symbols', search: (q) => symbols(q, 100) },
@@ -402,7 +414,8 @@ export class Dialogs {
   }
 
   // ------------------------------------------------------------ small dialogs
-  prompt(title, label, value = '', kinds = null) {
+  /** `all`: the whole value selected, not only up to its last dot (a file's name). */
+  prompt(title, label, value = '', kinds = null, { all = false } = {}) {
     return new Promise((resolve) => {
       let done = false;
       const finish = (v) => { if (done) return; done = true; this.close(); resolve(v); };
@@ -413,7 +426,8 @@ export class Dialogs {
         return b;
       })) : null;
       const submit = () => finish(kinds ? { value: input.value.trim(), kind } : input.value.trim());
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') finish(null); });
+      // (prevented: closing gives the editor the focus back, and it would take the same Enter)
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } if (e.key === 'Escape') { e.preventDefault(); finish(null); } });
       const dlg = h('div', { class: 'dialog small' },
         h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, title)),
         h('div', { class: 'dlg-body' }, h('label', {}, label), input, kindRow),
@@ -421,7 +435,7 @@ export class Dialogs {
       this.open(dlg, () => finish(null));
       input.focus();
       const dot = value.lastIndexOf('.');
-      input.setSelectionRange(0, dot > 0 ? dot : value.length);
+      input.setSelectionRange(0, dot > 0 && !all ? dot : value.length);
     });
   }
   confirm(message, okLabel = 'OK') {
@@ -443,6 +457,9 @@ export class Dialogs {
   shortcuts() { return this.keymap(); }
 
   /**
+   * The actions of context menus are here too, with where they work; a key counts only there, so
+   * it may be another action's elsewhere (contexts.js: keyPlace).
+   *
    * The keymap (keys.js, keymap.js): every action that can have a key, searchable by its name
    * or by key, pressed or typed (⌘B finds ⌘B and ⌥⌘B; ⌥⌘ every key with both; as Search
    * Everywhere's Actions). Click a key to change it: press the
@@ -451,6 +468,7 @@ export class Dialogs {
    */
   keymap() {
     const ide = this.ide, keys = ide.keys;
+    const targetOf = ide.ctx.snapshot();
     const all = ide.actions.list().filter((a) => keys.rebindable(a) || a.fixed);
     let editing = null; // {id, key?, clash?: [ids], error?}
     const search = h('input', { class: 'km-search', placeholder: `Search actions, or press keys: ${isMac ? '⌘, ⌥⌘, ⌥⌘B' : 'Ctrl, Ctrl+Alt, Ctrl+Alt+B'}…`, spellcheck: 'false' });
@@ -476,6 +494,9 @@ export class Dialogs {
     search.addEventListener('input', () => draw());
     keySearchField(search, () => draw());
     // who else has a key
+    const byId = new Map(all.map((a) => [a.id, a]));
+    const place = (id) => keys.place(byId.get(id));
+    const placeText = (a) => (a.context && place(a.id) !== 'ide' ? ide.ctx.label(a.context).replace(/ \(.*$/, '').replace(/^an? /, '') : a.scope === 'editor' || a.builtin ? 'editor' : '');
     const holders = () => { const m = new Map(); for (const a of all) { const k = keys.key(a.id); if (k) m.set(k, [...(m.get(k) || []), a.id]); } return m; };
     const labelOf = (id) => all.find((a) => a.id === id)?.label || id;
     const draw = () => {
@@ -488,19 +509,21 @@ export class Dialogs {
       // by key (⌘B: also ⌥⌘B; ⌥⌘: every key with both), the closest first; else by name
       const kq = parseQuery(q, isMac);
       const rows = kq ? findByKey(Object.fromEntries(all.map((a) => [a.id, keys.key(a.id)])), kq, isMac).map((id) => all.find((a) => a.id === id))
-        : all.filter((a) => !q || a.label.toLowerCase().includes(ql) || a.id.toLowerCase().includes(ql));
+        : all.filter((a) => !q || a.label.toLowerCase().includes(ql) || a.id.toLowerCase().includes(ql) || placeText(a).toLowerCase().includes(ql));
       const own = holders();
       list.replaceChildren(...rows.map((a) => {
         const k = keys.key(a.id);
-        const others = k ? (own.get(k) || []).filter((x) => x !== a.id) : [];
+        const same = k ? (own.get(k) || []).filter((x) => x !== a.id) : [];
+        const others = same.filter((x) => place(x) === place(a.id));
+        const elsewhere = same.filter((x) => place(x) !== place(a.id));
         const ed = editing?.id === a.id;
         const keyCell = a.fixed
           ? h('span', { class: 'km-key fixed', title: 'A fixed key' }, h('kbd', {}, a.fixed))
           : h('button', { class: 'km-key' + (ed ? ' editing' : ''), title: 'Change the key', onclick: (e) => { e.stopPropagation(); editing = { id: a.id }; draw(); dlg.focus(); } },
             ed ? h('span', { class: 'km-press' }, editing.key ? h('kbd', {}, display(editing.key, isMac)) : 'Press keys…') : k ? h('kbd', {}, keys.label(a.id)) : h('span', { class: 'km-none' }, 'no key'));
         const row = h('div', { class: 'row km-row' + (ed ? ' selected' : '') },
-          h('span', { class: 'label', title: 'Run it', onclick: () => { if (!ed) { this.close(); a.run(); } } }, a.label),
-          h('span', { class: 'km-scope' }, a.scope === 'editor' || a.builtin ? 'editor' : ''),
+          h('span', { class: 'label', title: 'Run it', onclick: () => { if (ed) return; const c = ide.ctx.check(a, targetOf); this.close(); if (c.ok) a.run(c.target); else toast(c.why, 'warn'); } }, a.label),
+          h('span', { class: 'km-scope', title: [a.context && place(a.id) !== 'ide' ? `Works on ${ide.ctx.label(a.context)}` : '', elsewhere.length ? `Elsewhere this key is: ${elsewhere.map(labelOf).join(', ')}` : ''].filter(Boolean).join('\n') || null }, placeText(a) + (elsewhere.length ? ' ⓘ' : '')),
           others.length ? h('span', { class: 'km-clash', title: 'Also: ' + others.map(labelOf).join(', ') }, '⚠') : null,
           keyCell,
           keys.isChanged(a.id) ? h('button', { class: 'km-reset', title: `Back to ${keys.presetKey(a.id) ? display(keys.presetKey(a.id), isMac) : 'no key'} (the preset’s)`, onclick: (e) => { e.stopPropagation(); resetOne(a.id); } }, '↺') : h('span', { class: 'km-reset-gap' }));
@@ -529,9 +552,9 @@ export class Dialogs {
         if (editing.clash && e.key === 'Enter' && plain) return setKey(editing.id, editing.key, editing.clash);
         const k = fromEvent(e, isMac);
         if (!k) return;
-        const why = reserved(k, isMac);
+        const why = k !== keys.presetKey(editing.id) && reserved(k, isMac); // its own (⌦ in the tree) it may have back
         if (why) { editing = { id: editing.id, key: k, error: `${display(k, isMac)}: ${why}` }; draw(); return; }
-        const clash = (holders().get(k) || []).filter((x) => x !== editing.id);
+        const clash = (holders().get(k) || []).filter((x) => x !== editing.id && place(x) === place(editing.id));
         if (clash.length) { editing = { id: editing.id, key: k, clash }; draw(); return; }
         return setKey(editing.id, k);
       }

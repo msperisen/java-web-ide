@@ -36,7 +36,7 @@ public class IdeDebugger {
     final Map<String, FileBps> bps = new ConcurrentHashMap<>(); // file -> its breakpoints
     volatile ThreadReference stopped; // the thread the program stopped in (null: running)
     final Map<Integer, Object> refs = new HashMap<>(); // variables' children, while stopped
-    int nextRef = 1;
+    int nextRef = 1; // never starts again: an id from before a step names nothing afterwards
     boolean threadOnly; // stop only the thread that hit the breakpoint
     boolean remote; // not started by the IDE: maybe running already
     volatile boolean heldAtStart; // it waited for us (suspend=y)
@@ -116,6 +116,8 @@ public class IdeDebugger {
             case "scopes": return scopes(r);
             case "variables": return variables(r);
             case "evaluate": return evaluate(r);
+            case "setValue": return setValue(r);
+            case "text": return text(r);
             case "disconnect": disconnect(Boolean.TRUE.equals(r.get("terminate"))); return null;
             default: throw new IllegalArgumentException("unknown command " + cmd);
         }
@@ -279,7 +281,7 @@ public class IdeDebugger {
         if (vm == null) return;
         try { if (terminate) vm.exit(1); else { vm.eventRequestManager().deleteAllBreakpoints(); vm.dispose(); } } catch (VMDisconnectedException ignored) { }
     }
-    synchronized void clearStopped() { stopped = null; refs.clear(); nextRef = 1; }
+    synchronized void clearStopped() { stopped = null; refs.clear(); }
 
     Map<String, Object> threads() {
         List<Object> out = new ArrayList<>();
@@ -346,27 +348,27 @@ public class IdeDebugger {
             // every value first: showing one may call toString() on the thread, after which its
             // frames are no longer valid
             StackFrame f = fr.thread().frame(fr.index());
-            Map<String, Value> vals = new LinkedHashMap<>();
+            Map<String, Slot> vals = new LinkedHashMap<>();
             ObjectReference self = f.thisObject();
-            if (self != null) vals.put("this", self);
+            if (self != null) vals.put("this", new Slot(self, "", null));
             boolean noNames = false;
             try {
                 List<LocalVariable> vs = f.visibleVariables();
                 Map<LocalVariable, Value> got = f.getValues(vs);
-                for (LocalVariable v : vs) vals.put(v.name(), got.get(v));
+                for (LocalVariable v : vs) vals.put(v.name(), local(fr.thread(), fr.index(), v, got.get(v)));
             } catch (AbsentInformationException e) {
                 List<Value> args = f.getArgumentValues();
-                for (int i = 0; i < args.size(); i++) vals.put("arg" + i, args.get(i));
+                for (int i = 0; i < args.size(); i++) vals.put("arg" + i, new Slot(args.get(i), "", null));
                 noNames = true;
             }
-            for (Map.Entry<String, Value> e : vals.entrySet()) out.add(var(e.getKey(), e.getValue()));
+            for (Map.Entry<String, Slot> e : vals.entrySet()) out.add(var(e.getKey(), e.getValue(), noNames && !e.getKey().equals("this") ? null : e.getKey()));
             if (noNames) out.add(map("name", "", "value", "(no variable names: compiled without debug information)", "type", ""));
         } else if (holder instanceof ArrayReference a) {
             int start = r.get("start") == null ? 0 : num(r, "start");
             int len = a.length();
             int end = Math.min(len, start + 1000);
             List<Value> vals = end > start ? a.getValues(start, end - start) : List.of();
-            for (int i = 0; i < vals.size(); i++) out.add(var("[" + (start + i) + "]", vals.get(i)));
+            for (int i = 0; i < vals.size(); i++) out.add(var("[" + (start + i) + "]", element(a, start + i, vals.get(i)), "[" + (start + i) + "]"));
             if (end < len) out.add(map("name", "…", "value", (len - end) + " more", "type", ""));
         } else if (holder instanceof ObjectReference o) {
             List<Object> special = collection(o);
@@ -376,17 +378,17 @@ public class IdeDebugger {
             for (Field fl : t.allFields()) if (!fl.isStatic()) fields.add(fl);
             if (special != null && !fields.isEmpty()) {
                 // a collection: its elements first, its fields folded under one node
-                out.add(map("name", "(fields)", "value", "", "type", "", "ref", ref(new Fields(o))));
+                out.add(map("name", "(fields)", "value", "", "type", "", "seg", "", "ref", ref(new Fields(o))));
             } else {
                 Map<Field, Value> vals = o.getValues(fields);
-                for (Field fl : fields) out.add(var(fl.name(), vals.get(fl)));
+                for (Field fl : fields) out.add(var(fl.name(), field(o, fl, vals.get(fl)), "." + fl.name()));
             }
         } else if (holder instanceof Fields fs) {
             ReferenceType t = fs.o().referenceType();
             List<Field> fields = new ArrayList<>();
             for (Field fl : t.allFields()) if (!fl.isStatic()) fields.add(fl);
             Map<Field, Value> vals = fs.o().getValues(fields);
-            for (Field fl : fields) out.add(var(fl.name(), vals.get(fl)));
+            for (Field fl : fields) out.add(var(fl.name(), field(fs.o(), fl, vals.get(fl)), "." + fl.name()));
         }
         return map("variables", out);
     }
@@ -406,8 +408,10 @@ public class IdeDebugger {
                 for (int i = 0; i < n; i++) {
                     if (!(a.getValue(i) instanceof ObjectReference e)) continue;
                     Value k = call(e, "getKey", t), v = call(e, "getValue", t);
-                    Map<String, Object> m = var(display(k, false), v);
-                    out.add(m);
+                    // a key that can be written in a watch: "text", 42, 'c', Status.OPEN
+                    boolean plain = k instanceof StringReference ks ? ks.value().length() <= 200 : k instanceof ObjectReference ko && (boxed(ko) || isEnum(ko));
+                    String key = display(k, false);
+                    out.add(var(key, entry(e, v), plain ? "[" + key + "]" : null));
                 }
                 if (a.length() > n) out.add(map("name", "…", "value", (a.length() - n) + " more", "type", ""));
                 return out;
@@ -417,7 +421,7 @@ public class IdeDebugger {
                 if (!(arr instanceof ArrayReference a)) return null;
                 List<Object> out = new ArrayList<>();
                 int n = Math.min(a.length(), 1000);
-                for (int i = 0; i < n; i++) out.add(var("[" + i + "]", a.getValue(i)));
+                for (int i = 0; i < n; i++) out.add(var("[" + i + "]", item(o, i, a.getValue(i)), "[" + i + "]"));
                 if (a.length() > n) out.add(map("name", "…", "value", (a.length() - n) + " more", "type", ""));
                 return out;
             }
@@ -437,20 +441,195 @@ public class IdeDebugger {
         return o.invokeMethod(t, m, List.of(), ObjectReference.INVOKE_SINGLE_THREADED);
     }
 
-    Map<String, Object> var(String name, Value v) {
+    /**
+     * A value and where it is kept: `type`, the declared type there ("" unknown); `set`, how to
+     * put another one there (null: it cannot be, e.g. a final field).
+     */
+    record Slot(Value value, String type, Setter set) {}
+    interface Setter { void set(Value v, ThreadReference t) throws Exception; }
+    /** A place whose value the page may change: what it takes (`kind`, a type's name), an enum's class. */
+    record Place(String kind, ReferenceType en, Setter set) {}
+
+    static Slot local(ThreadReference t, int frame, LocalVariable v, Value value) {
+        // its frame again when it is set: a method called meanwhile made this one stale
+        return new Slot(value, v.typeName(), (x, on) -> t.frame(frame).setValue(v, x));
+    }
+    static Slot field(ObjectReference o, Field f, Value value) { return new Slot(value, f.typeName(), f.isFinal() ? null : f.isStatic() ? (x, on) -> ((ClassType) f.declaringType()).setValue(f, x) : (x, on) -> o.setValue(f, x)); }
+    static Slot element(ArrayReference a, int i, Value value) { return new Slot(value, ((ArrayType) a.referenceType()).componentTypeName(), (x, on) -> a.setValue(i, x)); }
+    /** A map's entry: through its setValue. */
+    static Slot entry(ObjectReference e, Value value) { return new Slot(value, "", calls(e, "setValue", "(Ljava/lang/Object;)Ljava/lang/Object;", List.of())); }
+    /** An element of a list (its set(i, value)); other collections cannot change one in place. */
+    Slot item(ObjectReference o, int i, Value value) {
+        boolean list = o.referenceType() instanceof ClassType ct && isA(ct, "java.util.List");
+        return new Slot(value, "", list ? calls(o, "set", "(ILjava/lang/Object;)Ljava/lang/Object;", List.of(vm.mirrorOf(i))) : null);
+    }
+    static Setter calls(ObjectReference o, String method, String signature, List<Value> before) {
+        Method m = o.referenceType() instanceof ClassType ct ? ct.concreteMethodByName(method, signature) : null;
+        if (m == null) return null;
+        return (x, t) -> {
+            List<Value> args = new ArrayList<>(before);
+            args.add(x);
+            o.invokeMethod(t, m, args, ObjectReference.INVOKE_SINGLE_THREADED);
+        };
+    }
+
+    /**
+     * One row of the variables: `seg` is what an expression needs to get here from its parent
+     * (".name", "[0]", "[\"key\"]"; a frame's variable: its name), absent when none does. A simple
+     * value that can be changed has `place` (what setValue takes) and `edit`, its type.
+     */
+    Map<String, Object> var(String name, Slot slot, String seg) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("name", name);
-        // Groovy keeps variables that closures change in a groovy.lang.Reference: show what it holds
-        if (v instanceof ObjectReference o && o.referenceType().name().equals("groovy.lang.Reference")) {
-            Field f = o.referenceType().fieldByName("value");
-            if (f != null) v = o.getValue(f);
-        }
+        slot = unwrap(slot);
+        Value v = slot.value();
         m.put("value", display(v, true));
         m.put("type", v == null ? "" : v.type().name());
-        if (v instanceof ArrayReference a ? a.length() > 0 : v instanceof ObjectReference o && !(v instanceof StringReference) && !boxed(o) && !(o.referenceType() instanceof ClassType ct && ct.isEnum()))
+        if (seg != null) m.put("seg", seg);
+        if (v instanceof StringReference s && s.value().length() > SHOWN) m.put("long", ref(v)); // `text` has all of it
+        if (v instanceof ArrayReference a ? a.length() > 0 : v instanceof ObjectReference o && !(v instanceof StringReference) && !boxed(o) && !isEnum(o))
             m.put("ref", ref(v));
+        Place p = slot.set() == null ? null : place(slot);
+        if (p != null) { m.put("place", ref(p)); m.put("edit", p.kind().replaceAll("^.*[.$]", "")); }
         return m;
     }
+    /** Groovy keeps variables that closures change in a groovy.lang.Reference: what it holds. */
+    static Slot unwrap(Slot slot) {
+        if (!(slot.value() instanceof ObjectReference o) || !o.referenceType().name().equals("groovy.lang.Reference")) return slot;
+        Field f = o.referenceType().fieldByName("value");
+        return f == null ? slot : new Slot(o.getValue(f), "", (x, on) -> o.setValue(f, x));
+    }
+    static boolean isEnum(ObjectReference o) { return o.referenceType() instanceof ClassType ct && ct.isEnum(); }
+
+    static final Set<String> PRIMITIVES = Set.of("boolean", "byte", "short", "char", "int", "long", "float", "double");
+    /** What a simple value's place takes: by its declared type, else by the value there; null: not a simple one. */
+    Place place(Slot s) {
+        if (PRIMITIVES.contains(s.type())) return new Place(s.type(), null, s.set());
+        if (s.value() instanceof StringReference) return new Place("java.lang.String", null, s.set());
+        if (s.value() instanceof ObjectReference o) {
+            if (boxed(o)) return new Place(o.referenceType().name(), null, s.set());
+            return isEnum(o) ? new Place(o.referenceType().name(), o.referenceType(), s.set()) : null;
+        }
+        // null: only its declared type says what may go there
+        if (s.type().equals("java.lang.String") || BOXED.contains(s.type())) return new Place(s.type(), null, s.set());
+        if (s.type().isEmpty() || s.type().endsWith("]")) return null;
+        for (ReferenceType t : vm.classesByName(s.type())) if (t instanceof ClassType ct && ct.isEnum()) return new Place(s.type(), t, s.set());
+        return null;
+    }
+
+    /** Another value for a place: {place, value: as written in Java, a string also without its quotes}. */
+    synchronized Map<String, Object> setValue(Map<String, Object> r) throws Exception {
+        if (!(refs.get(num(r, "place")) instanceof Place p)) throw new IllegalStateException("that value is gone (the program went on)");
+        ThreadReference t = thread(r);
+        Value v = null;
+        try {
+            v = parse(p, String.valueOf(r.get("value")), t);
+            p.set().set(v, t);
+            return map("value", display(v, true));
+        } catch (InvocationException e) {
+            throw new IllegalArgumentException(thrown(e));
+        } catch (InvalidTypeException | ClassNotLoadedException e) {
+            throw new IllegalArgumentException("this value does not fit there: " + e.getMessage());
+        } finally {
+            if (v instanceof ObjectReference o) try { o.enableCollection(); } catch (Exception ignored) { }
+        }
+    }
+    static String thrown(InvocationException e) {
+        String n = e.exception().referenceType().name().replaceAll("^.*\\.", "");
+        return n.equals("UnsupportedOperationException") ? "this collection cannot be changed (" + n + ")" : "the program threw " + n;
+    }
+    /** The value a text stands for. Objects are kept from the garbage collector until they are set. */
+    Value parse(Place p, String text, ThreadReference t) throws Exception {
+        String s = text.trim(), kind = p.kind();
+        boolean primitive = PRIMITIVES.contains(kind);
+        if (s.equals("null")) {
+            if (primitive) throw new IllegalArgumentException(kind + " cannot be null");
+            return null;
+        }
+        if (kind.equals("java.lang.String")) return kept(vm.mirrorOf(s.startsWith("\"") ? unquote(s, '"') : text));
+        if (p.en() != null) {
+            String n = s.substring(s.lastIndexOf('.') + 1);
+            Field f = p.en().fieldByName(n);
+            if (f == null || !f.isEnumConstant()) {
+                List<String> all = new ArrayList<>();
+                for (Field x : p.en().fields()) if (x.isEnumConstant()) all.add(x.name());
+                throw new IllegalArgumentException("one of " + String.join(", ", all));
+            }
+            return p.en().getValue(f);
+        }
+        if (kind.startsWith("java.math.")) {
+            try { if (kind.endsWith("BigDecimal")) new java.math.BigDecimal(s); else new java.math.BigInteger(s); } catch (NumberFormatException e) { throw new IllegalArgumentException("not a number: " + s); }
+            ClassType ct = (ClassType) vm.classesByName(kind).get(0);
+            return kept(ct.newInstance(t, ct.concreteMethodByName("<init>", "(Ljava/lang/String;)V"), List.of(kept(vm.mirrorOf(s))), ObjectReference.INVOKE_SINGLE_THREADED));
+        }
+        PrimitiveValue v = primitive(primitive ? kind : UNBOXED.get(kind), s);
+        if (primitive) return v;
+        ClassType ct = (ClassType) vm.classesByName(kind).get(0);
+        for (Method m : ct.methodsByName("valueOf"))
+            if (m.argumentTypeNames().equals(List.of(UNBOXED.get(kind)))) return kept((ObjectReference) ct.invokeMethod(t, m, List.of(v), ObjectReference.INVOKE_SINGLE_THREADED));
+        throw new IllegalArgumentException("no " + kind + " can be made");
+    }
+    static ObjectReference kept(ObjectReference o) { o.disableCollection(); return o; }
+    static final Map<String, String> UNBOXED = Map.of("java.lang.Integer", "int", "java.lang.Long", "long", "java.lang.Short", "short", "java.lang.Byte", "byte",
+        "java.lang.Double", "double", "java.lang.Float", "float", "java.lang.Boolean", "boolean", "java.lang.Character", "char");
+    PrimitiveValue primitive(String kind, String s) {
+        if (kind.equals("boolean")) {
+            if (!s.equals("true") && !s.equals("false")) throw new IllegalArgumentException("true or false");
+            return vm.mirrorOf(s.equals("true"));
+        }
+        if (kind.equals("char")) {
+            String c = s.length() > 1 && s.startsWith("'") ? unquote(s, '\'') : s;
+            if (c.length() != 1) throw new IllegalArgumentException("one character, like 'a'");
+            return vm.mirrorOf(c.charAt(0));
+        }
+        try {
+            String n = s.replace("_", "");
+            if (kind.equals("double")) return vm.mirrorOf(Double.parseDouble(n));
+            if (kind.equals("float")) return vm.mirrorOf(Float.parseFloat(n));
+            if (kind.equals("long")) return vm.mirrorOf((long) Long.decode(n.replaceFirst("[lL]$", "")));
+            long l = Long.decode(n);
+            long max = kind.equals("int") ? Integer.MAX_VALUE : kind.equals("short") ? Short.MAX_VALUE : Byte.MAX_VALUE;
+            if (l > max || l < -max - 1) throw new IllegalArgumentException("too large for " + kind + ": " + s);
+            return kind.equals("int") ? vm.mirrorOf((int) l) : kind.equals("short") ? vm.mirrorOf((short) l) : vm.mirrorOf((byte) l);
+        } catch (NumberFormatException e) { throw new IllegalArgumentException("not a value for " + kind + ": " + s); }
+    }
+    /** The text of a Java literal in quotes. */
+    static String unquote(String s, char q) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == q) { if (i == s.length() - 1) return b.toString(); throw new IllegalArgumentException("a " + q + " inside the text needs a \\ before it"); }
+            if (c != '\\') { b.append(c); continue; }
+            if (++i >= s.length()) break;
+            switch (c = s.charAt(i)) {
+                case 'n' -> b.append('\n');
+                case 'r' -> b.append('\r');
+                case 't' -> b.append('\t');
+                case 'b' -> b.append('\b');
+                case 'f' -> b.append('\f');
+                case '0' -> b.append('\0');
+                case '\\', '"', '\'' -> b.append(c);
+                case 'u' -> {
+                    if (!s.substring(i + 1).matches("(?s)[0-9a-fA-F]{4}.*")) throw new IllegalArgumentException("four hex digits after \\u");
+                    b.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                    i += 4;
+                }
+                default -> throw new IllegalArgumentException("unknown escape \\" + c);
+            }
+        }
+        throw new IllegalArgumentException("the closing " + q + " is missing");
+    }
+    /** All of a value's text, to copy: a long string whole, an object's toString(). */
+    synchronized Map<String, Object> text(Map<String, Object> r) throws Exception {
+        Object o = refs.get(num(r, "ref"));
+        if (o == null) throw new IllegalStateException("that value is gone (the program went on)");
+        if (o instanceof StringReference s) return map("text", s.value());
+        if (o instanceof ObjectReference x && !(o instanceof ArrayReference)) {
+            try { if (call(x, "toString", thread(r)) instanceof StringReference s) return map("text", s.value()); } catch (InvocationException e) { throw new IllegalStateException("toString(): " + thrown(e)); }
+        }
+        return map("text", o instanceof Value v ? display(v, false) : "");
+    }
+
     synchronized int ref(Object o) { int r = nextRef++; refs.put(r, o); return r; }
 
     static final Set<String> BOXED = Set.of("java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte", "java.lang.Double", "java.lang.Float", "java.lang.Boolean", "java.lang.Character",
@@ -496,62 +675,82 @@ public class IdeDebugger {
         } catch (Exception ignored) { }
         return simple + "@" + o.uniqueID();
     }
+    static final int SHOWN = 2000; // of a longer string this much shows
     static String quote(String s) {
-        if (s.length() > 2000) s = s.substring(0, 2000) + "…";
+        if (s.length() > SHOWN) s = s.substring(0, SHOWN) + "…";
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\"";
     }
 
     /**
      * A variable's value by name in a frame: `x`, `this`, a field of `this` or a static of the
-     * frame's class, then `.field`, `.length` of an array, `[i]` of an array (for hover and watches).
+     * frame's class, then `.field`, `.length` of an array, `[i]` of an array or a collection,
+     * `["key"]` of a map (for hover and watches).
      */
     Map<String, Object> evaluate(Map<String, Object> r) throws Exception {
         ThreadReference t = thread(r);
-        StackFrame f = t.frame(r.get("frame") == null ? 0 : num(r, "frame"));
+        int frame = r.get("frame") == null ? 0 : num(r, "frame");
         String expr = str(r, "expr").trim();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\s*(\\.\\s*)?([A-Za-z_$][\\w$]*)|\\s*\\[\\s*(\\d+)\\s*\\]").matcher(expr);
+        java.util.regex.Matcher m = EXPR.matcher(expr);
         int pos = 0;
-        Value cur = null;
-        boolean first = true;
+        Slot cur = null;
         while (pos < expr.length()) {
             if (!m.find(pos) || m.start() != pos) throw new IllegalArgumentException("only names, .fields and [index] can be shown: " + expr);
             pos = m.end();
-            if (first) {
-                if (m.group(3) != null || m.group(1) != null) throw new IllegalArgumentException("starts with a name: " + expr);
-                cur = lookup(f, m.group(2));
-                first = false;
-            } else if (m.group(3) != null) {
-                int n = Integer.parseInt(m.group(3));
-                if (cur instanceof ArrayReference a) cur = a.getValue(n);
-                else if (cur instanceof ObjectReference o && o.referenceType() instanceof ClassType ct && isA(ct, "java.util.List")) {
-                    // a list: its get(n), called on the stopped thread
-                    Method get = ct.concreteMethodByName("get", "(I)Ljava/lang/Object;");
-                    if (get == null) throw new IllegalArgumentException("no get(int)");
-                    cur = o.invokeMethod(t, get, List.of(vm.mirrorOf(n)), ObjectReference.INVOKE_SINGLE_THREADED);
-                    f = t.frame(r.get("frame") == null ? 0 : num(r, "frame")); // the call made the frame stale
-                } else throw new IllegalArgumentException("not an array or a list");
-            } else {
-                if (m.group(1) == null) throw new IllegalArgumentException("expected . or [ in " + expr);
-                String name = m.group(2);
-                if (cur instanceof ArrayReference a && name.equals("length")) { cur = vm.mirrorOf(a.length()); continue; }
-                if (!(cur instanceof ObjectReference o)) throw new IllegalArgumentException(cur == null ? "null" : "not an object");
-                if (o.referenceType().name().equals("groovy.lang.Reference")) { Field rf = o.referenceType().fieldByName("value"); o = (ObjectReference) o.getValue(rf); }
-                Field fl = o.referenceType().fieldByName(name);
-                if (fl == null) throw new IllegalArgumentException(o.referenceType().name().replaceAll("^.*\\.", "") + " has no field " + name);
-                cur = o.getValue(fl);
+            String index = m.group(3), name = m.group(2);
+            if (cur == null) {
+                if (index != null || m.group(1) != null) throw new IllegalArgumentException("starts with a name: " + expr);
+                cur = lookup(t, frame, name);
+                continue;
             }
+            Value v = unwrap(cur).value();
+            if (v == null) throw new IllegalArgumentException("null");
+            if (index != null) {
+                try { cur = at(v, index, t); } catch (InvocationException e) { throw new IllegalArgumentException(thrown(e)); }
+                continue;
+            }
+            if (m.group(1) == null) throw new IllegalArgumentException("expected . or [ in " + expr);
+            if (v instanceof ArrayReference a && name.equals("length")) { cur = new Slot(vm.mirrorOf(a.length()), "int", null); continue; }
+            if (!(v instanceof ObjectReference o)) throw new IllegalArgumentException("not an object");
+            Field fl = o.referenceType().fieldByName(name);
+            if (fl == null) throw new IllegalArgumentException(o.referenceType().name().replaceAll("^.*\\.", "") + " has no field " + name);
+            cur = field(o, fl, o.getValue(fl));
         }
-        if (first) throw new IllegalArgumentException("nothing to show");
-        return var(expr, cur);
+        if (cur == null) throw new IllegalArgumentException("nothing to show");
+        return var(expr, cur, expr);
     }
-    Value lookup(StackFrame f, String name) throws Exception {
-        if (name.equals("this")) return f.thisObject();
-        try { LocalVariable v = f.visibleVariableByName(name); if (v != null) return f.getValue(v); } catch (AbsentInformationException ignored) { }
+    static final java.util.regex.Pattern EXPR = java.util.regex.Pattern.compile("\\s*(\\.\\s*)?([A-Za-z_$][\\w$]*)|\\s*\\[\\s*(\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|[\\w$.-]+)\\s*\\]");
+    /** `[index]`: an array's or a collection's element, a map's value by its key as the variables show it. */
+    Slot at(Value v, String index, ThreadReference t) throws Exception {
+        ClassType ct = v instanceof ObjectReference o && o.referenceType() instanceof ClassType c ? c : null;
+        if (ct != null && isA(ct, "java.util.Map")) {
+            Value set = call((ObjectReference) v, "entrySet", t);
+            if (set instanceof ObjectReference s && call(s, "toArray", t) instanceof ArrayReference a)
+                for (Value x : a.getValues()) if (x instanceof ObjectReference e && display(call(e, "getKey", t), false).equals(index)) return entry(e, call(e, "getValue", t));
+            throw new IllegalArgumentException("no key " + index);
+        }
+        if (!index.matches("\\d{1,9}")) throw new IllegalArgumentException("not a map: only [0], [1], …");
+        int n = Integer.parseInt(index);
+        if (v instanceof ArrayReference a) {
+            if (n >= a.length()) throw new IllegalArgumentException("only " + a.length() + " elements");
+            return element(a, n, a.getValue(n));
+        }
+        if (ct == null || !isA(ct, "java.util.Collection")) throw new IllegalArgumentException("not an array, a collection or a map");
+        ObjectReference o = (ObjectReference) v;
+        // a list: its get(n), called on the stopped thread
+        Method get = isA(ct, "java.util.List") ? ct.concreteMethodByName("get", "(I)Ljava/lang/Object;") : null;
+        if (get != null) return item(o, n, o.invokeMethod(t, get, List.of(vm.mirrorOf(n)), ObjectReference.INVOKE_SINGLE_THREADED));
+        if (!(call(o, "toArray", t) instanceof ArrayReference a) || n >= a.length()) throw new IllegalArgumentException("no element " + n);
+        return item(o, n, a.getValue(n));
+    }
+    Slot lookup(ThreadReference t, int frame, String name) throws Exception {
+        StackFrame f = t.frame(frame);
         ObjectReference self = f.thisObject();
-        if (self != null) { Field fl = self.referenceType().fieldByName(name); if (fl != null) return self.getValue(fl); }
-        ReferenceType t = f.location().declaringType();
-        Field fl = t.fieldByName(name);
-        if (fl != null && fl.isStatic()) return t.getValue(fl);
+        if (name.equals("this")) return new Slot(self, "", null);
+        try { LocalVariable v = f.visibleVariableByName(name); if (v != null) return local(t, frame, v, f.getValue(v)); } catch (AbsentInformationException ignored) { }
+        if (self != null) { Field fl = self.referenceType().fieldByName(name); if (fl != null) return field(self, fl, self.getValue(fl)); }
+        ReferenceType rt = f.location().declaringType();
+        Field fl = rt.fieldByName(name);
+        if (fl != null && fl.isStatic()) return new Slot(rt.getValue(fl), fl.typeName(), fl.isFinal() || !(rt instanceof ClassType ct) ? null : (x, on) -> ct.setValue(fl, x));
         throw new IllegalArgumentException("no variable " + name + " here");
     }
 
@@ -617,7 +816,7 @@ public class IdeDebugger {
         for (StepRequest s : new ArrayList<>(erm.stepRequests())) if (s.thread().equals(t)) safe(() -> erm.deleteEventRequest(s));
     }
     void stopped(ThreadReference t, String reason) {
-        synchronized (this) { refs.clear(); nextRef = 1; stopped = t; }
+        synchronized (this) { refs.clear(); stopped = t; }
         Map<String, Object> loc = null;
         try { if (t.frameCount() > 0) loc = location(t.frame(0).location()); } catch (IncompatibleThreadStateException ignored) { }
         event("stopped", "reason", reason, "threadId", t.uniqueID(), "threadName", t.name(), "location", loc);

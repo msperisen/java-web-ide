@@ -3,7 +3,7 @@
 // navigation, context menu and file operations.
 
 import { api } from './api.js';
-import { h, basename, dirname, fileIconClass, contextMenu, toast, localGet, localSet, isMac } from './util.js';
+import { h, basename, dirname, fileIconClass, toast, localGet, localSet, isMac } from './util.js';
 
 const addKey = (e) => (isMac ? e.metaKey : e.ctrlKey); // ⌘-click on a Mac, Ctrl-click elsewhere
 
@@ -226,59 +226,30 @@ export class ProjectTree {
       else { const parent = n.parent && n.parent !== this.root ? (n.parent.hiddenCompact ? n.parent.parent : n.parent) : null; if (parent) this.select(parent.path); }
       e.preventDefault();
     } else if (e.key === 'Enter' && n) { if (n.dir) this.toggle(n); else this.ide.editors.open(n.path); e.preventDefault(); }
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && (e.metaKey || e.key === 'Delete') && n) { this.deleteNode(n); e.preventDefault(); }
-    else if (e.key === 'F2' || (e.shiftKey && e.key === 'F6')) { if (n) this.renameNode(n); e.preventDefault(); }
-    else if (addKey(e) && !e.shiftKey && !e.altKey && e.code === 'KeyD') { this.compareSelected(); e.preventDefault(); e.stopPropagation(); }
+    // (⌦, ⇧F6, ⌘D: actions, menu-actions.js; these two besides, as Finder and others have them)
+    else if (e.key === 'Backspace' && e.metaKey && n) { this.deleteNode(n); e.preventDefault(); }
+    else if (e.key === 'F2' && n) { this.renameNode(n); e.preventDefault(); }
   }
 
   // ------------------------------------------------------------ menu & ops
   dirOf(n) { return n.dir ? (n.compactPath || n.path) : dirname(n.path); }
 
-  menu(e, n) {
-    const dir = this.dirOf(n);
-    const pkg = packageFor(dir);
-    const files = this.selectedFiles();
-    const M = isMac ? '⌘' : 'Ctrl+';
-    const compare = files.length === 2
-      ? [{ label: `Compare Files: ${basename(files[0])} ↔ ${basename(files[1])}`, key: `${M}D`, run: () => this.ide.git.compareTwoFiles(files[0], files[1]) }, '-']
-      : !n.dir ? [
-        { label: 'Compare With…', key: `${M}D`, run: () => this.ide.git.compareFileWithPicked(n.path) },
-        { label: 'Compare with Clipboard', run: () => this.ide.git.compareWithClipboard(n.path) },
-        '-'] : [];
-    if (files.length > 2) compare.unshift({ label: `${files.length} files selected: compare works on two`, run: () => {} }, '-');
-    // git: roll back what changed (IntelliJ: Git › Rollback…), show the change
-    const git = this.ide.git;
+  menu(e, n) { this.ide.openMenu(e, 'tree', this.targetOf(n)); }
+  /** What the menu's actions act on: a node, and the selection it is part of. */
+  targetOf(n) {
     const sel = this.selection();
-    const rollbackable = n.dir ? git.changedUnder(n.path) : sel.filter((p) => git.canRollback(p));
-    const gitItems = [];
-    if (!n.dir && git.statusByRel.get(n.path) && git.statusByRel.get(n.path) !== 'untracked') gitItems.push({ label: 'Git: Show Diff', run: () => git.diffOfRel(n.path) });
-    if (rollbackable.length) gitItems.push({ label: n.dir ? `Git: Rollback ${rollbackable.length} Changed File${rollbackable.length > 1 ? 's' : ''}…` : rollbackable.length > 1 ? `Git: Rollback ${rollbackable.length} Files…` : 'Git: Rollback…', key: `${M}⌥Z`, run: () => git.rollbackRel(rollbackable) });
-    if (!n.dir && git.repoOfRel(n.path)) gitItems.push({ label: 'Git: Show History', run: () => git.historyOfFile(n.path) });
-    if (gitItems.length) gitItems.push('-');
-    // Maven: a folder's tests, a test file's
-    const runItems = [];
-    if (n.dir) runItems.push({ label: n === this.root ? 'Maven: Run All Tests' : `Maven: Run Tests in '${basename(n.path)}'`, run: () => (n === this.root ? this.ide.build.runAll() : this.ide.build.runPath(n.path)) });
-    if (n === this.root) runItems.push({ label: 'Maven: Run All Tests incl. Integration Tests', run: () => this.ide.build.runAllWithIntegration() });
-    else if (!n.dir && /(^|\/)src\/(test|integrationTest)\/.*\.(java|groovy)$/.test(n.path)) runItems.push({ label: `Maven: Run '${basename(n.path).replace(/\.\w+$/, '')}'`, key: '⌃⇧R', run: () => this.ide.build.runPath(n.path) });
-    if (n.dir) runItems.push({ label: 'Maven: Compile', key: `${M}F9`, run: () => this.ide.build.compile() });
-    if (runItems.length) runItems.push('-');
-    contextMenu(e.clientX, e.clientY, [
-      ...runItems,
-      ...gitItems,
-      ...compare,
-      pkg !== null && { label: 'New Java Class…', run: () => this.newClass(dir, pkg, 'java') },
-      pkg !== null && { label: 'New Groovy Class…', run: () => this.newClass(dir, pkg, 'groovy') },
-      { label: 'New File…', run: () => this.newFile(dir, false) },
-      { label: 'New Directory…', run: () => this.newFile(dir, true) },
-      '-',
-      n !== this.root && { label: 'Rename…', key: '⇧F6', run: () => this.renameNode(n) },
-      n !== this.root && { label: 'Delete…', key: '⌦', run: () => this.deleteNode(n) },
-      '-',
-      { label: 'Find in Directory…', key: '⇧⌘F', run: () => this.ide.dialogs.findInFiles({ include: dir ? dir + '/**' : '' }) },
-      { label: 'Copy Path', run: () => navigator.clipboard.writeText(this.ide.project.root + (n.path ? '/' + n.path : '')) },
-      { label: 'Copy Relative Path', run: () => navigator.clipboard.writeText(n.path) },
-      n.dir && { label: 'Collapse', run: () => { for (const p of [...this.expanded]) if (p === n.path || p.startsWith(n.path + '/')) this.expanded.delete(p); this.saveExpanded(); this.render(); } },
-    ]);
+    return { from: 'tree', node: n, rel: n.path, dir: !!n.dir, rels: sel.includes(n.path) ? sel : [n.path], files: this.selectedFiles() };
+  }
+  /** The selected node, while the tree has the focus. */
+  target() {
+    if (!this.el.contains(document.activeElement)) return null;
+    const n = (this.rows || []).find((x) => x.path === this.selected);
+    return n ? this.targetOf(n) : null;
+  }
+  collapse(n) {
+    for (const p of [...this.expanded]) if (p === n.path || p.startsWith(n.path + '/')) this.expanded.delete(p);
+    this.saveExpanded();
+    this.render();
   }
 
   async newFile(dir, isDir) {

@@ -20,3 +20,19 @@ export function exprAt(line, col) {
   if (/^\s*\(/.test(line.slice(e + 1))) return null;
   return { text, start: start + 1, end: e + 2 };
 }
+
+/** A text as a Java string literal (the debugger's setValue reads it back). */
+export function quote(text) {
+  return '"' + String(text).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
+}
+/**
+ * What Copy Value copies of a value as the variables show it: a string or a character without its
+ * quotes, the rest as it is; null when that is not all of it (an object: its toString()).
+ */
+export function plainValue(v) {
+  if (v.long || v.ref) return null;
+  const m = /^(["'])([^]*)\1$/.exec(v.value);
+  if (!m || v.value.length < 2) return v.value;
+  if (m[1] === "'") return m[2]; // a character shows as it is
+  return m[2].replace(/\\(.)/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' }[c] ?? c));
+}

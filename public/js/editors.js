@@ -3,7 +3,7 @@
 // library sources (jdt:// URIs from jdtls; cafebabe's are files in its cache).
 
 import { api, Emitter } from './api.js';
-import { h, basename, dirname, fileIconClass, toast, contextMenu, localGet, localSet } from './util.js';
+import { h, basename, dirname, fileIconClass, toast, localGet, localSet } from './util.js';
 import { languageFor } from './languages.js';
 
 const monaco = window.monaco;
@@ -439,19 +439,7 @@ export class Editors extends Emitter {
         draggable: 'true',
         onmousedown: (e) => { if (e.button === 1) { e.preventDefault(); this.close(t); } },
         onclick: () => this.select(t),
-        oncontextmenu: (e) => {
-          e.preventDefault();
-          contextMenu(e.clientX, e.clientY, [
-            { label: 'Close', key: '⌥W', run: () => this.close(t) },
-            { label: 'Close Other Tabs', run: () => this.closeOthers(t) },
-            { label: 'Close All Tabs', run: () => this.closeAll() },
-            diff && t.reuse && { label: 'Keep This Diff (the next one opens in a new tab)', run: () => { t.reuse = false; t.tooltip = (t.tooltip || t.title) + ' (kept)'; this.renderTabs(); } },
-            '-',
-            t.rel !== null && { label: 'Select in Project View', key: '⌥F1', run: () => this.ide.tree.reveal(t.rel, { focus: true }) },
-            t.rel !== null && { label: 'Copy Path', run: () => navigator.clipboard.writeText(this.root + '/' + t.rel) },
-            t.rel !== null && { label: 'Copy Relative Path', run: () => navigator.clipboard.writeText(t.rel) },
-          ]);
-        },
+        oncontextmenu: (e) => this.ide.tabMenu(e, t),
         ondragstart: (e) => { e.dataTransfer.setData('text/x-tab', String(this.tabs.indexOf(t))); },
         ondragover: (e) => { e.preventDefault(); tabEl.classList.add('drag-over'); },
         ondragleave: () => tabEl.classList.remove('drag-over'),

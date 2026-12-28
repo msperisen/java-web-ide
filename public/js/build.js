@@ -6,7 +6,7 @@
 // names in any output link to the code. In test files, ▶ Run above the class and each test.
 
 import { api } from './api.js';
-import { h, toast, debounce, basename, splitter, localGet, localSet, contextMenu, copyText, esc } from './util.js';
+import { h, toast, debounce, basename, splitter, localGet, localSet, copyText, esc } from './util.js';
 import { fromCafebabe, allClasses, testAt } from './test-finder.js';
 import { logFind } from './log-find.js';
 
@@ -388,7 +388,7 @@ export class Build {
     this.detailEl = k.detail;
     const tree = document.createDocumentFragment();
     // the tree: the run, its classes, their tests (Spock iterations under their feature)
-    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? `${toolName(j)} output` : `${j.label} — ${toolName(j)} output`, hint: j.cmd ? shortArgs(j.cmd.slice(1)).join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), oncontextmenu: (e) => this.jobMenu(e) }));
+    tree.append(this.row({ depth: 0, status: jobStatus, label: j.kind === 'compile' ? `${toolName(j)} output` : `${j.label} — ${toolName(j)} output`, hint: j.cmd ? shortArgs(j.cmd.slice(1)).join(' ') : '', sel: this.sel.kind === 'job', onclick: () => this.select({ kind: 'job' }), ctx: j.line ? ['job', j] : null, oncontextmenu: (e) => (j.line ? this.ide.openMenu(e, 'job', j) : e.preventDefault()) }));
     for (const c of classes) {
       const tests = groupTests(c.tests).filter((t) => !this.onlyFailed || bad(t.status) || t.children?.some((x) => bad(x.status)));
       if (this.onlyFailed && !bad(c.status)) continue;
@@ -422,7 +422,7 @@ export class Build {
   /** The window's frame: the header, the tree, the details; made once. */
   skeleton() {
     const head = h('div', { class: 'mvn-head' });
-    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0', onkeydown: (e) => { if (e.key === 'F4') { e.preventDefault(); this.jumpToSource(); } } });
+    const tree = h('div', { class: 'mvn-tree tree', tabindex: '0' });
     const split = h('div', { class: 'mvn-split' });
     const detail = h('div', { class: 'mvn-detail' });
     const body = h('div', { class: 'mvn-body' }, tree, split, detail);
@@ -430,48 +430,44 @@ export class Build {
     logFind(detail, body); // ⌘F in the output and a test's failure and logs
     return { root: h('div', { class: 'mvn' }, head, body), head, tree, body, detail };
   }
-  row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, tests = null, oncontextmenu }) {
+  row({ depth, status, label, hint, twisty = null, onTwisty, sel, onclick, ondblclick, tests = null, ctx = null, oncontextmenu }) {
     // a class or a test: ▶ runs it again, its menu copies the Maven command for it
     const rerun = tests && (() => this.runTests(tests));
-    if (tests) oncontextmenu = (e) => this.testMenu(e, tests, ondblclick, onclick);
-    return h('div', { class: 'row mvn-row' + (sel ? ' selected' : ''), style: { paddingLeft: `${6 + depth * 16}px` }, onclick, ondblclick, oncontextmenu },
+    if (tests && sel) this.selTests = tests;
+    if (tests) { ctx = ['test', { tests, open: ondblclick }]; oncontextmenu = (e) => this.testMenu(e, ctx[1], onclick); }
+    const el = h('div', { class: 'row mvn-row' + (sel ? ' selected' : ''), style: { paddingLeft: `${6 + depth * 16}px` }, onclick, ondblclick, oncontextmenu },
       twisty ? h('span', { class: 'twisty ' + twisty, onclick: (e) => { e.stopPropagation(); onTwisty(); } }, '▶') : h('span', { class: 'twisty' }),
       h('span', { class: `mvn-ico st-${status}` }, ICON[status] || '·'),
       h('span', { class: 'label' }, label),
       hint ? h('span', { class: 'hint' }, hint) : null,
       rerun && !this.running ? h('button', { class: 'mvn-rerun', title: 'Run again', onclick: (e) => { e.stopPropagation(); rerun(); } }, '▶') : null);
+    return ctx ? this.ide.ctx.bind(el, ...ctx) : el;
   }
-  select(sel) { this.sel = sel; this.draw(); this.skel?.tree.focus({ preventScroll: true }); }
+  select(sel) { this.sel = sel; this.selTests = null; this.draw(); this.skel?.tree.focus({ preventScroll: true }); }
 
   // ------------------------------------------------------------------ the menus: run again, copy the command
-  jobMenu(e) {
+  async testMenu(e, target, select) {
     e.preventDefault();
-    const j = this.job;
-    if (!j?.line) return;
-    contextMenu(e.clientX, e.clientY, [
-      { label: `Copy ${toolName(j)} Command`, run: () => this.copy(j.line) },
-      { label: `Copy ${toolName(j)} Command with cd`, run: () => this.copy(`cd ${shq(j.cwd)} && ${j.line}`) },
-      '-',
-      !this.running && { label: '▶ Run Again', run: () => this.rerun() },
-    ]);
-  }
-  async testMenu(e, tests, open, select) {
-    e.preventDefault();
-    const { clientX: x, clientY: y } = e;
+    const { clientX, clientY } = e;
     select?.();
-    const what = tests.length === 1 && tests[0].method ? 'This Test' : 'This Class';
     // the command first: a browser copies only in the click itself, not after waiting for the server
-    let c;
-    try { c = await api.post('/api/build/command', { kind: 'test', tests, options: this.runOptions() }); } catch (err) { c = { error: err.message }; }
-    const copy = (cd) => (c.error ? toast(c.error, 'error') : this.copy(cd ? `cd ${shq(c.cwd)} && ${c.line}` : c.line));
-    contextMenu(x, y, [
-      { label: 'Jump to Source', key: 'F4', run: () => open?.() },
-      '-',
-      !this.running && { label: `▶ Run ${what} Again`, run: () => this.runTests(tests) },
-      !this.running && { label: `🐞 Debug ${what}`, run: () => this.runTests(tests, true) },
-      { label: `Copy ${toolName(c)} Command`, run: () => copy(false) },
-      { label: `Copy ${toolName(c)} Command with cd`, run: () => copy(true) },
-    ]);
+    const command = await this.testCommand(target.tests);
+    this.ide.openMenu({ clientX, clientY, preventDefault() {}, stopPropagation() {} }, 'test', { ...target, command });
+  }
+  async testCommand(tests) {
+    try { return await api.post('/api/build/command', { kind: 'test', tests, options: this.runOptions() }); } catch (err) { return { error: err.message }; }
+  }
+  /** The command that runs just these tests; from a key it is asked for first. */
+  async copyTestCommand(t, cd) {
+    const c = t.command || await this.testCommand(t.tests);
+    return c.error ? toast(c.error, 'error') : this.copyLine(c, cd);
+  }
+  copyLine(c, cd) { return this.copy(cd ? `cd ${shq(c.cwd)} && ${c.line}` : c.line); }
+  toolOf(c) { return toolName(c || this.job || {}); }
+  /** The selected class or test, while the tree has the focus and no row was clicked (F4 after a run). */
+  keyTarget() {
+    if (this.ide.ctx.cur?.id === 'test' || !this.skel?.tree.contains(document.activeElement) || !['class', 'test'].includes(this.sel.kind)) return null;
+    return { tests: this.selTests, open: () => this.jumpToSource() };
   }
   /** F4 in the tree: the selected class or test in the editor (a failed test where it failed). */
   jumpToSource() {

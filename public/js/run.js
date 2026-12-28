@@ -6,7 +6,7 @@
 // A configuration may also be a program that runs elsewhere, to attach to (remote.js).
 
 import { api } from './api.js';
-import { h, toast, localGet, localSet, splitter, contextMenu } from './util.js';
+import { h, toast, localGet, localSet, splitter } from './util.js';
 import { logFind } from './log-find.js';
 import { isRemote, newRemote, remoteProblem, attachTo, addMenu, RemoteForm } from './remote.js';
 
@@ -200,18 +200,14 @@ export class Runs {
   runRow(r) {
     const phase = r.status === 'running' ? (r.phase === 'build' ? 'building…' : r.debug ? 'debugging' : 'running') : r.status === 'exited' ? 'exited' : r.status === 'stopped' ? 'stopped' : `failed${r.code != null ? ` (${r.code})` : ''}`;
     const st = r.status === 'running' ? 'running' : r.status === 'exited' ? 'passed' : r.status === 'stopped' ? 'stopped' : 'failed';
-    return h('div', { class: 'tree-row mvn-row run-row' + (r.id === this.sel ? ' selected' : ''), onclick: () => { this.sel = r.id; this.draw(); },
-      oncontextmenu: (e) => { e.preventDefault(); this.sel = r.id; this.draw(); contextMenu(e.clientX, e.clientY, [
-        r.status === 'running' && { label: '■ Stop', run: () => this.stop(r.id) },
-        { label: r.status === 'running' ? '↻ Restart' : '▶ Run Again', run: () => this.restart(r) },
-        r.status !== 'running' && { label: 'Remove', run: () => api.post('/api/run/remove', { id: r.id }).catch((er) => toast(er.message, 'error')) },
-      ]); } },
+    return this.ide.ctx.bind(h('div', { class: 'tree-row mvn-row run-row' + (r.id === this.sel ? ' selected' : ''), onclick: () => { this.sel = r.id; this.draw(); },
+      oncontextmenu: (e) => { this.sel = r.id; this.draw(); this.ide.openMenu(e, 'run', r); } },
       h('span', { class: `mvn-ico st-${st}` }, ICON[r.status] || '●'),
       h('span', { class: 'label' }, (r.debug ? '🐞 ' : '') + r.name),
       h('span', { class: 'hint' }, ' ' + phase),
       h('span', { class: 'spacer' }),
       r.status === 'running' ? h('button', { class: 'mvn-btn small', title: 'Stop', onclick: (e) => { e.stopPropagation(); this.stop(r.id); } }, '■') : null,
-      h('button', { class: 'mvn-btn small', title: r.status === 'running' ? 'Restart' : 'Run again', onclick: (e) => { e.stopPropagation(); this.restart(r); } }, '↻'));
+      h('button', { class: 'mvn-btn small', title: r.status === 'running' ? 'Restart' : 'Run again', onclick: (e) => { e.stopPropagation(); this.restart(r); } }, '↻')), 'run', r);
   }
   async drawOutput() {
     const d = this.skel?.detail;

@@ -7,10 +7,12 @@
 // that stopped, the variables of the frame you select (objects, arrays, collections and maps
 // unfold), and watches (names, .fields and [index]); the editor shows the line, and a value when
 // the mouse rests on a name. F9 resumes, F8 steps over, F7 steps into, ⇧F8 steps out.
+// The menu of a variable (there, in the watches, on a name in the code: menu-actions.js) copies it,
+// watches it and changes it when it is a simple value (F2).
 
 import { api } from './api.js';
-import { h, toast, localGet, localSet, splitter, debounce } from './util.js';
-import { exprAt } from './debug-expr.js';
+import { h, toast, localGet, localSet, splitter, debounce, copyText } from './util.js';
+import { exprAt, quote, plainValue } from './debug-expr.js';
 
 const STOPPED_LABEL = { breakpoint: 'at a breakpoint', step: 'after a step', pause: 'paused' };
 
@@ -31,6 +33,8 @@ export class Debugger {
     this.watchVals = new Map(); // expr -> node | {error}
     this.currentLine = null; // {uri, ids}
     this.saveBps = new Map(); // rel -> debounced save
+    this.selVar = null; // the path of the row selected in the variables or watches
+    this.setting = null; // {path, input, error}: the value being changed, in its row
     ide.socket.on('debug', ({ ev }) => this.onEvent(ev));
     this.registerEditor();
     this.draw();
@@ -119,6 +123,7 @@ export class Debugger {
     this.threads = [];
     this.vars = null;
     this.watchVals.clear();
+    this.setting = null;
     this.showLine(null);
     this.draw();
   }
@@ -135,7 +140,7 @@ export class Debugger {
     }
     try {
       const sc = await this.cmd('scopes', { threadId: at.threadId, frame: i });
-      const vars = this.shows(at) ? await this.children(sc.ref, '') : null;
+      const vars = this.shows(at) ? await this.children(sc.ref, '', '') : null;
       if (!this.shows(at) || this.frame !== i) return;
       this.vars = vars;
     } catch (e) { if (!this.shows(at)) return; this.vars = [{ name: '', value: e.message, type: '' }]; }
@@ -143,11 +148,11 @@ export class Debugger {
     this.draw();
   }
   /** Variables under a ref, the unfolded ones loaded again (refs are new after every stop). */
-  async children(ref, path) {
+  async children(ref, path, expr) {
     const r = await this.cmd('variables', { ref });
     // Spock's own bookkeeping ($spock_valueRecorder, …) is not the test's
-    const out = r.variables.filter((v) => !v.name.startsWith('$spock_')).map((v) => ({ ...v, path: path + '/' + v.name }));
-    await Promise.all(out.filter((v) => v.ref && this.open.has(v.path)).map(async (v) => { try { v.children = await this.children(v.ref, v.path); } catch { v.children = []; } }));
+    const out = r.variables.filter((v) => !v.name.startsWith('$spock_')).map((v) => ({ ...v, path: path + '/' + v.name, expr: v.seg == null || expr == null ? null : expr + v.seg }));
+    await Promise.all(out.filter((v) => v.ref && this.open.has(v.path)).map(async (v) => { try { v.children = await this.children(v.ref, v.path, v.expr); } catch { v.children = []; } }));
     return out;
   }
   async evalWatches() {
@@ -155,7 +160,7 @@ export class Debugger {
     const s = this.session;
     if (!s?.stoppedAt) return;
     await Promise.all(this.watches.map(async (w) => {
-      try { const v = await this.cmd('evaluate', { threadId: s.stoppedAt.threadId, frame: this.frame, expr: w }); if (v.error) { this.watchVals.set(w, v); return; } v.path = '#' + w; if (v.ref && this.open.has(v.path)) v.children = await this.children(v.ref, v.path); this.watchVals.set(w, v); } catch (e) { this.watchVals.set(w, { error: e.message.replace(/^\w+Exception: /, '') }); }
+      try { const v = await this.cmd('evaluate', { threadId: s.stoppedAt.threadId, frame: this.frame, expr: w }); if (v.error) { this.watchVals.set(w, v); return; } v.path = '#' + w; v.expr = w; if (v.ref && this.open.has(v.path)) v.children = await this.children(v.ref, v.path, w); this.watchVals.set(w, v); } catch (e) { this.watchVals.set(w, { error: e.message.replace(/^\w+Exception: /, '') }); }
     }));
   }
   cmd(cmd, args = {}) { return api.post('/api/debug/' + cmd, { session: this.cur, args }); }
@@ -188,6 +193,103 @@ export class Debugger {
     for (const s of list) try { await api.post('/api/debug/stop', { session: s.id }); } catch (e) { toast(e.message, 'error'); }
   }
 
+  // ------------------------------------------------------------------ a variable's menu (menu-actions.js)
+  // Its target: {from: 'window', path, node, expr, watch?} (a row; `expr` null: nothing a watch
+  // could say leads there) or {from: 'code', expr} (the name at the cursor).
+  rowTarget(node, watch = null) {
+    if (node.name === '(fields)') return { from: 'window', path: node.path, node: null, expr: null, watch: null }; // only a heading
+    return { from: 'window', path: node.path, node: node.error ? null : node, expr: node.expr, watch };
+  }
+  /** A row's target as it is now: every stop, and every change, brings new values. */
+  live(t) {
+    if (t.watch && this.watches.includes(t.watch)) { const v = this.watchVals.get(t.watch); return { ...t, node: v && !v.error ? { ...v, name: t.watch } : null }; }
+    const find = (list) => { for (const n of list || []) { if (n.path === t.path) return n; const c = t.path.startsWith(n.path + '/') && find(n.children); if (c) return c; } return null; };
+    const node = this.isStopped ? find(t.path.startsWith('#') ? [...this.watchVals.values()].filter((v) => !v.error) : this.vars) : null;
+    return node ? this.rowTarget(node) : null;
+  }
+  /** The name at the editor's cursor, while the program is stopped in this file; `focused`: only when nothing else has the focus. */
+  codeTarget({ focused = false } = {}) {
+    const ed = this.ide.editors.editor, m = ed.getModel(), pos = ed.getPosition();
+    if (!this.isStopped || !m || !pos || (focused && !ed.hasTextFocus() && document.activeElement !== document.body)) return null;
+    if (this.frames[this.frame]?.path !== this.ide.editors.relOf(m.uri)) return null;
+    const line = m.getLineContent(pos.lineNumber);
+    // the cursor behind a name's last letter is on it, too
+    const e = exprAt(line, pos.column) || (pos.column > 1 && exprAt(line, pos.column - 1));
+    return e && !/^[A-Z][a-z]/.test(e.text) ? { from: 'code', expr: e.text } : null; // (System, String: a type)
+  }
+  evaluate(expr) { return this.cmd('evaluate', { threadId: this.session.stoppedAt.threadId, frame: this.frame, expr }); }
+  /** A target's value: the row's, or the name in the code evaluated. */
+  async valueOf(t) {
+    if (t.node) return t.node;
+    const v = await this.evaluate(t.expr);
+    if (v.error) throw new Error(`${t.expr}: ${v.error}`);
+    return v;
+  }
+  async textOf(v) { return plainValue(v) ?? (await this.cmd('text', { threadId: this.session.stoppedAt.threadId, ref: v.long || v.ref })).text; }
+  async copyValue(t) {
+    try { if (!(await copyText(await this.textOf(await this.valueOf(t))))) toast('The browser did not allow copying', 'error'); } catch (e) { toast(e.message, 'error'); }
+  }
+  async addWatch(expr) {
+    if (!this.watches.includes(expr)) this.watches = [...this.watches, expr];
+    await this.evalWatches();
+    this.draw();
+  }
+  removeWatch(w) { this.watches = this.watches.filter((x) => x !== w); this.watchVals.delete(w); this.draw(); }
+  /** Set Value…: in the row itself; for a name in the code in a dialog. */
+  async startSet(t) {
+    const at = this.session?.stoppedAt;
+    try {
+      const v = await this.valueOf(t);
+      if (!v.place) return toast(`${t.expr}: only simple values can be changed (numbers, texts, true/false, enums), and no final fields`, 'warn');
+      // a long text shows cut: all of it, or the rest would be lost
+      let text = v.long ? quote(await this.textOf(v)) : v.value;
+      if (!this.shows(at)) return;
+      if (t.from === 'window') {
+        const input = h('input', { class: 'dbg-set', value: text, spellcheck: 'false', title: v.edit, onclick: (e) => e.stopPropagation(), onkeydown: (e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape') { e.preventDefault(); this.setting = null; this.draw(); }
+          if (e.key === 'Enter') { e.preventDefault(); this.finishSet(t, v, input.value, at); }
+        } });
+        this.setting = { path: t.path, input, error: null };
+        this.draw();
+        input.select();
+        return;
+      }
+      for (let error = ''; ;) {
+        text = await this.ide.dialogs.prompt('Set Value', `${error ? error + ' – ' : ''}${t.expr} (${v.edit})`, text, null, { all: true });
+        if (text === null) return;
+        if (!this.shows(at)) return toast('The program went on meanwhile: nothing was changed', 'warn');
+        error = await this.trySet(v, text);
+        if (!error) return;
+      }
+    } catch (e) { toast(e.message, 'error'); }
+  }
+  async finishSet(t, v, text, at) {
+    if (!this.shows(at)) return;
+    const s = this.setting;
+    const error = await this.trySet(v, text);
+    if (error && s && this.setting === s) { s.error = error; this.draw(); s.input.select(); }
+  }
+  /** Sets it and shows everything again; what is wrong with the text, or ''. */
+  async trySet(v, text) {
+    try { await this.cmd('setValue', { threadId: this.session.stoppedAt.threadId, place: v.place, value: text }); } catch (e) { return e.message; }
+    this.setting = null;
+    await this.reload();
+    return '';
+  }
+  /** The frame's values again (toString() of others may say something else now). */
+  async reload() {
+    const at = this.session?.stoppedAt, frame = this.frame;
+    try {
+      const sc = await this.cmd('scopes', { threadId: at.threadId, frame });
+      const vars = await this.children(sc.ref, '', '');
+      if (!this.shows(at) || this.frame !== frame) return;
+      this.vars = vars;
+      await this.evalWatches();
+    } catch (e) { toast(e.message, 'error'); }
+    this.draw();
+  }
+
   // ------------------------------------------------------------------ breakpoints in the editor
   registerEditor() {
     const ed = this.ide.editors.editor;
@@ -208,6 +310,11 @@ export class Debugger {
     });
     for (const m of monaco.editor.getModels()) { this.decorate(m); m.onDidChangeContent(() => this.followEdits(m)); }
     ed.onDidChangeModel(() => this.reshowLine());
+    // the editor's menu has a variable's items while the cursor is on one (a right-click moves it there)
+    this.onVar = ed.createContextKey('ideDebugVar', false);
+    const onVar = () => this.onVar.set(!!this.codeTarget());
+    ed.onDidChangeCursorPosition(onVar);
+    ed.onDidChangeModel(onVar);
     // a value when the mouse rests on a name, while stopped
     const hover = {
       provideHover: async (model, pos) => {
@@ -289,6 +396,7 @@ export class Debugger {
   // ------------------------------------------------------------------ the window
   draw() {
     this.ide.runs?.drawBar(); // its ■ detaches, too
+    this.onVar?.set(!!this.codeTarget());
     const v = this.view;
     if (!v) return;
     const k = (this.skel ||= this.skeleton());
@@ -296,6 +404,7 @@ export class Debugger {
     const s = this.session;
     const stopped = s?.status === 'stopped';
     const btn = (label, title, run, enabled) => h('button', { class: 'mvn-btn dbg-btn', title, disabled: !enabled, onclick: run }, label);
+    const named = (what, id) => { const k = this.ide.keys?.label(id); return k ? `${what} (${k})` : what; };
     const where = stopped && s.stoppedAt?.location ? `${s.stoppedAt.location.sourceName || s.stoppedAt.location.className}:${s.stoppedAt.location.line}` : '';
     const remotes = [...this.sessions.values()].filter((x) => x.remote);
     k.head.replaceChildren(...[
@@ -305,11 +414,11 @@ export class Debugger {
       h('span', { class: 'muted' }, !s ? ' nothing is being debugged' : s.status === 'attaching' ? (s.remote ? ' attaching…' : ' waiting for the program…') : stopped ? ` stopped ${STOPPED_LABEL[s.stoppedAt?.reason] || ''} · ${s.stoppedAt?.threadName || ''}${where ? ' · ' + where : ''}` : ' running'),
       s?.remote ? h('span', { class: 'dbg-where' + (s.remote.context ? ' cluster' : ''), title: s.remote.context ? 'A shared cluster: requests of others stop at your breakpoints too' : 'A program the IDE did not start' }, s.remote.context ? `${s.remote.context} · ${s.remote.where}` : s.remote.where) : null,
       h('span', { class: 'spacer' }),
-      btn('▶', 'Resume (F9)', () => this.resume(), stopped),
+      btn('▶', named('Resume', 'debugResume'), () => this.resume(), stopped),
       btn('⏸', s?.suspend === 'thread' ? 'Pause: not here, it would stop the whole program' : 'Pause', () => this.pause(), s && s.status === 'running' && s.suspend !== 'thread'),
-      btn('↷', 'Step Over (F8)', () => this.stepOver(), stopped),
-      btn('↓', 'Step Into (F7)', () => this.stepInto(), stopped),
-      btn('↑', 'Step Out (⇧F8)', () => this.stepOut(), stopped),
+      btn('↷', named('Step Over', 'debugStepOver'), () => this.stepOver(), stopped),
+      btn('↓', named('Step Into', 'debugStepInto'), () => this.stepInto(), stopped),
+      btn('↑', named('Step Out', 'debugStepOut'), () => this.stepOut(), stopped),
       btn('■', s?.remote ? 'Detach: the program goes on' : 'Stop the program', () => this.stopSession(), !!s),
       remotes.length > 1 ? h('button', { class: 'mvn-btn', title: 'Leave all programs the debugger is attached to: they go on', onclick: () => this.detach(remotes) }, 'Detach All') : null,
       h('button', { class: 'mvn-btn', title: 'The program’s output', disabled: !s || !!s.remote, onclick: () => this.ide.bottom.show(s?.id.startsWith('test-') ? 'maven' : 'run') }, 'Output')].filter(Boolean));
@@ -325,19 +434,20 @@ export class Debugger {
     // watches
     const add = h('input', { class: 'dbg-watch-add', placeholder: '+ watch: name, a.field, list[0]…', spellcheck: 'false', onkeydown: async (e) => {
       if (e.key !== 'Enter' || !e.target.value.trim()) return;
-      this.watches = [...this.watches, e.target.value.trim()];
+      const w = e.target.value.trim();
       e.target.value = '';
-      await this.evalWatches();
-      this.draw();
+      await this.addWatch(w);
       this.skel.watches.querySelector('.dbg-watch-add')?.focus();
     } });
     k.watches.replaceChildren(add, ...this.watches.map((w) => {
       const v = this.watchVals.get(w);
-      const rm = h('button', { class: 'mvn-btn small dbg-rm', title: 'Remove the watch', onclick: async () => { this.watches = this.watches.filter((x) => x !== w); this.draw(); } }, '✕');
-      if (!v) return h('div', { class: 'tree-row dbg-var' }, h('span', { class: 'dbg-name' }, w), h('span', { class: 'muted' }, stopped ? ' …' : ''), h('span', { class: 'spacer' }), rm);
-      if (v.error) return h('div', { class: 'tree-row dbg-var' }, h('span', { class: 'dbg-name' }, w), h('span', { class: 'dbg-err' }, ' ' + v.error), h('span', { class: 'spacer' }), rm);
-      return this.varNode({ ...v, name: w }, 0, rm);
+      const rm = h('button', { class: 'mvn-btn small dbg-rm', title: 'Remove the watch', onclick: (e) => { e.stopPropagation(); this.removeWatch(w); } }, '✕');
+      const row = (...kids) => this.varRow({ path: '#' + w, expr: w, error: true }, w, {}, ...kids);
+      if (!v) return row(h('span', { class: 'dbg-name' }, w), h('span', { class: 'muted' }, stopped ? ' …' : ''), h('span', { class: 'spacer' }), rm);
+      if (v.error) return row(h('span', { class: 'dbg-name' }, w), h('span', { class: 'dbg-err' }, ' ' + v.error), h('span', { class: 'spacer' }), rm);
+      return this.varNode({ ...v, name: w }, 0, rm, w);
     }));
+    if (this.setting && k.root.contains(this.setting.input) && document.activeElement !== this.setting.input) this.setting.input.focus();
   }
   skeleton() {
     const head = h('div', { class: 'mvn-head' });
@@ -352,21 +462,30 @@ export class Debugger {
     splitter(s2, wp, { axis: 'x', min: 160, max: 900, invert: true, key: 'dbgWatchesWidth' });
     return { root: h('div', { class: 'mvn dbg' }, head, body), head, frames, vars, watches };
   }
-  varNode(n, depth, extra = null) {
+  /** A row of the variables or watches: selected by a click, with its menu. */
+  varRow(node, watch, attrs, ...kids) {
+    const target = this.rowTarget(node, watch);
+    const pick = () => { this.selVar = node.path; for (const r of this.skel.root.querySelectorAll('.dbg-var.selected')) r.classList.remove('selected'); row.classList.add('selected'); };
+    const row = h('div', { ...attrs, class: 'tree-row dbg-var' + (this.selVar === node.path ? ' selected' : ''), onmousedown: pick,
+      ondblclick: node.place ? () => this.startSet(target) : null, oncontextmenu: (e) => this.ide.openMenu(e, 'debugVar', this.live(target) || target) }, ...kids);
+    return this.ide.ctx.bind(row, 'debugVar', target);
+  }
+  varNode(n, depth, extra = null, watch = null) {
     const open = n.ref && this.open.has(n.path);
-    const row = h('div', { class: 'tree-row dbg-var', style: { paddingLeft: `${6 + depth * 14}px` }, title: n.type || '',
-      onclick: n.ref ? () => this.toggleVar(n) : null },
+    const setting = this.setting?.path === n.path ? this.setting : null;
+    const row = this.varRow(n, watch, { style: { paddingLeft: `${6 + depth * 14}px` }, title: n.type || '', onclick: n.ref ? () => this.toggleVar(n) : null },
       h('span', { class: 'twisty' + (n.ref ? (open ? ' open' : '') : ' none') }, n.ref ? (open ? '▾' : '▸') : ''),
       h('span', { class: 'dbg-name' }, n.name), n.name && n.value !== '' ? h('span', { class: 'muted' }, ' = ') : null,
-      h('span', { class: 'dbg-val' + (/^"/.test(n.value) ? ' str' : /^-?\d/.test(n.value) ? ' num' : n.value === 'null' ? ' nul' : '') }, n.value),
+      setting ? setting.input : h('span', { class: 'dbg-val' + (/^"/.test(n.value) ? ' str' : /^-?\d/.test(n.value) ? ' num' : n.value === 'null' ? ' nul' : '') }, n.value),
       extra ? h('span', { class: 'spacer' }) : null, extra);
-    if (!open || !n.children) return row;
+    const wrong = setting?.error ? h('div', { class: 'dbg-err dbg-wrong', style: { paddingLeft: `${20 + depth * 14}px` } }, setting.error) : null;
+    if (!open || !n.children) return wrong ? h('div', {}, row, wrong) : row;
     return h('div', {}, row, ...n.children.map((c) => this.varNode(c, depth + 1)));
   }
   async toggleVar(n) {
     if (this.open.has(n.path)) { this.open.delete(n.path); this.draw(); return; }
     this.open.add(n.path);
-    if (!n.children) { try { n.children = await this.children(n.ref, n.path); } catch (e) { n.children = [{ name: '', value: e.message, type: '' }]; } }
+    if (!n.children) { try { n.children = await this.children(n.ref, n.path, n.expr); } catch (e) { n.children = [{ name: '', value: e.message, type: '' }]; } }
     this.draw();
   }
   async showThread(threadId) {

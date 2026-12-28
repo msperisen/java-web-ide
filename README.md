@@ -583,8 +583,17 @@ each waits on a port of its own and gets a debug session of its own (Gradle:
   variables (`this` and the locals; objects unfold into their fields, arrays into elements,
   collections into their elements and maps into their entries, with `toString()` where a class has
   one; Groovy's captured variables show what they hold, Spock's own bookkeeping is hidden), and
-  watches: a name, `.fields`, `[index]` of an array or a list (`order.items[0].price`). Resting
-  the mouse on a name in the code shows its value.
+  watches: a name, `.fields`, `[index]` of an array or a collection, `["key"]` of a map
+  (`order.items[0].price`, `stock["tea"]`). Resting the mouse on a name in the code shows its value.
+- **A variable's menu** (right-click a variable, anything unfolded from it, a watch, or a name in
+  the code while the program is stopped there): *Set Value…*, *Copy Value* (a text without its
+  quotes, all of it; an object's `toString()`), *Copy Name*, *Copy Path* (`items[0].price`),
+  *Add to Watches*, *Remove Watch*.
+- **Changing a value**: F2 or a double-click on the row, or *Set Value…*; Enter sets it, Esc leaves
+  it. For numbers, `boolean`, `char`, texts, their boxed types and enums, in variables, fields,
+  array and list elements and map values. Texts are written as in Java (`"a\nb"`), `null` where
+  the type allows it. Not for final fields, elements of a set, or whole objects. In the code F2
+  stays *Rename*; use the menu there, or give *Set Value* a key of its own.
 - **Stepping**: ▶ Resume (F9), Step Over (F8), Step Into (F7), Step Out (⇧F8), ⏸ Pause, ■ Stop.
   Steps do not stop in the JDK or Groovy's runtime, nor in a lambda's generated class.
 - **Remote JVM** (the toolbar's configurations → *Edit Configurations…* → *+ Add* → *Remote JVM*): attaches to a program that runs already, at a
@@ -634,8 +643,16 @@ action that has a key, or can have one:
   search by key. Once the field holds words, ⌘A/C/V/X/Z and moving by word edit them; ⌘V always
   pastes. Search Everywhere's *Actions* (⇧⇧, ⇧⌘A) search the same way, and a key pressed in its
   field switches to *Actions*.
+- **What the context menus offer** is here too, and in Find Action: named by its area (*Debug: Set
+  Value…*, *Project: Rename…*, *Commit: Copy Hash*), with the place it works in beside it, which
+  can be searched as well (`variable`, `commit`). Such a key counts only there: on the row selected
+  last in that window, while it shows; for a variable also at the cursor in the code. So one key
+  can do different things in different places (⌘D compares files in the tree, shows the diff in
+  the Commit window, duplicates the line in the editor); ⓘ marks those. The menus show the keys as
+  they are set. Find Action puts what fits the current selection first and names it (*Debug: Copy
+  Value — note*); what has nothing to act on is grey, and says what it needs.
 - **Change a key**: click it and press the new one (Esc: cancel, ⌫: no key). A key another
-  action has asks first (*Assign* takes it from there); a key the browser keeps (⌘W, ⌘T, ⌘N,
+  action has in the same place asks first (*Assign* takes it from there); a key the browser keeps (⌘W, ⌘T, ⌘N,
   ⌘Q, …) or one that types in the editor (a letter without ⌘, ⌃ or ⌥) is refused. Keys of the
   editor itself work the same (⌘/ comment, ⌃Space completion, ⇧F12 peek usages); ⇧⇧ stays fixed.
 - **Presets**: *IntelliJ IDEA* (the default, the table below) and *VS Code* (⌘P go to file,
@@ -671,7 +688,7 @@ action that has a key, or can have one:
 | Debug: toggle breakpoint | ⌘F8 | | Debug tool window | ⌘5 |
 | Debug: resume / step over (when stopped) | F9 / F8 | | Debug: step into / step out | F7 / ⇧F8 |
 | AI Chat: show / hide | ⇧⌘I | | AI: ask about the selection, in the code | ⌘I |
-| MR diff: comment on this line | ⌥⌘C | | | |
+| MR diff: comment on this line | ⌥⌘C | | Debug: Set Value (on a variable) | F2 |
 | Hide tool window | ⇧Esc | | Extend / shrink selection | ⌥↑ / ⌥↓ |
 | Keymap (search, change keys) | `?` in the toolbar | | | |
 
@@ -826,7 +843,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/run` · `GET /api/run/mains` · `GET /api/run/output?id=` | | the runs and the debugger's state · the classes that can run · a run's output |
 | `POST /api/run/start` · `/stop` · `/remove` | `{config: {name, mainClass, module, args, vmArgs, env, profiles}, debug?, options?}` · `{id}` · `{id}` | the runs; output, status and end come as `run` messages |
 | `GET/POST /api/debug/breakpoints` | `{path, lines}` | all breakpoints and sessions · a file's breakpoints (to every session) |
-| `POST /api/debug/{continue,next,stepIn,stepOut,pause,threads,stack,scopes,variables,evaluate}` · `/api/debug/stop` | `{session, args}` · `{session, terminate}` | the adapter's answer; events (`stopped`, `continued`, `breakpoints`, `session`) come as `debug` messages |
+| `POST /api/debug/{continue,next,stepIn,stepOut,pause,threads,stack,scopes,variables,evaluate,setValue,text}` · `/api/debug/stop` | `{session, args}` · `{session, terminate}` | the adapter's answer; events (`stopped`, `continued`, `breakpoints`, `session`) come as `debug` messages |
 | `POST /api/debug/attach` | `{config}`: `{kind: 'remote', name, host, port, suspend}` or `{kind: 'pod', name, context, namespace, workload: {kind, name}, container, port, pods: 'all' \| 'one', suspend}` (`suspend`: `thread`, `all`) | `{sessions, problems}` |
 | `POST /api/debug/kube/option` | `{context, namespace, workload, container, port, on, expect?}`: planned only, or with `expect` (the planned value) applied | `{was, value, from, warnings, applied}` |
 | `GET /api/debug/kube/{contexts,namespaces,workloads,pods}` · `POST /api/debug/kube/allow` | `context`, `namespace`, `kind`, `name` · `{context, allow}` | read with `kubectl`; only contexts allowed for debugging answer (403) |
@@ -886,11 +903,11 @@ java-web-ide/
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, contexts (what actions act on), menu-actions (the context menus), log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index, git, ai, forge, lsp, maven, gradle, run-debug, review-merge, markdown (*.test.js)
+└── test/                index, git, ai, forge, lsp, maven, gradle, run-debug, debug-values, contexts, review-merge, markdown (*.test.js)
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.

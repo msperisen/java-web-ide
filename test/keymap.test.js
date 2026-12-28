@@ -8,7 +8,7 @@ import { normalizeKeymap, normalize as normalizeSettings } from '../server/setti
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // the actions' keys as main.js has them: {id: key text}
-const mainJs = fs.readFileSync(path.join(here, '../public/js/main.js'), 'utf8');
+const mainJs = ['main.js', 'menu-actions.js'].map((f) => fs.readFileSync(path.join(here, '../public/js', f), 'utf8')).join('\n');
 const ACTIONS = Object.fromEntries([...mainJs.matchAll(/\{ id: '(\w+)', label: '[^']*',(?: keys: '([^']*)',)?/g)].map((m) => [m[1], m[2] || '']));
 const KEYED = Object.fromEntries([...mainJs.matchAll(/\{ id: '(\w+)', label: '[^']*', keys: '([^']*)', (?:scope|builtin)/g)].map((m) => [m[1], m[2]]));
 // off the Mac: `keysOther` where an action has one

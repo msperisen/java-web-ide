@@ -275,12 +275,9 @@ export class Git {
       for (const f of fs) list.append(this.fileRow(f, {
         check: h('input', { type: 'checkbox', checked: checked.has(f.path) ? true : null, onclick: (e) => e.stopPropagation(), onchange: (e) => { e.target.checked ? checked.add(f.path) : checked.delete(f.path); count.textContent = countText(); } }),
         open: () => this.compareFiles({ repo: this.repo, a: 'HEAD', b: WT, files: files.map((x) => ({ ...x, code: x.kind === 'untracked' ? '?' : null })) }, files.indexOf(f)),
-        menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
-          { label: 'Show Diff', key: '⌘D', run: () => this.compareFiles({ repo: this.repo, a: 'HEAD', b: WT, files }, files.indexOf(f)) },
-          this.ideRel(this.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File', run: () => this.ide.editors.open(this.ideRel(this.repo, f.path)) },
-          { label: 'Show History', run: () => this.history(st?.branch || 'HEAD', f.path) },
-          f.kind !== 'untracked' && { label: 'Rollback…', run: () => this.rollback([f.path]) },
-        ]),
+        target: { path: f.path, rel: this.ideRel(this.repo, f.path), kind: f.kind,
+          diff: () => this.compareFiles({ repo: this.repo, a: 'HEAD', b: WT, files }, files.indexOf(f)),
+          history: () => this.history(st?.branch || 'HEAD', f.path), rollback: f.kind !== 'untracked' ? () => this.rollback([f.path]) : null },
       }));
     }
     if (!files.length) list.append(h('div', { class: 'empty' }, st?.error ? st.error : 'No changes.'));
@@ -303,16 +300,16 @@ export class Git {
     const body = h('div', { class: 'git-commit-view' }, list, side);
     view.replaceChildren(h('div', { class: 'rv' }, head, body));
   }
-  fileRow(f, { check = null, open, menu, extra = null, selected = false }) {
+  fileRow(f, { check = null, open, target, extra = null, selected = false }) {
     const rel = f.path;
-    return h('div', { class: `git-file git-${f.kind}${selected ? ' selected' : ''}`, title: `${f.kind}${f.from ? ' from ' + f.from : ''}: ${rel}`, onclick: open, oncontextmenu: (e) => { e.preventDefault(); menu?.(e); } },
+    return this.ide.ctx.bind(h('div', { class: `git-file git-${f.kind}${selected ? ' selected' : ''}`, title: `${f.kind}${f.from ? ' from ' + f.from : ''}: ${rel}`, onclick: open, oncontextmenu: (e) => this.ide.openMenu(e, 'change', target) },
       check,
       h('span', { class: 'git-letter' }, KIND_LETTER[f.kind] || '·'),
       h('span', { class: 'ficon ' + fileIconClass(basename(rel)) }),
       h('span', { class: 'git-name' }, basename(rel)),
       h('span', { class: 'muted git-dir' }, dirname(rel) + (f.from ? `  ← ${f.from}` : '')),
       f.binary ? h('span', { class: 'muted' }, 'binary') : f.added != null ? h('span', { class: 'git-stat' }, h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del' }, `−${f.deleted}`)) : null,
-      extra);
+      extra), 'change', target);
   }
   async commit(andPush) {
     const view = this.ide.bottom.views.git;
@@ -531,11 +528,8 @@ export class Git {
     cs.files.forEach((f, i) => {
       const d = dirname(f.path);
       if (d !== dir) { list.append(h('div', { class: 'git-group dir' }, '▾ ', d || '/')); dir = d; }
-      const row = this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), menu: (ev) => contextMenu(ev.clientX, ev.clientY, [
-        { label: 'Show Diff', run: () => this.diff.open(i) },
-        this.ideRel(cs.repo, f.path) != null && f.kind !== 'deleted' && { label: 'Open File (working tree)', run: () => this.ide.editors.open(this.ideRel(cs.repo, f.path)) },
-        cs.kind !== 'files' && { label: 'Show History', run: () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) },
-      ]) });
+      const row = this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), target: { path: f.path, rel: this.ideRel(cs.repo, f.path), kind: f.kind,
+        diff: () => this.diff.open(i), history: cs.kind !== 'files' ? () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) : null } });
       row.dataset.i = i;
       list.append(row);
     });
@@ -631,26 +625,20 @@ export class Git {
       h('button', { onclick: () => this.compareDialog() }, 'Compare…'));
     const list = h('div', { class: 'git-log', tabindex: '0' });
     for (const c of commits) {
-      list.append(h('div', { class: 'git-commit-row', title: `${c.hash}\n${c.author}\n${new Date(c.when).toLocaleString()}`, onclick: () => this.showCommitChanges(repo, c, file),
-        oncontextmenu: (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [
-          { label: 'Show Changes of This Commit', run: () => this.showCommitChanges(repo, c, file) },
-          { label: 'Compare with Working Tree', run: () => this.compare(c.short, WT) },
-          { label: `Compare with '${this.status?.branch || 'HEAD'}'`, run: () => this.compare(c.short, this.status?.branch || 'HEAD') },
-          { label: 'Checkout (detached)', run: () => this.checkout(c.hash) },
-          { label: 'New Branch from Here…', run: () => this.newBranch(c.hash) },
-          { label: 'New Worktree from Here…', run: () => this.worktreesDialog({ base: c.short }) },
-          { label: 'Copy Hash', run: () => navigator.clipboard.writeText(c.hash) },
-        ]); } },
+      const target = { repo, commit: c, file };
+      list.append(this.ide.ctx.bind(h('div', { class: 'git-commit-row', title: `${c.hash}\n${c.author}\n${new Date(c.when).toLocaleString()}`, onclick: () => this.showCommitChanges(repo, c, file),
+        oncontextmenu: (e) => this.ide.openMenu(e, 'commit', target) },
         h('span', { class: 'git-hash' }, c.short),
         h('span', { class: 'git-subject' }, c.subject),
         ...c.refs.filter(Boolean).slice(0, 3).map((r) => h('span', { class: 'git-ref' }, r.replace('HEAD -> ', '● '))),
         h('span', { class: 'spacer' }),
-        h('span', { class: 'muted' }, `${c.author} · ${ago(c.when)}`)));
+        h('span', { class: 'muted' }, `${c.author} · ${ago(c.when)}`)), 'commit', target));
     }
     if (!commits.length) list.append(h('div', { class: 'empty' }, 'No commits.'));
     view.replaceChildren(h('div', { class: 'rv' }, head, list));
     this.ide.bottom.show('compare');
   }
+  compareWithTree(rev) { return this.compare(rev, WT); }
   async showCommitChanges(repo, c, file = null) {
     let info;
     try { info = await api.get(`api/git/commit?${q({ repo, rev: c.hash })}`); } catch (e) { return toast(e.message, 'error'); }
@@ -963,12 +951,20 @@ class DiffViewer {
     for (const [ed, side] of [[this.editor.getModifiedEditor(), 'new'], [this.editor.getOriginalEditor(), 'old']]) {
       const key = ed.createContextKey('ideDiffComments', false);
       (this.commentKeys ||= []).push(key);
-      ed.addAction({
-        id: 'ide.diffComment', label: 'Comment on This Line…', contextMenuGroupId: '0_comment', precondition: 'ideDiffComments',
-        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyC],
-        run: () => this.commentAt(side),
-      });
+      let added = null;
+      const add = () => {
+        added?.dispose();
+        added = ed.addAction({ id: 'ide.diffComment', label: 'Comment on This Line…', contextMenuGroupId: '0_comment', precondition: 'ideDiffComments',
+          keybindings: this.git.ide.keys.monaco('diffComment'), run: () => this.commentAt(side) });
+      };
+      add();
+      this.git.ide.keys.onChange(add); // another key in the Keymap
     }
+  }
+  /** The side whose text has the focus, while the comparison takes comments. */
+  commentSide() {
+    if (!this.editor || !this.git.compareState?.comment) return null;
+    return this.editor.getOriginalEditor().hasTextFocus() ? 'old' : this.editor.getModifiedEditor().hasTextFocus() ? 'new' : null;
   }
   /** The line under the cursor of one side, to comment on (cs.comment does it). */
   commentAt(side) {

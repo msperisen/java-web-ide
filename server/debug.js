@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const ADAPTER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'debugger', 'IdeDebugger.java');
 /** What a page may ask a stopped (or running) program. */
-export const DEBUG_COMMANDS = new Set(['continue', 'next', 'stepIn', 'stepOut', 'pause', 'threads', 'stack', 'scopes', 'variables', 'evaluate']);
+export const DEBUG_COMMANDS = new Set(['continue', 'next', 'stepIn', 'stepOut', 'pause', 'threads', 'stack', 'scopes', 'variables', 'evaluate', 'setValue', 'text']);
 
 /** A free TCP port on this machine (for the JVM's debug agent). */
 export function freePort() {
@@ -95,7 +95,7 @@ export class Debugger {
     if (!s || !s.attached) throw Object.assign(new Error('no such debug session (it ended?)'), { status: 404 });
     // a name that is no variable here (hover goes over every word): an answer, not a failure
     if (cmd === 'evaluate') return s.request({ ...args, cmd }).catch((e) => ({ error: e.message.replace(/^\w+Exception: /, '') }));
-    const out = await s.request({ ...args, cmd });
+    const out = await s.request({ ...args, cmd }).catch((e) => { throw Object.assign(e, { message: e.message.replace(/^\w+Exception: /, '') }); });
     if (cmd === 'stack') for (const f of out.frames || []) f.path = this.resolve(f);
     return out;
   }

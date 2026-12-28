@@ -6,7 +6,7 @@
 // toggles (one set for both tools); what runs shows in the Build tool window at the bottom.
 
 import { api } from './api.js';
-import { h, toast, debounce, contextMenu, localGet, localSet } from './util.js';
+import { h, toast, debounce, localGet, localSet } from './util.js';
 
 const ICON = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="15" height="15" rx="3"/><path d="M13.2 7.4A3.6 3.6 0 1 0 13.6 11H10.4"/></svg>';
 const SVG = {
@@ -158,10 +158,11 @@ export class GradlePanel {
     if (!this.builds) { b.replaceChildren(h('div', { class: 'mvn-note muted' }, 'Reading the builds…')); return; }
     if (!this.builds.length) { b.replaceChildren(h('div', { class: 'mvn-note muted' }, this.problem || 'No Gradle build here: no settings.gradle or build.gradle in this folder (or 3 folders down).')); return; }
     const rows = [];
-    const row = ({ depth, key, open, icon, label, hint, cls = '', title, onclick, ondblclick, oncontextmenu, extra, onopen }) => {
-      rows.push(h('div', { class: `row mvp-row ${cls}`, style: { paddingLeft: `${4 + depth * 16}px` }, title, onclick, ondblclick, oncontextmenu },
+    const row = ({ depth, key, open, icon, label, hint, cls = '', title, onclick, ondblclick, ctx, extra, onopen }) => {
+      const el = h('div', { class: `row mvp-row ${cls}`, style: { paddingLeft: `${4 + depth * 16}px` }, title, onclick, ondblclick, oncontextmenu: ctx && ((e) => this.ide.openMenu(e, ...ctx)) },
         open == null ? h('span', { class: 'twisty leaf' }) : h('span', { class: 'twisty ' + (open ? 'open' : 'closed'), onclick: (e) => { e.stopPropagation(); this.setOpenKey(key, !open); if (!open) onopen?.(); } }, '▶'),
-        icon, h('span', { class: 'label' }, label), hint ? h('span', { class: 'hint' }, hint) : null, extra || null));
+        icon, h('span', { class: 'label' }, label), hint ? h('span', { class: 'hint' }, hint) : null, extra || null);
+      rows.push(ctx ? this.ide.ctx.bind(el, ctx[0], ctx[1]) : el);
     };
     const tasksOf = (build, p, depth) => {
       const key = `${build.dir}|${p.path}`;
@@ -170,7 +171,7 @@ export class GradlePanel {
       const st = this.tasks.get(key);
       if (open && !st) queueMicrotask(() => this.loadTasks(build, p));
       row({ depth, key: tk, open, icon: h('span', { class: 'mvp-folder' }), label: 'Tasks', hint: st?.loading ? 'reading…' : st?.tasks ? String(st.tasks.length) : '', onopen: () => this.loadTasks(build, p),
-        oncontextmenu: (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [{ label: 'Read the Tasks Again', run: () => this.loadTasks(build, p, true) }]); } });
+        ctx: ['gradleProject', { build, project: p }, ['gradleReadTasks']] });
       if (!open) return;
       if (!st || st.loading) { rows.push(h('div', { class: 'mvn-note muted', style: { paddingLeft: `${20 + (depth + 1) * 16}px` } }, 'Gradle lists the tasks (it configures the build)…')); return; }
       if (st.error) { rows.push(h('div', { class: 'mvn-note err', style: { paddingLeft: `${20 + (depth + 1) * 16}px`, whiteSpace: 'pre-wrap' } }, st.error)); return; }
@@ -207,7 +208,7 @@ export class GradlePanel {
         title: `${build.settings || root.buildFile || build.dir}`,
         onclick: () => { this.focus = { build, project: root }; this.sel = { key: null, tasks: [] }; this.draw(); },
         ondblclick: () => this.openFile(build, root),
-        oncontextmenu: (e) => { e.preventDefault(); this.projectMenu(e, build, root); },
+        ctx: ['gradleProject', { build, project: root }],
       });
       if (!open) continue;
       tasksOf(build, root, 1);
@@ -225,7 +226,7 @@ export class GradlePanel {
           cls: this.focus?.project === p && !this.sel.tasks.length ? 'selected' : '', title: `${p.path} in ${p.dir}${p.buildFile ? `\n${p.buildFile}` : '\n(configured by the root build file)'}`,
           onclick: () => { this.focus = { build, project: p }; this.sel = { key: null, tasks: [] }; this.draw(); },
           ondblclick: () => this.openFile(build, p),
-          oncontextmenu: (e) => { e.preventDefault(); this.projectMenu(e, build, p); },
+          ctx: ['gradleProject', { build, project: p }],
         });
         if (o) tasksOf(build, p, 3);
       }
@@ -245,20 +246,7 @@ export class GradlePanel {
     const f = p.buildFile || (p.path === ':' ? build.settings : null);
     if (f) this.ide.editors.open(f); else toast(`${p.path} has no build file of its own: the root's configures it`);
   }
-  projectMenu(e, build, p) {
-    const dir = dirOf(build, p);
-    const f = p.buildFile || (p.path === ':' ? build.settings : null);
-    contextMenu(e.clientX, e.clientY, [
-      { label: 'Run Gradle Task…', run: () => this.taskDialog(dir) },
-      { label: `Run: gradle ${p.path === ':' ? 'build' : `${p.path}:build`}`, run: () => this.run('build', dir) },
-      { label: 'Run Its Tests', run: () => this.build.runPath(dir === '.' ? '' : dir) },
-      '-',
-      f && { label: `Open ${f.split('/').pop()}`, run: () => this.ide.editors.open(f) },
-      p.path === ':' && build.settings && p.buildFile && { label: `Open ${build.settings.split('/').pop()}`, run: () => this.ide.editors.open(build.settings) },
-      { label: 'Select in Project', run: () => this.ide.tree.reveal?.(f || dir) },
-      '-',
-      { label: 'Read the Tasks Again', run: () => { this.setOpenKey(`${build.dir}|${p.path}#tasks`, true); this.loadTasks(build, p, true); } },
-      { label: 'Reload All Gradle Projects', run: () => this.reload() },
-    ]);
-  }
+  dirOf(build, p) { return dirOf(build, p); }
+  /** The tasks of a project, listed by Gradle again (its node opens). */
+  readTasks(build, p) { this.setOpenKey(`${build.dir}|${p.path}#tasks`, true); this.loadTasks(build, p, true); }
 }

@@ -25,8 +25,18 @@ import { Runs } from './run.js';
 import { MavenPanel } from './maven-panel.js';
 import { GradlePanel } from './gradle-panel.js';
 import { MarkdownView } from './markdown-view.js';
+import { Contexts } from './contexts.js';
+import { menuActions } from './menu-actions.js';
 
 const monaco = window.monaco;
+
+// The editor's context menu, as in IntelliJ: [group, order, when (a Monaco context key)]
+const EDITOR_MENU = {
+  gotoDeclaration: ['0_ide', 0], findUsages: ['0_ide', 1], callHierarchy: ['0_ide', 2], typeHierarchy: ['0_ide', 3], gotoImplementation: ['0_ide', 4],
+  debugSetValue: ['0_debug', 0, 'ideDebugVar'], debugCopyValue: ['0_debug', 1, 'ideDebugVar'], debugCopyName: ['0_debug', 2, 'ideDebugVar'], debugAddWatch: ['0_debug', 3, 'ideDebugVar'],
+  runTestAtCursor: ['7_run', 0], aiAsk: ['8_ai', 0], aiAddSelection: ['8_ai', 1],
+  compareClipboard: ['9_compare', 0], gitShowDiff: ['9_compare', 1], gitRollback: ['9_compare', 2],
+};
 
 async function boot() {
   registerLanguages();
@@ -46,6 +56,16 @@ async function boot() {
   ide.host = (() => { try { return window.parent !== window ? window.parent.__javaIdeHost || null : null; } catch { return null; } })();
   if (ide.host) document.documentElement.dataset.embedded = '1';
   document.documentElement.dataset.theme = ide.theme;
+
+  // what the actions of context menus act on, and the menus themselves (contexts.js)
+  ide.ctx = new Contexts();
+  ide.ctx.follow(window, '#ctxmenu, #overlay');
+  ide.openMenu = (e, id, target, menu = null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items = ide.ctx.items(id, target, { byId: ide.actions.byId, keyOf: (a) => ide.keys.label(a), menu });
+    if (items.length) contextMenu(e.clientX, e.clientY, items);
+  };
 
   ide.socket = new Socket();
   ide.lsp = new LspClient(ide.socket);
@@ -89,7 +109,7 @@ async function boot() {
   ide.actions = createActions(ide);
   // the keymap (keys.js): the actions' keys, a preset's, the person's own; until the
   // settings come: the actions' own
-  ide.keys = new Keys(ide, ide.actions.list(), { menu: { gotoDeclaration: ['0_ide', 0], findUsages: ['0_ide', 1], callHierarchy: ['0_ide', 2], typeHierarchy: ['0_ide', 3], gotoImplementation: ['0_ide', 4] } });
+  ide.keys = new Keys(ide, ide.actions.list(), { menu: EDITOR_MENU });
   ide.keys.apply();
   api.get('/api/keymap').then((k) => ide.keys.set(k)).catch(() => {});
 
@@ -340,8 +360,6 @@ function createActions(ide) {
     { id: 'findInFiles', label: 'Find in Files…', keys: 'Shift+Mod+F', scope: 'global', run: () => ide.dialogs.findInFiles() },
     { id: 'save', label: 'Save', keys: 'Mod+S', scope: 'global', run: () => ide.editors.save() },
     { id: 'saveAll', label: 'Save All', keys: 'Alt+Mod+S', scope: 'global', run: () => ide.editors.saveAll() },
-    { id: 'closeTab', label: 'Close Tab', keys: 'Alt+W', scope: 'global', run: () => ide.editors.close(ide.editors.shown || ide.editors.active) },
-    { id: 'closeOthers', label: 'Close Other Tabs', run: () => { const t = ide.editors.shown || ide.editors.active; if (t) ide.editors.closeOthers(t); } },
     { id: 'nextTab', label: 'Next Tab', keys: 'Alt+Shift+Right', scope: 'global', run: () => ide.editors.nextTab(1) },
     { id: 'prevTab', label: 'Previous Tab', keys: 'Alt+Shift+Left', scope: 'global', run: () => ide.editors.nextTab(-1) },
     { id: 'back', label: 'Navigate Back', keys: 'Mod+BracketLeft', scope: 'global', run: () => ide.editors.goBack() },
@@ -354,7 +372,6 @@ function createActions(ide) {
     { id: 'findView', label: 'Find Tool Window', keys: 'Mod+3', scope: 'global', run: () => ide.bottom.toggle('find') },
     { id: 'problemsView', label: 'Problems', keys: 'Mod+6', scope: 'global', run: () => ide.bottom.toggle('problems') },
     { id: 'hideBottom', label: 'Hide Tool Window', keys: 'Shift+Escape', scope: 'global', run: () => ide.bottom.hide() },
-    { id: 'selectInProject', label: 'Select Opened File in Project View', keys: 'Alt+F1', scope: 'global', run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
     // a Markdown file's view (markdown-view.js); no keys of their own, the Keymap can give them some
     { id: 'mdSource', label: 'Markdown: Source', scope: 'global', run: () => ide.markdown.setMode('source') },
     { id: 'mdSplit', label: 'Markdown: Source and Preview', scope: 'global', run: () => ide.markdown.setMode('split') },
@@ -395,10 +412,6 @@ function createActions(ide) {
     { id: 'debugStepOut', label: 'Debug: Step Out', keys: 'Shift+F8', scope: 'global', when: () => ide.debugger.isStopped, run: () => ide.debugger.go('stepOut') },
     { id: 'keymap', label: 'Keymap…', run: () => ide.dialogs.keymap() },
     { id: 'debugTestAtCursor', label: 'Debug: Debug Test at Cursor', run: () => ide.build.runAtCursor(true) },
-    { id: 'debugResume', label: 'Debug: Resume (F9)', run: () => ide.debugger.resume() },
-    { id: 'debugStepOver', label: 'Debug: Step Over (F8)', run: () => ide.debugger.stepOver() },
-    { id: 'debugStepInto', label: 'Debug: Step Into (F7)', run: () => ide.debugger.stepInto() },
-    { id: 'debugStepOut', label: 'Debug: Step Out (⇧F8)', run: () => ide.debugger.stepOut() },
     { id: 'debugPause', label: 'Debug: Pause', run: () => ide.debugger.pause() },
     { id: 'debugStop', label: 'Debug: Stop', run: () => ide.debugger.stopSession() },
     { id: 'gitFetch', label: 'Git: Fetch', run: () => ide.git.fetch() },
@@ -406,20 +419,7 @@ function createActions(ide) {
     { id: 'gitNewBranch', label: 'Git: New Branch…', run: () => ide.git.newBranch() },
     { id: 'gitCompare', label: 'Git: Compare Branches, Tags or Commits…', run: () => ide.git.compareDialog() },
     { id: 'gitLocalDiff', label: 'Git: Show Local Changes as Diff', run: () => ide.git.compare('HEAD') },
-    { id: 'gitFileHistory', label: 'Git: Show History for Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.historyOfFile(t.rel); } },
-    { id: 'gitFileDiff', label: 'Git: Compare Current File with Branch…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWith(t.rel); } },
     { id: 'gitWorktrees', label: 'Git: Worktrees…', run: () => ide.git.worktreesDialog() },
-    { id: 'gitRollback', label: 'Git: Rollback…', keys: 'Alt+Mod+Z', scope: 'global', run: () => {
-      // the files selected in the project tree when it has the focus, else the file in the editor
-      const inTree = document.activeElement && ide.tree.el.contains(document.activeElement);
-      const rels = inTree ? ide.tree.selection() : ide.editors.active?.rel != null ? [ide.editors.active.rel] : [];
-      const files = rels.flatMap((r) => (ide.git.canRollback(r) ? [r] : ide.git.changedUnder(r)));
-      if (!files.length) return toast('Nothing to roll back here');
-      ide.git.rollbackRel([...new Set(files)]);
-    } },
-    { id: 'gitShowDiff', label: 'Git: Show Diff of Current File', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.diffOfRel(t.rel); } },
-    { id: 'compareClipboard', label: 'Compare with Clipboard', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareWithClipboard(t.rel); } },
-    { id: 'compareWith', label: 'Compare Current File With…', run: () => { const t = ide.editors.active; if (t?.rel != null) ide.git.compareFileWithPicked(t.rel); } },
     // AI (ai.js): the chat on the right, a question in the code
     { id: 'aiChat', label: 'AI Chat', keys: 'Shift+Mod+I', scope: 'global', run: () => ide.ai.toggle() },
     { id: 'aiNewChat', label: 'AI: New Chat', run: () => { ide.ai.toggle(true); ide.ai.newChat(); } },
@@ -459,16 +459,19 @@ function createActions(ide) {
     { id: 'commentLine', label: 'Comment with Line Comment', keys: 'Mod+Slash', builtin: 'editor.action.commentLine', run: trigger('editor.action.commentLine') },
     { id: 'completion', label: 'Basic Completion', keys: 'Ctrl+Space', builtin: 'editor.action.triggerSuggest', run: trigger('editor.action.triggerSuggest') },
   ];
-  // the editor's actions with keys (also in its context menu, F1): keys.js, as the keymap has them
-  const e = ide.editors.editor;
-  // in the editor's context menu, as in IntelliJ
-  e.addAction({ id: 'ide.runTestMenu', label: 'Maven: Run Test at Cursor', contextMenuGroupId: '7_run', contextMenuOrder: 0, run: () => ide.build.runAtCursor() });
-  e.addAction({ id: 'ide.aiAskMenu', label: 'AI: Ask About This…', contextMenuGroupId: '8_ai', contextMenuOrder: 0, run: () => ide.ai.inlineAsk() });
-  e.addAction({ id: 'ide.aiAddSelection', label: 'AI: Add Selection to Chat', contextMenuGroupId: '8_ai', contextMenuOrder: 1, run: () => ide.ai.addSelection() });
-  e.addAction({ id: 'ide.compareClipboard', label: 'Compare with Clipboard', contextMenuGroupId: '9_compare', run: () => list.find((x) => x.id === 'compareClipboard').run() });
-  e.addAction({ id: 'ide.gitShowDiff', label: 'Git: Show Diff', contextMenuGroupId: '9_compare', contextMenuOrder: 1, precondition: undefined, run: () => list.find((x) => x.id === 'gitShowDiff').run() });
-  e.addAction({ id: 'ide.gitRollback', label: 'Git: Rollback…', contextMenuGroupId: '9_compare', contextMenuOrder: 2, run: () => list.find((x) => x.id === 'gitRollback').run() });
-  return { list: () => list, byId: (id) => list.find((x) => x.id === id) };
+  // what the context menus offer (menu-actions.js), the editor's own menu: EDITOR_MENU
+  list.push(...menuActions(ide));
+  // every action can have a key: those without a place of their own work anywhere in the IDE
+  for (const a of list) if (!a.scope && !a.builtin && !a.context && !a.fixed) a.scope = 'global';
+  return {
+    list: () => list, byId: (id) => list.find((x) => x.id === id),
+    /** Runs an action on what it is for now (or `target`); says why when there is nothing. */
+    run: (a, target = null) => {
+      const c = target ? { ok: true, target } : ide.ctx.check(a);
+      if (!c.ok) return toast(c.why, 'warn');
+      return a.run(c.target);
+    },
+  };
 }
 
 /** Double ⇧: Search Everywhere (a fixed key; the others: keys.js). */

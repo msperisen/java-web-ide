@@ -103,7 +103,7 @@ function codeBlock(code, lang, opts) {
 }
 
 const LANGS = { js: 'javascript', ts: 'typescript', sh: 'shell', bash: 'shell', zsh: 'shell', yml: 'yaml', kt: 'kotlin', py: 'python', md: 'markdown', gradle: 'groovy', xml: 'xml', json: 'json', java: 'java', groovy: 'groovy', sql: 'sql', diff: 'diff', properties: 'ini' };
-function langId(lang) {
+export function langId(lang) {
   if (!lang) return null;
   const l = lang.toLowerCase().replace(/^.*\./, '');
   const id = LANGS[l] || l;

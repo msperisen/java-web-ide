@@ -213,6 +213,7 @@ export class Editors extends Emitter {
     if (this.active && this.active !== tab) this.active.viewState = this.editor.saveViewState();
     const changed = this.active !== tab;
     this.active = tab;
+    this.ide.markdown?.show(tab); // a Markdown file: its view (source, split, preview)
     let sel = opts.selection;
     if (!sel && opts.line) sel = { startLineNumber: opts.line, startColumn: opts.col || 1, endLineNumber: opts.endLine || opts.line, endColumn: opts.endCol || opts.col || 1 };
     // the place opened is where open() said: no jump of its own for Back
@@ -221,19 +222,28 @@ export class Editors extends Emitter {
         this.editor.setModel(tab.model);
         if (tab.viewState) this.editor.restoreViewState(tab.viewState);
       }
-      this.editor.updateOptions({ readOnly: tab.readOnly });
+      this.applyReadOnly();
       if (sel) {
         this.editor.setSelection(sel);
         this.editor.revealRangeInCenterIfOutsideViewport(sel, monaco.editor.ScrollType.Smooth);
         this.flashLine(sel.startLineNumber);
       }
     });
-    if (opts.focus !== false) this.editor.focus();
+    if (sel) this.ide.markdown?.reveal({ line: sel.startLineNumber });
+    if (opts.focus !== false) this.focus();
     this.welcome.classList.add('hidden');
     if (tab.rel) this.addRecent(tab.rel);
     this.renderTabs();
     if (changed) this.emit('active', tab);
     this.emit('navigate', tab);
+  }
+
+  /** Not to be changed: a library's source, or text under a Markdown preview (changed unseen). */
+  applyReadOnly() { this.editor.updateOptions({ readOnly: !!this.active && (this.active.readOnly || !!this.ide.markdown?.previewOnly()) }); }
+  /** The focus to the file in front: the editor, or the Markdown preview shown instead of it. */
+  focus() {
+    if (this.ide.markdown?.previewOnly()) this.ide.markdown.el.focus({ preventScroll: true });
+    else this.editor.focus();
   }
 
   flashLine(line) {

@@ -92,7 +92,7 @@ export class BottomPanel {
     if (view === 'run') this.ide.runs?.draw();
     if (view === 'debug') this.ide.debugger?.draw();
   }
-  hide() { this.el.classList.add('collapsed'); this.updateSplitter(); this.ide.editors.editor.focus(); }
+  hide() { this.el.classList.add('collapsed'); this.updateSplitter(); this.ide.editors.focus(); }
   toggle(view) { if (!this.el.classList.contains('collapsed') && this.current === view) this.hide(); else this.show(view); }
 
   setView(name, head, body) {

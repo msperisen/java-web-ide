@@ -43,7 +43,7 @@ on the server, and [ripgrep](https://github.com/BurntSushi/ripgrep) (if installe
 | Component | Needed for | Install |
 |---|---|---|
 | Node.js ≥ 20 | the server | `brew install node` |
-| npm packages | UI + server | `npm install` (express, ws, monaco-editor) |
+| npm packages | UI + server | `npm install` (express, ws, monaco-editor; for the Markdown preview marked, dompurify, mermaid) |
 | **jdtls** (optional, recommended) | full Java intelligence: type-aware completion, diagnostics, quick fixes, rename, formatting, library sources | `brew install jdtls`, or download a [milestone build](https://download.eclipse.org/jdtls/milestones/) and set `JDTLS_HOME` |
 | **cafebabe** (optional, instead of jdtls) | the same for Java **and Groovy / Spock**, plus `pom.xml` and Spring's `application*.yml` / `.properties`; Lombok built in | ⚙ *Settings › cafebabe › Install* (clones [nvim-cafebabe](https://github.com/pnirvana/nvim-cafebabe) and builds it), see [Language server](#language-server-jdtls-or-cafebabe) |
 | Java 21+ | to run jdtls or cafebabe | comes with the Homebrew formula |
@@ -131,6 +131,16 @@ a file watcher.
 reorder, middle-click to close, close others/all, dirty markers), per-tab view state, breadcrumbs
 (path › class › method at caret), navigation history, recent files, session
 restore of open tabs, external-change reload, read-only tabs for library sources (`jdt://`).
+**Markdown** (`.md`, `.markdown`) – a row above the text switches between **Source**, **Split**
+(side by side, the divider moves, both sides scroll together) and **Preview**; a file opens in the
+view chosen last. The preview shows unsaved changes as you type: GitHub's Markdown (tables, task
+lists, `> [!NOTE]`), front matter, coloured code, images of the project, and **Mermaid** diagrams
+(```` ```mermaid ````; one with a mistake shows Mermaid's message). Links to files of the project open
+in the IDE (`App.java#L12` at the line, `guide.md#set-up` at the heading), web links in a new tab. In
+Preview the file is read-only. The views are also in Find Action (*Markdown: …*), and the Keymap can
+give them keys. The file's own HTML is cleaned (no scripts, styles or forms); images from the web
+load by https only.
+
 **Back / Forward** (⌘[ / ⌘], the toolbar's ← →, the mouse's back / forward buttons) go
 through the places you jumped from: another file (opening it, Go to Declaration, a usage, a
 search result, a link) and, within a file, a move of more than 10 lines (a click further down,
@@ -824,6 +834,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `GET /api/tree?path=` | | directory entries with module/source-root/excluded flags |
 | `GET /api/files` | | all non-excluded files |
 | `GET/PUT /api/file` | `?path=` / `{path,text}` | file contents / save |
+| `GET /api/file/image?path=` | | an image of the project (by its extension), for the Markdown preview |
 | `POST /api/file/create · rename · delete` | `{path,dir}` · `{from,to}` · `{path}` | |
 | `POST /api/search` | `{query, regex, caseSensitive, wholeWord, include, exclude}` | matches |
 | `POST /api/index/{definition,references,hover,completion,implementations,type-hierarchy}` | `{path, line, col, text?}` | |
@@ -875,11 +886,11 @@ java-web-ide/
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown, intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
-└── test/                index, git, ai, forge, lsp, maven, gradle, run-debug, review-merge (*.test.js)
+└── test/                index, git, ai, forge, lsp, maven, gradle, run-debug, review-merge, markdown (*.test.js)
 ```
 
 No bundler: the browser loads native ES modules and Monaco's prebuilt AMD bundle.

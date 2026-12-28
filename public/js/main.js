@@ -24,6 +24,7 @@ import { Debugger } from './debug.js';
 import { Runs } from './run.js';
 import { MavenPanel } from './maven-panel.js';
 import { GradlePanel } from './gradle-panel.js';
+import { MarkdownView } from './markdown-view.js';
 
 const monaco = window.monaco;
 
@@ -52,6 +53,7 @@ async function boot() {
   ide.settings = new Settings(ide);
   ide.version = new IdeVersion(ide);
   ide.editors = new Editors(ide);
+  ide.markdown = new MarkdownView(ide);
   // inside atf-web: atf-web's theme (and again when it changes), not the IDE's own
   if (ide.host?.theme) {
     try {
@@ -102,7 +104,7 @@ async function boot() {
   ide.showSide = (name) => ide.side.show(name);
   /** ⌘1, ⌘7, ⌘8: shows the window and goes into it; in it already: hides it (IntelliJ's way). */
   ide.toggleSide = (name, focus) => {
-    if (ide.side.isShown(name) && ide.side.hasFocus(name)) { ide.side.toggle(name, false); ide.editors.editor.focus(); return; }
+    if (ide.side.isShown(name) && ide.side.hasFocus(name)) { ide.side.toggle(name, false); ide.editors.focus(); return; }
     ide.side.show(name);
     $(focus)?.focus();
   };
@@ -353,6 +355,10 @@ function createActions(ide) {
     { id: 'problemsView', label: 'Problems', keys: 'Mod+6', scope: 'global', run: () => ide.bottom.toggle('problems') },
     { id: 'hideBottom', label: 'Hide Tool Window', keys: 'Shift+Escape', scope: 'global', run: () => ide.bottom.hide() },
     { id: 'selectInProject', label: 'Select Opened File in Project View', keys: 'Alt+F1', scope: 'global', run: () => ide.editors.active?.rel != null && ide.tree.reveal(ide.editors.active.rel, { focus: true }) },
+    // a Markdown file's view (markdown-view.js); no keys of their own, the Keymap can give them some
+    { id: 'mdSource', label: 'Markdown: Source', scope: 'global', run: () => ide.markdown.setMode('source') },
+    { id: 'mdSplit', label: 'Markdown: Source and Preview', scope: 'global', run: () => ide.markdown.setMode('split') },
+    { id: 'mdPreview', label: 'Markdown: Preview', scope: 'global', run: () => ide.markdown.setMode('preview') },
     // git (git.js)
     { id: 'gitCommit', label: 'Git: Commit…', keys: 'Mod+K', scope: 'global', run: () => ide.git.showCommit() },
     { id: 'gitPush', label: 'Git: Push', keys: 'Shift+Mod+K', scope: 'global', run: () => ide.git.push() },

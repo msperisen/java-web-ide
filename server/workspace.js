@@ -12,6 +12,8 @@ export const HIDDEN = new Set(['.git', '.DS_Store', 'node_modules', 'node_module
 // Shown in the tree (marked "excluded") but never indexed or searched
 export const EXCLUDED = new Set(['target', 'build', 'out', '.gradle', 'bin', '.settings', 'dist', '.mvn', 'generated']);
 
+// what the Markdown preview may show of the project
+const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml' };
 const MODULE_MARKERS = ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'];
 const SOURCE_ROOTS = [
   ['src/main/java', 'source'], ['src/main/groovy', 'source'], ['src/main/kotlin', 'source'],
@@ -109,6 +111,17 @@ export class Workspace extends EventEmitter {
     const buf = await fsp.readFile(abs);
     const binary = buf.subarray(0, 8000).includes(0);
     return { path: rel, size: st.size, mtime: st.mtimeMs, binary, text: binary ? null : buf.toString('utf8') };
+  }
+
+  /** An image file (by its extension; nothing else is given): {type, data}. */
+  async readImage(rel) {
+    const type = IMAGES[path.extname(rel).toLowerCase()];
+    if (!type) throw httpError(415, 'Not an image');
+    const abs = this.resolve(rel);
+    const st = await fsp.stat(abs);
+    if (!st.isFile()) throw httpError(400, 'Not a file');
+    if (st.size > 20 * 1024 * 1024) throw httpError(413, 'Image too large (> 20 MB)');
+    return { type, data: await fsp.readFile(abs) };
   }
 
   async writeFile(rel, text) {

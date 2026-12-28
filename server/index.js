@@ -178,6 +178,8 @@ app.use((req, res, next) => {
 });
 
 app.use('/vs', express.static(path.join(appRoot, 'node_modules', 'monaco-editor', 'min', 'vs'), { maxAge: '7d' }));
+// the Markdown preview's packages (public/js/markdown-view.js)
+for (const [name, dir] of [['marked', 'lib'], ['dompurify', 'dist'], ['mermaid', 'dist']]) app.use('/lib/' + name, express.static(path.join(appRoot, 'node_modules', name, dir), { maxAge: 0 }));
 app.use(express.static(path.join(appRoot, 'public'), { maxAge: 0 }));
 
 const route = (fn) => async (req, res) => {
@@ -231,6 +233,11 @@ app.get('/api/browse', route(async (req) => {
 app.get('/api/tree', route((req) => ws.list(String(req.query.path || ''))));
 app.get('/api/files', route(() => ws.files()));
 app.get('/api/file', route((req) => ws.readFile(String(req.query.path))));
+// an image of the project, for the Markdown preview
+app.get('/api/file/image', route(async (req, res) => {
+  const { type, data } = await ws.readImage(String(req.query.path));
+  res.set({ 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }).send(data);
+}));
 app.put('/api/file', route(async (req) => {
   const { path: rel, text } = req.body;
   if (typeof text !== 'string') throw httpError(400, 'text required');

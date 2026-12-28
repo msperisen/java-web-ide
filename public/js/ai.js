@@ -96,7 +96,7 @@ export class AI {
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.sendFromInput(); }
-      if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.editor.focus(); }
+      if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.focus(); }
     });
     this.input.addEventListener('input', () => this.autosize());
     this.ctxRow = h('div', { class: 'ai-ctx' });

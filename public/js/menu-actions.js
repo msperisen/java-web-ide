@@ -61,8 +61,14 @@ export function menuActions(ide) {
     label: 'a project in the Gradle window', root: el('rightpanel'), describe: (t) => (t.project.path === ':' ? t.build.name : t.project.path),
     menu: ['gradleTaskHere', 'gradleBuildHere', 'gradleTestsHere', '-', 'gradleOpenFile', 'gradleOpenSettings', 'gradleSelectFile', '-', 'gradleReadTasks', 'gradleReload'],
   });
-  // {path, rel (in the IDE's folder, or null), kind, diff(), history()?, rollback()?}
-  ctx.define('change', { label: 'a file in the Commit or Compare window', root: el('bottom'), describe: (t) => basename(t.path), menu: ['changeDiff', 'changeOpen', 'changeHistory', 'changeRollback'] });
+  // {path, rel (in the IDE's folder, or null), kind, diff(), history()?, rollback()?, root? (its
+  // window, if not the bottom one), line?, here()? (whether it is in the checkout; says so if not)}
+  ctx.define('change', {
+    label: 'a changed file (in the Commit or Compare window, a merge request, or the diff)', root: (t) => t.root || el('bottom')(), target: () => git.diff.fileTarget(), describe: (t) => basename(t.path),
+    menu: ['changeDiff', 'changeOpen', 'changeSelect', '-', 'changeHistory', 'changeRollback', '-', 'changeCopyPath', 'changeCopyRelativePath'],
+  });
+  const inTree = (t) => t.rel != null && t.kind !== 'deleted';
+  const isHere = async (t) => !t.here || t.here();
   ctx.define('commit', {
     label: 'a commit in a history', root: el('bview-compare'), describe: (t) => t.commit.short,
     menu: ['commitChanges', 'commitCompareTree', 'commitCompareBranch', 'commitCheckout', 'commitBranch', 'commitWorktree', 'commitCopyHash'],
@@ -141,7 +147,10 @@ export function menuActions(ide) {
     // ---- git: changed files, commits, a merge request's diff
     { id: 'diffComment', label: 'Merge Request: Comment on This Line…', keys: 'Alt+Mod+C', context: 'diffLine', run: (t) => git.diff.commentAt(t.side) },
     { id: 'changeDiff', label: 'Changed File: Show Diff', text: () => 'Show Diff', keys: 'Mod+D', context: 'change', run: (t) => t.diff() },
-    { id: 'changeOpen', label: 'Changed File: Open File', text: () => 'Open File', keys: 'F4', context: 'change', enabled: (t) => t.rel != null && t.kind !== 'deleted', run: (t) => editors.open(t.rel) },
+    { id: 'changeOpen', label: 'Changed File: Open File', text: () => 'Open File', keys: 'F4', context: 'change', enabled: inTree, run: async (t) => { if (await isHere(t)) editors.open(t.rel, t.line ? { line: t.line } : {}); } },
+    { id: 'changeSelect', label: 'Changed File: Select in Project View', text: () => 'Select in Project View', context: 'change', enabled: inTree, run: async (t) => { if (await isHere(t)) tree.reveal(t.rel, { focus: true }); } },
+    { id: 'changeCopyPath', label: 'Changed File: Copy Path', text: () => 'Copy Path', context: 'change', enabled: (t) => t.rel != null, run: (t) => copy(`${ide.project.root}/${t.rel}`) },
+    { id: 'changeCopyRelativePath', label: 'Changed File: Copy Relative Path', text: () => 'Copy Relative Path', context: 'change', run: (t) => copy(t.rel ?? t.path) },
     { id: 'changeHistory', label: 'Changed File: Show History', text: () => 'Show History', context: 'change', enabled: (t) => !!t.history, run: (t) => t.history() },
     { id: 'changeRollback', label: 'Changed File: Rollback…', text: () => 'Rollback…', keys: 'Alt+Mod+Z', context: 'change', enabled: (t) => !!t.rollback, run: (t) => t.rollback() },
     { id: 'commitChanges', label: 'Commit: Show Its Changes', text: () => 'Show Changes of This Commit', context: 'commit', run: (t) => git.showCommitChanges(t.repo, t.commit, t.file) },

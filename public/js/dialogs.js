@@ -541,7 +541,7 @@ export class Dialogs {
       h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Keymap'), preset, h('span', { class: 'spacer' }), changed, resetAll),
       h('div', { class: 'km-bar' }, search),
       list,
-      h('div', { class: 'dlg-foot' }, h('span', {}, `Kept with the IDE’s settings. ⌘ is Ctrl off the Mac. The browser keeps some keys (⌘W, ⌘T, ⌘N): they cannot be had.`)));
+      h('div', { class: 'dlg-foot' }, h('span', {}, `Click a key, or “no key”, to set it. Kept with the IDE’s settings. ⌘ is Ctrl off the Mac. The browser keeps some keys (⌘W, ⌘T, ⌘N): they cannot be had.`)));
     dlg.addEventListener('keydown', (e) => {
       if (editing) {
         if (['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) return;

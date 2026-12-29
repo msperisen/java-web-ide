@@ -529,7 +529,7 @@ export class Git {
       const d = dirname(f.path);
       if (d !== dir) { list.append(h('div', { class: 'git-group dir' }, '▾ ', d || '/')); dir = d; }
       const row = this.fileRow(f, { selected: i === cs.index && this.diff.isOpen(), open: () => this.diff.open(i), target: { path: f.path, rel: this.ideRel(cs.repo, f.path), kind: f.kind,
-        diff: () => this.diff.open(i), history: cs.kind !== 'files' ? () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) : null } });
+        diff: () => this.diff.open(i), here: this.hereOf(cs, f), history: cs.kind !== 'files' ? () => this.history(cs.b === WT ? 'HEAD' : cs.b, f.path) : null } });
       row.dataset.i = i;
       list.append(row);
     });
@@ -542,6 +542,8 @@ export class Git {
     this.shownCompare = cs;
     this.ide.bottom.show('compare');
   }
+  /** For a comparison whose files may not be in the checkout (a merge request's): asks that first. */
+  hereOf(cs, f) { return cs.here ? () => cs.here(this.ideRel(cs.repo, f.path)) : null; }
   /** The file in view, selected in the Compare list without redrawing it (it keeps its scroll). */
   markCompare() {
     const cs = this.compareState;
@@ -961,6 +963,13 @@ class DiffViewer {
       this.git.ide.keys.onChange(add); // another key in the Keymap
     }
   }
+  /** The file of the diff that has the focus, as the change lists' rows have it: F4 opens it at this line. */
+  fileTarget() {
+    const cs = this.git.compareState, f = cs?.files[cs.index];
+    if (!f || !this.editor || this.el.hidden || !this.el.contains(document.activeElement)) return null;
+    const line = this.line();
+    return { path: f.path, rel: this.git.ideRel(cs.repo, f.path), kind: f.kind, line, here: this.git.hereOf(cs, f), diff: () => this.editor.getModifiedEditor().focus() };
+  }
   /** The side whose text has the focus, while the comparison takes comments. */
   commentSide() {
     if (!this.editor || !this.git.compareState?.comment) return null;
@@ -1065,7 +1074,7 @@ class DiffViewer {
       b(this.inline ? '▥' : '▤', this.inline ? 'Side by side' : 'Unified (inline)', () => { this.inline = !this.inline; localSet('diff.inline', this.inline); this.editor.updateOptions({ renderSideBySide: !this.inline }); this.renderHead(f); this.renderCount(); }),
       b('⋯', 'Collapse unchanged regions', () => { const v = !localGet('diff.collapse', false); localSet('diff.collapse', v); this.editor.updateOptions({ hideUnchangedRegions: { enabled: v } }); }),
       ...(cs.headExtra ? cs.headExtra(f, this) : []),
-      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line; the diff stays in its tab', () => { const line = this.line(); this.ide.editors.open(rel, { line }); }) : null,
+      rel != null && f.kind !== 'deleted' ? b('Open', 'Open the file (working tree) at this line; the diff stays in its tab', async () => { const line = this.line(); if (!cs.here || (await cs.here(rel))) this.ide.editors.open(rel, { line }); }) : null,
       b('✕', 'Close this diff tab (Esc)', () => this.close()),
     );
   }

@@ -400,13 +400,29 @@ export class MergeRequests {
     c.files.forEach((f, i) => {
       const d = dirname(f.path);
       if (d !== dir) { el.append(h('div', { class: 'mr-dir' }, d || '/')); dir = d; }
-      el.append(h('div', { class: 'mr-file', onclick: () => this.openDiff(i) },
+      const target = this.fileTarget(f, i);
+      el.append(this.ide.ctx.bind(h('div', { class: 'mr-file', title: f.path, onclick: () => this.openDiff(i), oncontextmenu: (e) => this.ide.openMenu(e, 'change', target) },
         h('span', { class: `git-${f.kind}` }, basename(f.path)),
         per.get(f.path) ? h('span', { class: 'mr-count' }, ` 💬 ${per.get(f.path)}`) : null,
         h('span', { class: 'spacer' }),
-        h('span', { class: 'git-stat' }, f.added != null ? h('span', { class: 'add' }, `+${f.added}`) : null, ' ', f.deleted != null ? h('span', { class: 'del' }, `−${f.deleted}`) : null)));
+        h('span', { class: 'git-stat' }, f.added != null ? h('span', { class: 'add' }, `+${f.added}`) : null, ' ', f.deleted != null ? h('span', { class: 'del' }, `−${f.deleted}`) : null)), 'change', target));
     });
     return el;
+  }
+  /** What the menu of one of its files acts on (menu-actions.js, context `change`). */
+  fileTarget(f, i) {
+    const c = this.cur, git = this.ide.git, rel = git.ideRel(c.repo, f.path);
+    return { path: f.path, rel, kind: f.kind, root: this.body, diff: () => this.openDiff(i), here: () => this.inCheckout(rel),
+      // its commits, when git has them (not from the server's API)
+      history: c.code?.ref ? () => { if (git.repo !== c.repo) git.setRepo(c.repo); return git.history(c.code.ref, f.path); } : null };
+  }
+  /** Whether a file of the MR is in the checkout (one it adds is not, on another branch); says so if not. */
+  async inCheckout(rel) {
+    try { await api.read(rel); return true; } catch (e) {
+      if (e.status !== 404) { toast(e.message, 'error'); return false; }
+      toast(`${basename(rel)} is not in your checkout: ⎇ Check out ${this.cur?.mr?.source || 'the branch'} first`, 'warn', 6000);
+      return false;
+    }
   }
   /** The MR's diff of file `index` (at a line), as a comparison that takes comments. */
   async openDiff(index, { line = null, side = 'new' } = {}) {
@@ -418,6 +434,7 @@ export class MergeRequests {
         repo: this.repo(), a: c.code.base, b: c.code.ref, mode: '..', files: c.files, index, mr: c.number, fixed: true,
         title: `${c.mr.ref} ${c.mr.title}`, labelA: c.mr.target, labelB: `${c.mr.ref} (${c.mr.source})`,
         comment: (pos) => this.commentOn(pos),
+        here: (rel) => this.inCheckout(rel),
         // not fetched: each side of a file from the API, at the MR's base and head commits
         load: c.code.api ? (f) => Promise.all([
           f.kind === 'added' ? { text: '', missing: true } : this.get('file', { sha: c.code.base, path: f.from || f.path }),

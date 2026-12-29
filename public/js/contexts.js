@@ -8,7 +8,7 @@
 // it can do something with this target (else the menu leaves it out).
 //
 // A context says what its target is right now:
-//   {label: 'a debugger variable', root(), target()?, resolve(target)?, describe(target)?, menu, always?}
+//   {label: 'a debugger variable', root(target), target()?, resolve(target)?, describe(target)?, menu, always?}
 // The target is what the menu was opened on; for a key or Find Action what `target()` says (the
 // selection of a tree that has the focus), else the row clicked last, for as long as its window
 // shows and the focus did not go elsewhere. `menu`: action ids, '-' or {id, if(target), text(target)}.
@@ -65,7 +65,7 @@ export class Contexts {
 
   /** `el` stands for `target`: a click on it makes it the current one. */
   bind(el, id, target) { this.bound.set(el, { id, target }); return el; }
-  set(id, target) { this.cur = { id, target, root: this.defs.get(id)?.root?.() || null }; }
+  set(id, target) { this.cur = { id, target, root: this.defs.get(id)?.root?.(target) || null }; }
   /** Follows clicks and the focus (window: the page's). `ignore`: menus and dialogs, which act on what was there before. */
   follow(window, ignore) {
     window.addEventListener('mousedown', (e) => {

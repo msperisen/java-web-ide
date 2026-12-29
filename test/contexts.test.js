@@ -36,6 +36,16 @@ test('what an action acts on: the row clicked last, while its window shows; else
   assert.equal(ctx.target('v'), null, 'the value is gone');
 });
 
+test('a target may have a window of its own: a merge request’s files are not in the bottom one', () => {
+  const ctx = new Contexts();
+  const bottom = { isConnected: true, offsetParent: null }, mr = { isConnected: true, offsetParent: {} };
+  ctx.define('change', { label: 'a changed file', root: (t) => t.root || bottom, menu: [] });
+  ctx.set('change', { path: 'A.java', root: mr });
+  assert.equal(ctx.target('change').path, 'A.java', 'the bottom window is hidden, the merge request shows');
+  mr.offsetParent = null;
+  assert.equal(ctx.target('change'), null);
+});
+
 test('a menu: what applies, its key, no stray separators', () => {
   const ctx = new Contexts();
   ctx.define('v', { label: 'a variable', menu: ['set', '-', 'copy', '-', { id: 'build', if: (t) => t.top, text: () => 'Build It' }] });

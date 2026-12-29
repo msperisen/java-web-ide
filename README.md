@@ -365,7 +365,9 @@ company's own) or the pull requests of its GitHub repository.
     code is fetched as `refs/ide/mr/<n>`, nothing is checked out). The MR's comments show under
     their lines (💬, see *The threads in the editor* below), and any line of either side takes a
     new one: right-click › *Comment on This Line…*, ⌥⌘C, or *💬 Comment* in the diff's header.
-    *⎇ Check out* switches to its branch.
+    *⎇ Check out* switches to its branch. Right-click a file for *Open File* (F4, also from the
+    diff, at its line), *Select in Project View*, *Show History* (its commits up to the MR's) and
+    *Copy Path*; *Open File* opens your checkout's version, and says so when the file is not there.
   - *AI Review*: an AI reviews it and **posts nothing**. Its findings come ordered by severity
     – *Must fix*, *Should fix*, *Consider*, *Nit* – each with its file and line linked (to the
     MR's diff there, where the finding's lines are marked too), what is wrong and why, and a
@@ -651,7 +653,7 @@ action that has a key, or can have one:
   the Commit window, duplicates the line in the editor); ⓘ marks those. The menus show the keys as
   they are set. Find Action puts what fits the current selection first and names it (*Debug: Copy
   Value — note*); what has nothing to act on is grey, and says what it needs.
-- **Change a key**: click it and press the new one (Esc: cancel, ⌫: no key). A key another
+- **Change a key, or give one to an action without**: click the key (or *no key*) and press the new one (Esc: cancel, ⌫: no key). A key another
   action has in the same place asks first (*Assign* takes it from there); a key the browser keeps (⌘W, ⌘T, ⌘N,
   ⌘Q, …) or one that types in the editor (a letter without ⌘, ⌃ or ⌥) is refused. Keys of the
   editor itself work the same (⌘/ comment, ⌃Space completion, ⇧F12 peek usages); ⇧⇧ stays fixed.

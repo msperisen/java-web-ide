@@ -195,15 +195,51 @@ export class MergeRequests {
         ' ', h('code', {}, m.source), ' → ', h('code', {}, m.target)),
       h('div', { class: 'muted' }, `${m.author?.login || ''} · opened ${ago(m.created)} · updated ${ago(m.updated)}`,
         m.reviewers?.length ? ` · reviewers: ${m.reviewers.join(', ')}` : '', m.labels?.length ? ` · ${m.labels.join(', ')}` : ''),
+      this.approvalsEl(),
       h('div', { class: 'mr-actions' },
         h('button', { title: 'Its files and diffs', onclick: () => { c.tab = 'changes'; this.drawMr(); this.loadChanges(); } }, '⇆ Changes'),
         h('button', { title: `Check out ${m.source}`, onclick: () => this.checkout() }, '⎇ Check out'),
+        this.approveButton(),
         h('button', { class: 'mr-ai-btn', title: 'An AI reviews it: findings by severity, nothing posted', onclick: () => { c.tab = 'review'; this.drawMr(); this.runReview(); } }, '✦ AI Review'),
         h('button', { class: 'mr-ai-btn', title: 'A chat about this MR in the AI Chat: its threads, the AI review, the diff; replies and resolving come as buttons', onclick: () => this.discuss() }, '✦ Discuss in AI Chat')),
       h('label', { class: 'mr-check mr-small', title: 'The MR’s comments in the files you open (where its lines can be found) and counted in the project tree' },
         h('input', { type: 'checkbox', checked: this.inFiles, onchange: (e) => { this.inFiles = e.target.checked; localSet('mr.inFiles', this.inFiles); this.afterChange(); } }), ' Show its comments in the files and the tree'));
     const content = c.tab === 'changes' ? this.changesEl() : c.tab === 'review' ? this.reviewEl() : this.discussionEl();
     this.body.replaceChildren(meta, tabs, content);
+  }
+  /** Who approved it, who asks for changes, how many approvals it still needs. */
+  approvalsEl() {
+    const a = this.cur.approvals;
+    if (!a || !(a.by.length || a.changes.length || a.left)) return null;
+    return h('div', { class: 'mr-approvals' },
+      a.by.length ? h('span', { class: 'mr-badge approved' }, `✓ approved by ${a.by.join(', ')}`) : null,
+      a.changes.length ? h('span', { class: 'mr-badge changes' }, `changes requested by ${a.changes.join(', ')}`) : null,
+      a.left ? h('span', { class: 'muted' }, `${a.left} ${a.by.length ? 'more ' : ''}approval${a.left === 1 ? '' : 's'} needed`) : null);
+  }
+  approveButton() {
+    const { mr: m, approvals: a, me, approving } = this.cur;
+    if (m.state !== 'opened') return null;
+    if (a?.mine) return h('button', { disabled: !!approving, title: 'Take your approval back', onclick: () => this.approve(false) }, 'Withdraw approval');
+    const no = a?.can === false ? (m.author?.login === me ? 'It is your own: the server takes no approval of it from you' : 'You are not one of its approvers') : null;
+    return h('button', { class: 'mr-approve', disabled: !!(no || approving), title: no || `Approve ${m.ref} with your login`, onclick: () => this.approve(true) }, '✓ Approve');
+  }
+  /** Your approval given (for the commit shown here, not a newer one) or taken back, once you confirm. */
+  async approve(approved) {
+    const c = this.cur;
+    const m = c.mr;
+    const open = c.threads.filter((t) => t.resolvable && !t.resolved).length;
+    const msg = approved
+      ? `Approve ${m.ref} “${m.title}”${c.me ? ` as ${c.me}` : ''}, at commit ${m.sha.head?.slice(0, 8)}?${m.draft ? '\nIt is a draft.' : ''}${open ? `\n${open} thread${open === 1 ? ' is' : 's are'} still open.` : ''}`
+      : `Take back your approval of ${m.ref}?`;
+    if (!(await this.ide.dialogs.confirm(msg, approved ? 'Approve' : 'Withdraw'))) return;
+    c.approving = true;
+    if (this.cur === c && this.view === 'mr') this.drawMr();
+    try {
+      await api.post('/api/mr/approve', { repo: c.repo, number: c.number, approved, sha: m.sha.head });
+      toast(approved ? `${m.ref} approved` : `Approval of ${m.ref} withdrawn`);
+    } catch (e) { toast(e.message, 'error', 8000); }
+    c.approving = false;
+    if (this.cur === c && this.view === 'mr') this.refreshMr();
   }
   async checkout() {
     const m = this.cur.mr;

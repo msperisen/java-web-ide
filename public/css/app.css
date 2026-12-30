@@ -638,6 +638,12 @@ button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
 .mr-error { padding: 12px; color: var(--err); white-space: pre-wrap; }
 .mr-warn { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .mr-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--border-soft); }
+.mr-badge.approved { color: var(--git-added); border-color: var(--git-added); }
+.mr-badge.changes { color: var(--err); border-color: var(--err); }
+.mr-approvals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mr-approvals .mr-badge { white-space: normal; }
+.mr-actions .mr-approve:not(:disabled) { color: var(--git-added); border-color: var(--git-added); }
+.mr-actions button:disabled { opacity: .5; cursor: default; }
 .mr-meta code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-input); padding: 0 4px; border-radius: 3px; }
 .mr-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .mr-actions button, .mr-row-btns button:not(.mr-link):not(.btn-primary), .mr-review-run button:not(.btn-primary) { padding: 3px 9px; border: 1px solid var(--border-soft); border-radius: 5px; color: var(--fg); }

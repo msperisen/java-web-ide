@@ -1,6 +1,6 @@
 // Merge requests of a repository's server: GitLab (gitlab.com or a company's own) and GitHub
 // (pull requests). Listing, one MR with its comment threads, creating one, commenting
-// (on the MR, on a line of its diff, as a reply), resolving a thread, and fetching its code
+// (on the MR, on a line of its diff, as a reply), resolving a thread, approving, and fetching its code
 // so the IDE shows its diff with git (refs/ide/mr/<n>).
 //
 // GitHub is asked through `gh api` (its own login). GitLab through its REST API with curl
@@ -13,6 +13,7 @@
 //            source, target, url, created, updated, sha: {base, start, head}, labels, reviewers}
 //   thread  {id, resolvable, resolved, file, line, side ('new' | 'old'), outdated, notes: [note]}
 //   note    {id, author, body, created, system}
+//   approvals {by: [login], mine, can (null: not known), left (null: not known), changes: [login]}
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -107,7 +108,7 @@ async function curl(method, url, headers, body, { raw = false } = {}) {
 }
 
 /** GitLab: its REST API with the first login that works (remembered per host). */
-async function gl(f, repo, method, route, body, { raw = false } = {}) {
+async function gl(f, repo, method, route, body, { raw = false, own = false } = {}) {
   const url = `${gitlabBase(f)}/${route}`;
   const tries = [];
   const known = tokenCache.get(f.host);
@@ -123,6 +124,8 @@ async function gl(f, repo, method, route, body, { raw = false } = {}) {
     last = { ...r, login: !!t };
     // with the login that works for this host, a 404 is a 404 (a file that is not there)
     if (r.status === 404 && t && t === known) break;
+    // `own`: only as the user this login is (a 401 is GitLab's "you may not", not a bad login)
+    if (own && r.status === 401 && t && t === known) throw Object.assign(httpError(400, `GitLab: ${r.json?.message || 'not allowed'}`), { answered: 401 });
     // not allowed (GitLab answers 404 for a project it does not show you): the next login
     if ([401, 403, 404].includes(r.status) && i < tries.length - 1) continue;
     break;
@@ -133,7 +136,7 @@ async function gl(f, repo, method, route, body, { raw = false } = {}) {
       : `GitLab (${f.host}) refused the login (${last.status}): the token needs the api scope (read_api to read only)`);
   const j = typeof last.json === 'string' ? (() => { try { return JSON.parse(last.json); } catch { return null; } })() : last.json;
   const msg = j?.message || j?.error || `answered ${last.status}`;
-  throw httpError(last.status === 404 ? 404 : 400, `GitLab: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+  throw Object.assign(httpError(last.status === 404 ? 404 : 400, `GitLab: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`), { answered: last.status });
 }
 
 const proj = (f) => `projects/${encodeURIComponent(f.path)}`;
@@ -196,7 +199,34 @@ export async function list(repo, { state = 'opened', scope = 'all' } = {}) {
   return { forge: { provider: f.provider, host: f.host, path: f.path, remote: f.remote, branch: f.branch, upstream: f.upstream }, items };
 }
 
-/** One MR with its comment threads. */
+/** GitHub: all reviews of a pull request, oldest first. */
+async function ghReviews(f, n) {
+  const out = [];
+  for (let page = 1; page <= 30; page++) {
+    const chunk = await gh(f, 'GET', `${ghRepo(f)}/pulls/${n}/reviews?per_page=100${page > 1 ? `&page=${page}` : ''}`);
+    out.push(...chunk);
+    if (chunk.length < 100) break;
+  }
+  return out;
+}
+/** Each reviewer's verdict that counts: the last review that approves, asks for changes or was dismissed (a comment changes nothing). */
+function ghVerdicts(reviews) {
+  const last = new Map();
+  for (const r of reviews) if (r.user && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) last.set(r.user.login, r);
+  return last;
+}
+function ghApprovals(reviews, pr, login) {
+  const v = [...ghVerdicts(reviews)];
+  const by = v.filter(([, r]) => r.state === 'APPROVED').map(([l]) => l);
+  // GitHub takes no approval of one's own pull request; how many it needs is the branch's protection (not asked)
+  return { by, mine: !!login && by.includes(login), can: login ? pr.user?.login !== login : null, left: null, changes: v.filter(([, r]) => r.state === 'CHANGES_REQUESTED').map(([l]) => l) };
+}
+const glApprovals = (a) => a && ({
+  by: (a.approved_by || []).map((x) => x.user?.username).filter(Boolean), mine: !!a.user_has_approved,
+  can: a.user_can_approve ?? null, left: a.approvals_left ?? null, changes: [],
+});
+
+/** One MR with its comment threads and approvals. */
 export async function get(repo, number) {
   const f = await forgeOf(repo);
   const n = num(number);
@@ -205,7 +235,7 @@ export async function get(repo, number) {
       gh(f, 'GET', `${ghRepo(f)}/pulls/${n}`),
       gh(f, 'GET', `${ghRepo(f)}/issues/${n}/comments?per_page=100`),
       gh(f, 'GET', `${ghRepo(f)}/pulls/${n}/comments?per_page=100`),
-      gh(f, 'GET', `${ghRepo(f)}/pulls/${n}/reviews?per_page=100`),
+      ghReviews(f, n),
     ]);
     const note = (c) => ({ id: String(c.id), author: c.user?.login || null, body: c.body || '', created: c.created_at || c.submitted_at, system: false, url: c.html_url });
     const threads = [];
@@ -222,11 +252,13 @@ export async function get(repo, number) {
       threads.push(t);
     }
     threads.sort((a, b) => String(a.notes[0].created).localeCompare(String(b.notes[0].created)));
-    return { forge: pick(f), mr: fromGithub(pr), threads, me: await whoami(f, repo).catch(() => null) };
+    const login = await whoami(f, repo).catch(() => null);
+    return { forge: pick(f), mr: fromGithub(pr), threads, me: login, approvals: ghApprovals(reviews, pr, login) };
   }
-  const [m, discussions] = await Promise.all([
+  const [m, discussions, approvals] = await Promise.all([
     gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}`),
     gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}/discussions?per_page=100`),
+    gl(f, repo, 'GET', `${proj(f)}/merge_requests/${n}/approvals`).catch(() => null), // not shown to everyone
   ]);
   const threads = discussions
     .map((d) => {
@@ -242,7 +274,7 @@ export async function get(repo, number) {
       };
     })
     .filter(Boolean);
-  return { forge: pick(f), mr: fromGitlab(m), threads, me: await whoami(f, repo).catch(() => null) };
+  return { forge: pick(f), mr: fromGitlab(m), threads, me: await whoami(f, repo).catch(() => null), approvals: glApprovals(approvals) };
 }
 const pick = (f) => ({ provider: f.provider, host: f.host, path: f.path, remote: f.remote });
 const num = (n) => { const v = Number(String(n).replace(/^[!#]/, '')); if (!Number.isInteger(v) || v <= 0) throw httpError(400, `not a merge request number: ${n}`); return v; };
@@ -350,6 +382,43 @@ export async function resolve(repo, number, { thread, resolved = true }) {
   const f = await forgeOf(repo);
   if (f.provider === 'github') throw httpError(400, 'GitHub: resolving a conversation is done on github.com (its REST API cannot)');
   return { thread: await gl(f, repo, 'PUT', `${proj(f)}/merge_requests/${num(number)}/discussions/${encodeURIComponent(thread)}?resolved=${resolved ? 'true' : 'false'}`) };
+}
+
+/**
+ * The MR approved with your login, as you saw it: `sha` is the head the page showed, and an MR
+ * that has got new commits since is not approved. `approved: false` takes your approval back
+ * (GitHub: your approving review is dismissed, which needs write access).
+ */
+export async function approve(repo, number, { sha = null, approved = true }) {
+  const f = await forgeOf(repo);
+  const n = num(number);
+  const moved = () => httpError(409, 'not approved: it has new commits since you loaded it. Reload (↻) and look at them first');
+  if (approved && !/^[0-9a-f]{7,64}$/i.test(String(sha || ''))) throw httpError(400, 'which commit is approved? (sha)');
+  if (f.provider === 'github') {
+    if (approved) {
+      const pr = await gh(f, 'GET', `${ghRepo(f)}/pulls/${n}`);
+      if (pr.head.sha !== sha) throw moved();
+      await gh(f, 'POST', `${ghRepo(f)}/pulls/${n}/reviews`, { event: 'APPROVE', commit_id: sha });
+      return { approved: true };
+    }
+    const login = await whoami(f, repo);
+    const mine = ghVerdicts(await ghReviews(f, n)).get(login);
+    if (mine?.state !== 'APPROVED') throw httpError(400, 'you have not approved it');
+    await gh(f, 'PUT', `${ghRepo(f)}/pulls/${n}/reviews/${mine.id}/dismissals`, { message: 'Approval withdrawn', event: 'DISMISS' });
+    return { approved: false };
+  }
+  // the login that works, found with a harmless question: an approval is not tried with one login after the other
+  if (!tokenCache.has(f.host)) await gl(f, repo, 'GET', 'user');
+  try {
+    await gl(f, repo, 'POST', `${proj(f)}/merge_requests/${n}/${approved ? 'approve' : 'unapprove'}`, approved ? { sha } : undefined, { own: true });
+  } catch (e) {
+    if (approved && e.answered === 409) throw moved();
+    if (e.answered === 401) throw httpError(400, approved
+      ? 'GitLab did not take your approval: you may not approve this one (your own, already approved, or not one of its approvers), or it asks for your password (approve it there, ↗)'
+      : 'GitLab did not take your approval back');
+    throw e;
+  }
+  return { approved: !!approved };
 }
 
 /** What a new MR from the current branch would start with: the branches, whether it is pushed, its commits. */

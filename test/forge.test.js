@@ -32,6 +32,8 @@ before(async () => {
   g(bare, 'update-ref', 'refs/merge-requests/7/head', head);
 
   // a fake GitLab
+  let approvedBy = ['rev'];
+  const approvals = () => ({ approved: false, approvals_required: 3, approvals_left: 3 - approvedBy.length, approved_by: approvedBy.map((username) => ({ user: { username } })), user_has_approved: approvedBy.includes('me'), user_can_approve: !approvedBy.includes('me') });
   let discussions = [{ id: 'd1', notes: [{ id: 11, body: 'why y?', author: { username: 'rev' }, created_at: '2026-01-01T00:00:00Z', resolvable: true, resolved: false, position: { new_path: 'A.java', old_path: 'A.java', new_line: 3, head_sha: head } }] },
     { id: 'd2', notes: [{ id: 12, body: 'merged main', system: true }] }];
   const mr = { iid: 7, title: 'Add y', description: 'adds y', state: 'opened', source_branch: 'feature', target_branch: 'main', web_url: 'https://gitlab.example.com/grp/proj/-/merge_requests/7', author: { username: 'me' }, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, user_notes_count: 1 };
@@ -55,6 +57,13 @@ before(async () => {
       if (p === `${P}/merge_requests/7/discussions/d1` && req.method === 'PUT') return send(200, { id: 'd1' });
       if (p === `${P}/merge_requests/7/discussions/d1/notes/11` && req.method === 'DELETE') { res.writeHead(204); return res.end(); }
       if (p === `${P}/merge_requests/7/discussions/d1/notes/11` && req.method === 'PUT') return send(200, { id: 11, body: JSON.parse(body).body });
+      if (p === `${P}/merge_requests/7/approvals`) return send(200, approvals());
+      if (p === `${P}/merge_requests/7/approve`) {
+        if (approvedBy.includes('me')) return send(401, { message: '401 Unauthorized' });
+        if (JSON.parse(body).sha !== head) return send(409, { message: 'SHA does not match HEAD of source branch' });
+        approvedBy.push('me'); return send(201, approvals());
+      }
+      if (p === `${P}/merge_requests/7/unapprove`) { approvedBy = approvedBy.filter((x) => x !== 'me'); return send(201, approvals()); }
       if (p === `${P}/merge_requests/7/diffs`) return send(200, [{ old_path: 'A.java', new_path: 'A.java', diff: '@@ -1,3 +1,4 @@\n class A {\n   int x;\n+  int y;\n }\n', new_file: false, deleted_file: false, renamed_file: false }]);
       if (p === `${P}/repository/files/A.java/raw`) { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(u.searchParams.get('ref') === head ? 'class A {\n  int x;\n  int y;\n}\n' : 'class A {\n  int x;\n}\n'); }
       if (p.startsWith(`${P}/repository/files/`)) return send(404, { message: '404 File Not Found' });
@@ -84,7 +93,7 @@ const method = a[a.indexOf('-X') + 1];
 let input = '';
 try { if (a.includes('--input')) input = fs.readFileSync(0, 'utf8'); } catch {}
 fs.appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ method, route, body: input ? JSON.parse(input) : null }) + '\\n');
-const pr = { number: 5, title: 'Fix', body: 'b', state: 'open', draft: false, user: { login: 'o' }, head: { ref: 'fix', sha: 'h1', repo: { full_name: 'o/r' } }, base: { ref: 'main', sha: 'b1', repo: { full_name: 'o/r' } }, html_url: 'https://github.com/o/r/pull/5', comments: 1, review_comments: 2 };
+const pr = { number: 5, title: 'Fix', body: 'b', state: 'open', draft: false, user: { login: 'o' }, head: { ref: 'fix', sha: 'a1b2c3d4', repo: { full_name: 'o/r' } }, base: { ref: 'main', sha: 'b1', repo: { full_name: 'o/r' } }, html_url: 'https://github.com/o/r/pull/5', comments: 1, review_comments: 2 };
 const T = {
   'GET user': { login: 'me' },
   'GET repos/o/r/pulls?state=open&per_page=50&sort=updated&direction=desc': [pr],
@@ -92,10 +101,13 @@ const T = {
   'GET repos/o/r/issues/5/comments?per_page=100': [{ id: 1, user: { login: 'a' }, body: 'looks good', created_at: '2026-01-01' }],
   'GET repos/o/r/pulls/5/comments?per_page=100': [{ id: 21, user: { login: 'r' }, body: 'rename?', path: 'X.java', line: 4, side: 'RIGHT', created_at: '2026-01-02' }, { id: 22, in_reply_to_id: 21, user: { login: 'o' }, body: 'ok', created_at: '2026-01-03' }],
   'GET repos/o/r/pulls/5/files?per_page=100&page=1': [{ filename: 'X.java', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1,2 @@\\n x\\n+y' }],
-  'GET repos/o/r/pulls/5/reviews?per_page=100': [{ id: 31, user: { login: 'r' }, body: '', state: 'COMMENTED' }],
+  'GET repos/o/r/pulls/5/reviews?per_page=100': [
+    { id: 31, user: { login: 'r' }, body: '', state: 'COMMENTED' }, { id: 32, user: { login: 'r' }, body: '', state: 'CHANGES_REQUESTED' },
+    { id: 33, user: { login: 'me' }, body: '', state: 'APPROVED' }, { id: 34, user: { login: 'me' }, body: '', state: 'COMMENTED' },
+    { id: 35, user: { login: 'x' }, body: '', state: 'APPROVED' }, { id: 36, user: { login: 'x' }, body: '', state: 'DISMISSED' }],
 };
 const k = method + ' ' + route;
-if (route.startsWith('repos/o/r/contents/X.java')) { process.stdout.write(route.endsWith('ref=h1') ? 'x\\ny\\n' : 'x\\n'); process.exit(0); }
+if (route.startsWith('repos/o/r/contents/X.java')) { process.stdout.write(route.endsWith('ref=a1b2c3d4') ? 'x\\ny\\n' : 'x\\n'); process.exit(0); }
 if (k in T) { process.stdout.write(JSON.stringify(T[k])); process.exit(0); }
 if (method === 'DELETE') process.exit(0);
 if (method === 'POST' || method === 'PATCH' || method === 'PUT') { process.stdout.write(JSON.stringify({ id: 99, body: 'ok', number: 6, title: 't', head: { ref: 'fix' }, base: { ref: 'main' } })); process.exit(0); }
@@ -179,7 +191,7 @@ test('GitHub through gh: list, threads (replies joined), line comments and repli
   await F.comment(ghRepo, 5, { body: 'general' });
   const log = fs.readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.method === 'POST');
   assert.deepEqual(log.map((x) => x.route), ['repos/o/r/pulls/5/comments/21/replies', 'repos/o/r/pulls/5/comments', 'repos/o/r/issues/5/comments']);
-  assert.deepEqual([log[1].body.commit_id, log[1].body.side, log[1].body.line], ['h1', 'LEFT', 4]);
+  assert.deepEqual([log[1].body.commit_id, log[1].body.side, log[1].body.line], ['a1b2c3d4', 'LEFT', 4]);
 });
 
 test('AI: review prompt and reading its findings, by severity', () => {
@@ -245,7 +257,7 @@ test('the MR’s changes and files from the API, when git cannot fetch them', as
   await assert.rejects(F.apiFile(repo, c.head, '../etc/passwd'), /not a path/);
   await assert.rejects(F.apiFile(repo, 'main', 'A.java'), /not a commit/);
   const gc = await F.apiChanges(ghRepo, 5);
-  assert.deepEqual([gc.base, gc.head, gc.files[0].path], ['b1', 'h1', 'X.java']);
+  assert.deepEqual([gc.base, gc.head, gc.files[0].path], ['b1', 'a1b2c3d4', 'X.java']);
   assert.equal((await F.apiFile(ghRepo, 'ab12cd3', 'X.java')).text, 'x\n');
   const p = AI.mrPrompt('review', { mr: { ref: '!7', title: 't', source: 's', target: 'm', description: '' }, repo: '/r', diff: c.diff, refs: { unfetched: 'could not read Username' } });
   assert.match(p, /could not be fetched here \(could not read Username\)/);
@@ -339,4 +351,33 @@ test('the review prompt: the working tree, and the last review’s findings to c
   assert.match(p, /"fixed": \["<id>"/);
   const plain = AI.mrPrompt('review', { mr, repo: '/r', diff: '+x', refs: { base: 'b1', head: 'refs/ide/mr/7' } });
   assert.doesNotMatch(plain, /earlier review|working tree/);
+});
+
+test('GitLab: approving the commit you saw, and taking it back', async () => {
+  const { mr, approvals } = await F.get(repo, 7);
+  assert.deepEqual(approvals, { by: ['rev'], mine: false, can: true, left: 2, changes: [] });
+  await assert.rejects(F.approve(repo, 7, {}), /which commit/);
+  await assert.rejects(F.approve(repo, 7, { sha: 'abcdef1234' }), /new commits/);
+  assert.equal((await F.get(repo, 7)).approvals.mine, false);
+  await F.approve(repo, 7, { sha: mr.sha.head });
+  assert.deepEqual((await F.get(repo, 7)).approvals, { by: ['rev', 'me'], mine: true, can: false, left: 1, changes: [] });
+  // refused: said as that, and not tried again with another login
+  const before = calls.length;
+  await assert.rejects(F.approve(repo, 7, { sha: mr.sha.head }), /you may not approve/);
+  assert.equal(calls.slice(before).filter((c) => c.path.endsWith('/approve')).length, 1);
+  await F.approve(repo, 7, { approved: false });
+  assert.deepEqual((await F.get(repo, 7)).approvals.by, ['rev']);
+});
+
+test('GitHub: approvals from the reviews, approving and dismissing your own', async () => {
+  const { approvals } = await F.get(ghRepo, 5);
+  // a later comment leaves a verdict as it is; a dismissed approval is none
+  assert.deepEqual(approvals, { by: ['me'], mine: true, can: true, left: null, changes: ['r'] });
+  fs.writeFileSync(ghLog, '');
+  await assert.rejects(F.approve(ghRepo, 5, { sha: 'abcdef1' }), /new commits/);
+  await F.approve(ghRepo, 5, { sha: 'a1b2c3d4' });
+  await F.approve(ghRepo, 5, { approved: false });
+  const sent = fs.readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.method !== 'GET');
+  assert.deepEqual(sent[0].body, { event: 'APPROVE', commit_id: 'a1b2c3d4' });
+  assert.deepEqual(sent.map((x) => [x.method, x.route]), [['POST', 'repos/o/r/pulls/5/reviews'], ['PUT', 'repos/o/r/pulls/5/reviews/33/dismissals']]);
 });

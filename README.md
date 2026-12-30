@@ -358,7 +358,11 @@ company's own) or the pull requests of its GitHub repository.
 
 - **The list**: *Open*, *Mine*, *To review* (waiting for your review), *Merged*, *Closed*; with
   several repositories in the folder, a picker. *+ New* proposes the current branch.
-- **One MR**: its description (Markdown), branches, author, reviewers, and three tabs.
+- **One MR**: its description (Markdown), branches, author, reviewers, who approved it, and three tabs.
+  - *✓ Approve* approves it with your login, after asking; *Withdraw approval* takes it back
+    (on GitHub that dismisses your review, which can need write access). What is approved is
+    the commit you see: with new commits since, the IDE asks you to reload first. Your own MR
+    you can approve only where the server allows it (GitHub never does).
   - *Discussion*: its comment threads (general ones and those on a line, with the line linked),
     *Reply…*, *Resolve* / *Reopen* (GitLab), and a box for a new comment on the MR.
   - *Changes*: its files; a click opens the diff in the editor area, as the MR shows it (its
@@ -933,7 +937,7 @@ The AI chat starts agent harnesses as the server's user: in *Default* mode with 
 permission rules, in *Agent* mode allowed to change files and run commands, in *Ask* mode to
 only read; whatever else they want to do, they ask in the chat, and anyone who can use the IDE
 can answer.
-Merge requests: what the IDE posts (comments, replies, a new MR) it posts with your login, and
+Merge requests: what the IDE posts (comments, replies, approvals, a new MR) it posts with your login, and
 only when you click to; the AI's work on an MR is never posted by itself.
 
 `--host 0.0.0.0` turns the host check off (e.g. inside a container behind your own proxy). There

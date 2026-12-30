@@ -405,6 +405,7 @@ app.post('/api/mr/edit', gitRoute((repo, b) => F.editNote(repo, b.number, b)));
 app.post('/api/mr/delete', gitRoute((repo, b) => F.deleteNote(repo, b.number, b)));
 app.post('/api/mr/resolve', gitRoute((repo, b) => F.resolve(repo, b.number, b)));
 /** An AI's work on an MR (task: review | comments | describe), run as an Ask with the chat's harness; its events as `ai` messages. */
+app.post('/api/mr/approve', gitRoute((repo, b) => F.approve(repo, b.number, b)));
 app.post('/api/mr/ai', gitRoute(async (repo, b) => {
   const task = String(b.task || '');
   let prompt;

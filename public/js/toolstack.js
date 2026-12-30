@@ -12,6 +12,16 @@ export const STACK_KEY = isMac ? '⌘' : 'Ctrl';
 /** Does a click add to the stack (⌘-click; Ctrl-click off the Mac)? */
 const adds = (e) => !!e && (isMac ? e.metaKey : e.ctrlKey);
 
+/**
+ * The flex-grow of the shown windows, in proportion to their weights, 1 on average. (A sum below
+ * 1 would leave a part of the area empty: a window dragged small, then shown alone.)
+ */
+export function shares(ids, weight) {
+  const w = ids.map((id) => weight[id] || 1);
+  const sum = w.reduce((a, b) => a + b, 0);
+  return w.map((x) => (x / sum) * ids.length);
+}
+
 export class ToolStack {
   /**
    * `stripe`: the buttons; `area`: where the panes stack; `split`: the area's divider to the
@@ -112,13 +122,18 @@ export class ToolStack {
       w.button.classList.toggle('on', on);
       w.pane.hidden = !on;
       if (!on) continue;
-      w.pane.style.flex = `${this.weight[id] || 1} 1 0`;
       w.pane.style.minHeight = this.min + 'px';
       if (prev) this.area.insertBefore(this.divider(prev, id), w.pane);
       prev = id;
     }
+    this.size();
     this.area.hidden = this.split.hidden = !this.shown.size;
     window.dispatchEvent(new Event('ide-layout'));
+  }
+  /** The shown panes' heights: together always the whole area. */
+  size() {
+    const ids = [...this.windows.keys()].filter((id) => this.shown.has(id));
+    shares(ids, this.weight).forEach((n, i) => { this.windows.get(ids[i]).pane.style.flex = `${n} 1 0`; });
   }
   /** A divider between two panes: dragging it moves height from one to the other. */
   divider(a, b) {
@@ -134,8 +149,7 @@ export class ToolStack {
         const na = Math.max(this.min, Math.min(total - this.min, ha + ev.clientY - y0));
         this.weight[a] = (wsum * na) / total;
         this.weight[b] = (wsum * (total - na)) / total;
-        A.style.flex = `${this.weight[a]} 1 0`;
-        B.style.flex = `${this.weight[b]} 1 0`;
+        this.size();
         window.dispatchEvent(new Event('ide-layout'));
       };
       const up = () => { d.classList.remove('drag'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); this.save(); };

@@ -301,13 +301,32 @@ test('AI: a question about one thread, and what a chat about the MR knows', () =
   const first = AI.mrChatContext({ mr, threads, findings: [{ severity: 'must-fix', title: 'Bug', file: 'A.java', line: 3, body: 'x' }], diff: '+y', refs: { base: 'b', head: 'refs/ide/mr/7' }, repo: '/r', first: true });
   assert.match(first, /adds y/);
   assert.match(first, /```diff\n\+y/);
-  assert.match(first, /1\. \[must-fix\] Bug \(A\.java:3\)/);
+  assert.match(first, /F1 \[must-fix\] Bug \(A\.java:3\)/);
   assert.match(first, /```mr-actions/);
   const later = AI.mrChatContext({ mr, threads, repo: '/r', first: false });
   assert.doesNotMatch(later, /```diff|mr-actions|adds y/);
   assert.match(later, /thread d1/);
   const b = AI.buildPrompt({ text: 'which are open?', root: '/r', context: { mrText: 'MR CONTEXT' } });
   assert.match(b, /MR CONTEXT\n\nwhich are open\?$/);
+});
+
+test('a chat names findings by id: those go with all their text', () => {
+  const is = AI.namedFindings('fix f2 and F5-F7, not F10 (see src/F3x.java)');
+  assert.deepEqual([1, 2, 3, 5, 6, 7, 8, 10].filter((n) => is(`F${n}`)), [2, 5, 6, 7, 10]);
+  assert.equal(AI.namedFindings('')('F1'), false);
+  const mr = { ref: '!7', title: 't', source: 's', target: 'main', state: 'opened', url: 'u' };
+  const long = (w) => `${'x '.repeat(300)}END-${w}`;
+  const findings = [
+    { id: 'F2', state: 'open', severity: 'must-fix', title: 'Bug', file: 'A.java', line: 3, endLine: 4, body: long('two'), suggestion: 'fix();' },
+    { id: 'F4', state: 'open', severity: 'nit', title: 'Name', body: long('four'), suggestion: 'other();', dismissed: true },
+    { id: 'F1', state: 'fixed', severity: 'nit', title: 'Gone', body: 'b', posted: true },
+  ];
+  const p = AI.mrChatContext({ mr, threads: [], findings, text: 'explain F2', repo: '/r', first: false });
+  assert.match(p, /F2 \[must-fix\] Bug \(A\.java:3-4\)/);
+  assert.match(p, /END-two\nIts suggested code:\n```\nfix\(\);/);
+  assert.match(p, /F4 \[nit\] Name \[dismissed\]/);
+  assert.doesNotMatch(p, /END-four|other\(\)/, 'the others: only their start');
+  assert.match(p, /F1 \[nit\] Gone \[fixed\] \[posted\]/);
 });
 
 test('local review: your checkout next to the MR, and the diff from the base to the working tree', async () => {
@@ -343,12 +362,13 @@ test('local review: your checkout next to the MR, and the diff from the base to 
 test('the review prompt: the working tree, and the last review’s findings to check', () => {
   const mr = { ref: '!7', title: 't', source: 'feature', target: 'main', description: '' };
   const p = AI.mrPrompt('review', { mr, repo: '/r', diff: '+x', refs: { base: 'b1', head: 'refs/ide/mr/7', local: { branch: 'feature', ahead: 1, behind: 0, changed: 2 } },
-    previous: [{ id: 'p1', severity: 'must-fix', title: 'NPE', file: 'A.java', line: 3, body: 'null', dismissed: true }] });
+    previous: [{ id: 'F1', severity: 'must-fix', title: 'NPE', file: 'A.java', line: 3, body: 'null', dismissed: true }] });
   assert.match(p, /checked out on the MR's branch \(feature\) with the person's local work: 1 commit not pushed, 2 uncommitted files/);
   assert.match(p, /base → working tree/);
-  assert.match(p, /- p1 \[dismissed\] must-fix: NPE \(A\.java:3\)/);
+  assert.match(p, /- F1 \[dismissed\] must-fix: NPE \(A\.java:3\)/);
   assert.match(p, /"previous": "<its id>"/);
   assert.match(p, /"fixed": \["<id>"/);
+  assert.match(p, /In the summary name earlier findings by their id \(F3\); not in a title or body/);
   const plain = AI.mrPrompt('review', { mr, repo: '/r', diff: '+x', refs: { base: 'b1', head: 'refs/ide/mr/7' } });
   assert.doesNotMatch(plain, /earlier review|working tree/);
 });

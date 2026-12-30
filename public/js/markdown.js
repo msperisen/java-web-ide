@@ -7,6 +7,7 @@
 //   open(ref)                                               opens it
 //   codeActions(code, lang) -> [{label, title, run}]        buttons on a code block
 //   fence(lang, code) -> element | null                     a fenced block drawn by the page
+//   finding(n) -> {title, open()} | null                    F3: a finding of an AI review
 
 import { h } from './util.js';
 
@@ -127,7 +128,8 @@ export function inline(text, opts = {}) {
     if (m[1]) {
       const code = m[2].replace(/^ (.*) $/, '$1');
       const ref = opts.resolve?.(code, { code: true });
-      frag.append(ref ? h('a', { class: 'md-file md-file-code', href: '#', title: `Open ${ref.rel}${ref.line ? ' at line ' + ref.line : ''}`, onclick: (e) => { e.preventDefault(); opts.open?.(ref); } }, h('code', {}, code)) : h('code', {}, code));
+      const f = /^F\d+$/.test(code) && findingLink(code, opts);
+      frag.append(f ? f : ref ? h('a', { class: 'md-file md-file-code', href: '#', title: `Open ${ref.rel}${ref.line ? ' at line ' + ref.line : ''}`, onclick: (e) => { e.preventDefault(); opts.open?.(ref); } }, h('code', {}, code)) : h('code', {}, code));
     } else if (m[3]) {
       const href = m[4];
       const ref = /^(https?|mailto):/i.test(href) ? null : opts.resolve?.(href, { link: true });
@@ -149,17 +151,37 @@ export function inline(text, opts = {}) {
 
 /** Plain text with references to project files as links (src/App.java:42, App.java). */
 function plain(text, opts) {
-  if (!opts.resolve) return document.createTextNode(text);
+  if (!opts.resolve) return findings(text, opts);
   const frag = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(PATHISH)) {
     const ref = opts.resolve(m[1]);
     if (!ref) continue;
     const at = m.index + m[0].indexOf(m[1]);
-    if (at > last) frag.append(text.slice(last, at));
+    if (at > last) frag.append(findings(text.slice(last, at), opts));
     frag.append(fileLink({ ...ref, label: m[1] }, opts));
     last = at + m[1].length;
   }
+  if (last < text.length) frag.append(findings(text.slice(last), opts));
+  return frag;
+}
+
+/** Plain text with the findings of an AI review it names (F3) as links. */
+function findings(text, opts) {
+  if (!opts.finding) return document.createTextNode(text);
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of text.matchAll(/(?<![\w/.])F\d+(?![\w/]|\.\w)/g)) {
+    const a = findingLink(m[0], opts);
+    if (!a) continue;
+    if (m.index > last) frag.append(text.slice(last, m.index));
+    frag.append(a);
+    last = m.index + m[0].length;
+  }
   if (last < text.length) frag.append(text.slice(last));
   return frag;
+}
+function findingLink(id, opts) {
+  const f = opts.finding?.(+id.slice(1));
+  return f ? h('a', { class: 'md-file md-finding', href: '#', title: f.title, onclick: (e) => { e.preventDefault(); f.open(); } }, id) : null;
 }

@@ -359,12 +359,12 @@ async function aiCwd(where, context) {
 async function aiPrompt(b, cwd) {
   const context = { ...(b.context || {}) };
   context.changes = context.changes ? await localChanges() : null;
-  if (context.mr) context.mrText = await mrChatText(context.mr);
+  if (context.mr) context.mrText = await mrChatText(context.mr, String(b.text || ''));
   delete context.mr;
   return AI.buildPrompt({ text: String(b.text || ''), root: ws.root, cwd, context, first: b.first !== false, coordinator: !!b.coordinator });
 }
 /** The MR a chat is about, as its prompt gives it: all of it in the first message, its threads after. */
-async function mrChatText(m) {
+async function mrChatText(m, text) {
   const repo = await repoOf(String(m.repo || ''));
   const first = m.first !== false;
   const { mr, threads } = await F.get(repo, m.number);
@@ -374,7 +374,7 @@ async function mrChatText(m) {
     if (code.failed) { refs = { unfetched: code.failed }; diff = (await F.apiChanges(repo, m.number)).diff; }
     else { refs = { base: code.base, head: code.ref }; diff = await F.diffText(repo, code.base, code.ref); }
   }
-  return AI.mrChatContext({ mr, threads, findings: Array.isArray(m.findings) ? m.findings.slice(0, 60) : [], diff, refs, repo, first });
+  return AI.mrChatContext({ mr, threads, findings: Array.isArray(m.findings) ? m.findings.slice(0, 200) : [], text, diff, refs, repo, first });
 }
 app.get('/api/ai/harnesses', route(() => AI.describe()));
 app.get('/api/ai/copilot-usage', route((req) => AI.copilotUsage({ fresh: !!req.query.fresh })));

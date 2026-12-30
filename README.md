@@ -384,11 +384,18 @@ company's own) or the pull requests of its GitHub repository.
   - *AI Review*: an AI reviews it and **posts nothing**. Its findings come ordered by severity
     – *Must fix*, *Should fix*, *Consider*, *Nit* – each with its file and line linked (to the
     MR's diff there, where the finding's lines are marked too), what is wrong and why, and a
-    suggested replacement when it is clear; plus an overall verdict. For each: *Add as
+    suggested replacement when it is clear; plus an overall verdict. For each: *Copy*, *Add as
     comment* (on that line; a GitLab or GitHub `suggestion` block when there is a
     replacement), *Edit as comment* (into the comment box first), *Dismiss*. A field asks it to
     look at something in particular. The review is kept in the browser per MR, and says so
     when the MR got new commits since.
+    - **Each finding has an id**: *F1*, *F2*, … the first review's by severity. It stays the same
+      when you review again (new findings go on counting, no number is used twice, so there can
+      be gaps), and it is what you call the finding in the AI Chat. The ids are only in your
+      browser: a finding added as a comment does not name its id.
+    - **Copying**: all text of the MR window can be selected. Right-click a finding for *Copy
+      Selected Text*, *Copy F3* (all of it as Markdown), *Copy Reference* (`F3 src/App.java:42`)
+      and *Ask in AI Chat* (the MR's chat, with the id in its input).
     - **What it reviews**: *The MR as pushed* (its code on GitLab / GitHub: what reviewers and
       the merge see) or *With my local changes* (your working tree on the MR's branch: unpushed
       commits, uncommitted changes, new files). The review names what it read (the commit, and
@@ -416,7 +423,9 @@ company's own) or the pull requests of its GitHub repository.
 - **The whole review in the AI Chat**: *✦ Discuss in AI Chat* (also at the bottom of
   *Discussion* and *AI Review*) starts a chat about the MR in the AI Chat (💬 *!n* among its
   context chips): each message sends its threads (with their ids) and the AI review's findings,
-  the first also its description and diff. Ask what is still open, have replies drafted, decide
+  the first also its description and diff. Name findings by id (*explain F3*, *fix F2 and F5*):
+  those go with their full text and suggested code, also ones the last review found fixed; an id
+  in an answer is a link to the finding. Ask what is still open, have replies drafted, decide
   what to resolve: what it proposes comes as buttons – *Post reply*, *Resolve*, *Post comment*,
   *Edit first* – and **nothing is posted until you click**. In *Agent* mode, with the MR's
   branch checked out, it can change the code too.

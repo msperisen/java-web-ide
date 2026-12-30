@@ -814,10 +814,10 @@ export function mrPrompt(task, { mr, repo, diff, threads = [], refs: r = {}, com
     head, where,
     threads.length ? `Comments already made (do not repeat them):\n${threadText(threads)}` : '',
     focus ? `The person asks you to look especially at: ${focus}` : '',
-    previous.length ? `An earlier review of this MR found the following (each with its id). Check each one against the code now: still there, or fixed. Some were dismissed by the person [dismissed] or already posted as comments [posted]; judge those too.\n${previous.map((x, i) => `- ${x.id || 'p' + (i + 1)}${x.dismissed ? ' [dismissed]' : ''}${x.posted ? ' [posted]' : ''} ${String(x.severity || '')}: ${String(x.title || '').slice(0, 200)}${x.file ? ` (${x.file}${x.line ? ':' + x.line : ''})` : ''}\n  ${String(x.body || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}` : '',
+    previous.length ? `An earlier review of this MR found the following (each with its id). Check each one against the code now: still there, or fixed. Some were dismissed by the person [dismissed] or already posted as comments [posted]; judge those too.\n${previous.map((x, i) => `- ${x.id || 'F' + (i + 1)}${x.dismissed ? ' [dismissed]' : ''}${x.posted ? ' [posted]' : ''} ${String(x.severity || '')}: ${String(x.title || '').slice(0, 200)}${x.file ? ` (${x.file}${x.line ? ':' + x.line : ''})` : ''}\n  ${String(x.body || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}` : '',
     `The diff (${L ? 'base → working tree' : 'base...head'}):\n\`\`\`diff\n${diff}\n\`\`\``,
     `Look for bugs, wrong logic, missing error handling, security problems, concurrency and data issues, missing or wrong tests, API and compatibility breaks, then readability. Read the surrounding code where the diff is not enough. Each finding must point at the line in the MR's version of the file (the new side) or, for removed code, the old side.`,
-    `Answer with a short overall assessment (two or three sentences), then exactly one JSON block, the findings ordered by severity:\n\`\`\`json\n{"summary": "…", "verdict": "approve" | "approve with changes" | "request changes", "findings": [{"severity": "must-fix" | "should-fix" | "consider" | "nit", "title": "one line", "file": "path in the repository", "line": 42, "endLine": 44, "side": "new" | "old", "body": "what is wrong, why it matters, what to do (Markdown)", "suggestion": "replacement code for line..endLine, only when it is clear"}]}\n\`\`\`\nmust-fix: wrong behaviour, data loss, security, a break; should-fix: likely problems, missing tests; consider: design and maintainability; nit: style. No findings: an empty list.${previous.length ? `\nThe earlier findings: one that is still there is a finding again, with \`"previous": "<its id>"\` (its line where it is now; reword it only when it changed). Add \`"fixed": ["<id>", …]\` next to "findings" for the earlier ones the code fixes now. Every earlier finding is either in "fixed" or a finding with its id in "previous".` : ''}`,
+    `Answer with a short overall assessment (two or three sentences), then exactly one JSON block, the findings ordered by severity:\n\`\`\`json\n{"summary": "…", "verdict": "approve" | "approve with changes" | "request changes", "findings": [{"severity": "must-fix" | "should-fix" | "consider" | "nit", "title": "one line", "file": "path in the repository", "line": 42, "endLine": 44, "side": "new" | "old", "body": "what is wrong, why it matters, what to do (Markdown)", "suggestion": "replacement code for line..endLine, only when it is clear"}]}\n\`\`\`\nmust-fix: wrong behaviour, data loss, security, a break; should-fix: likely problems, missing tests; consider: design and maintainability; nit: style. No findings: an empty list.${previous.length ? `\nThe earlier findings: one that is still there is a finding again, with \`"previous": "<its id>"\` (its line where it is now; reword it only when it changed). Add \`"fixed": ["<id>", …]\` next to "findings" for the earlier ones the code fixes now. Every earlier finding is either in "fixed" or a finding with its id in "previous". In the summary name earlier findings by their id (F3); not in a title or body, which may be posted where nobody knows the ids. Give new ones no id: the IDE does.` : ''}`,
   ].filter(Boolean).join('\n\n');
   if (task === 'comments') return [
     `[java-web-ide] Go through the review comments of this merge request and say, for each thread, whether the MR's current code addresses it, and what to reply. ${noPost}`,
@@ -867,11 +867,26 @@ export function sortFindings(list) {
     .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
 }
 
+/** Which findings a message names ("F3", "f2 and F5", "F2-F5"): (id) => boolean. */
+export function namedFindings(text) {
+  const ranges = [...String(text || '').matchAll(/\bF(\d+)(?:\s*(?:-|–|to)\s*F?(\d+))?\b/gi)].map((m) => [+m[1], +(m[2] || m[1])]);
+  return (id) => { const n = +String(id).slice(1); return ranges.some(([a, b]) => n >= a && n <= b); };
+}
+/** One finding for the chat: its start, or all of it when the message names it. */
+function findingText(f, i, named) {
+  const id = f.id || `F${i + 1}`;
+  const marks = [f.state && f.state !== 'open' ? f.state : '', f.posted ? 'posted' : '', f.dismissed ? 'dismissed' : ''].filter(Boolean).map((x) => ` [${x}]`).join('');
+  const head = `${id} [${f.severity}] ${f.title}${f.file ? ` (${f.file}${f.line ? `:${f.line}${f.endLine && f.endLine !== f.line ? '-' + f.endLine : ''}` : ''}${f.side === 'old' ? ', the old side' : ''})` : ''}${marks}: `;
+  const body = String(f.body || '');
+  if (!named(id)) return head + body.replace(/\s+/g, ' ').slice(0, 400);
+  return `${head}\n${body.slice(0, 8000)}${f.suggestion ? `\nIts suggested code:\n\`\`\`\n${String(f.suggestion).slice(0, 8000)}\n\`\`\`` : ''}`;
+}
+
 /**
  * What a chat about a merge request knows: the MR, its threads, the AI review's findings, and
  * (in its first message) the diff; how to propose actions the IDE turns into buttons.
  */
-export function mrChatContext({ mr, threads, findings = [], diff = null, refs: r = {}, repo, first }) {
+export function mrChatContext({ mr, threads, findings = [], text = '', diff = null, refs: r = {}, repo, first }) {
   const parts = [`This chat is about the merge request ${mr.ref} “${mr.title}” (${mr.source} → ${mr.target}, ${mr.state}${mr.draft ? ', draft' : ''}) by ${mr.author?.login || 'someone'}: ${mr.url}. The repository is ${repo}; paths in the MR are relative to it.`];
   if (first) {
     parts.push(`Its description:\n${mr.description || '(none)'}`);
@@ -880,7 +895,10 @@ export function mrChatContext({ mr, threads, findings = [], diff = null, refs: r
       : `Read the MR's version of a file with \`git show ${r.head}:<path>\`, the target's with \`git show ${r.base}:<path>\`; the checkout may be on another branch.`);
   }
   parts.push(threads.length ? `Its review threads now (ids for actions):\n${threadText(threads)}` : 'It has no review threads yet.');
-  if (findings.length) parts.push(`An AI review's findings (not posted):\n${findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title}${f.file ? ` (${f.file}${f.line ? ':' + f.line : ''})` : ''}${f.posted ? ' [posted]' : ''}${f.dismissed ? ' [dismissed]' : ''}: ${String(f.body || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`);
+  if (findings.length) {
+    const named = namedFindings(text);
+    parts.push(`An AI review's findings, each with its id (not posted unless it says so). The person names them by id, "F3"; do the same, in just that form: the IDE makes it a link. The ids are only known here, so leave them out of anything to post.\n${findings.map((f, i) => findingText(f, i, named)).join('\n')}`);
+  }
   if (first && diff) parts.push(`The diff (base...head):\n\`\`\`diff\n${diff}\n\`\`\``);
   if (first) parts.push('You never post anything yourself. When replies, new comments or resolving threads would help, propose them in one block the IDE shows as buttons for the person to post:\n```mr-actions\n[{"action": "reply", "thread": "<thread id>", "body": "…"}, {"action": "resolve", "thread": "<thread id>"}, {"action": "comment", "file": "<path>", "line": 12, "body": "…"}, {"action": "comment", "body": "a comment on the MR"}]\n```');
   return parts.join('\n\n');

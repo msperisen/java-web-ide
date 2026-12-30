@@ -74,6 +74,10 @@ export function menuActions(ide) {
     menu: ['commitChanges', 'commitCompareTree', 'commitCompareBranch', 'commitCheckout', 'commitBranch', 'commitWorktree', 'commitCopyHash'],
   });
   ctx.define('diffLine', { label: 'a line of a merge request’s diff', target: () => { const side = git.diff.commentSide(); return side && { side }; }, describe: () => 'this line', menu: ['diffComment'] });
+  ctx.define('finding', {
+    label: 'a finding of an AI review (in the Merge Requests window)', root: el('mrpanel'), describe: (t) => `F${t.n}`,
+    menu: ['findingCopySelection', '-', 'findingCopy', 'findingCopyReference', '-', 'findingAsk'],
+  });
   const pom = (p) => `${p.dir === '.' ? '' : p.dir + '/'}pom.xml`;
   const gdir = (t) => ide.gradle.dirOf(t.build, t.project);
   const gfile = (t) => t.project.buildFile || (t.project.path === ':' ? t.build.settings : null);
@@ -146,6 +150,11 @@ export function menuActions(ide) {
     { id: 'gradleReload', label: 'Gradle: Reload All Gradle Projects', scope: 'global', run: () => ide.gradle.reload() },
     // ---- git: changed files, commits, a merge request's diff
     { id: 'diffComment', label: 'Merge Request: Comment on This Line…', keys: 'Alt+Mod+C', context: 'diffLine', run: (t) => git.diff.commentAt(t.side) },
+    // ---- an AI review's finding
+    { id: 'findingCopySelection', label: 'Finding: Copy Selected Text', text: () => 'Copy Selected Text', context: 'finding', enabled: (t) => !!(t.selection ?? String(getSelection())), run: (t) => copy(t.selection ?? String(getSelection())) },
+    { id: 'findingCopy', label: 'Finding: Copy', text: (t) => `Copy F${t.n}`, context: 'finding', enabled: (t) => !!ide.mr.finding(t), run: (t) => ide.mr.copyFinding(ide.mr.finding(t)) },
+    { id: 'findingCopyReference', label: 'Finding: Copy Reference', text: () => 'Copy Reference', context: 'finding', enabled: (t) => !!ide.mr.finding(t), run: (t) => ide.mr.copyFindingReference(ide.mr.finding(t)) },
+    { id: 'findingAsk', label: 'Finding: Ask in AI Chat', text: () => 'Ask in AI Chat', context: 'finding', enabled: (t) => !!ide.mr.finding(t), run: (t) => ide.mr.askFinding(t) },
     { id: 'changeDiff', label: 'Changed File: Show Diff', text: () => 'Show Diff', keys: 'Mod+D', context: 'change', run: (t) => t.diff() },
     { id: 'changeOpen', label: 'Changed File: Open File', text: () => 'Open File', keys: 'F4', context: 'change', enabled: inTree, run: async (t) => { if (await isHere(t)) editors.open(t.rel, t.line ? { line: t.line } : {}); } },
     { id: 'changeSelect', label: 'Changed File: Select in Project View', text: () => 'Select in Project View', context: 'change', enabled: inTree, run: async (t) => { if (await isHere(t)) tree.reveal(t.rel, { focus: true }); } },

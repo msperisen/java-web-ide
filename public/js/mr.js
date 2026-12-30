@@ -4,16 +4,16 @@
 //               needs (addressed or not) and a reply to post, only when you choose to
 //   Changes     its files; a click opens the diff (the MR's code fetched as refs/ide/mr/<n>),
 //               where its comments show under their lines and any line takes a new one
-//   AI Review   an AI's findings, by severity (must fix first), each linked to its code, each
-//               with "Add as comment" (nothing is posted otherwise)
+//   AI Review   an AI's findings, by severity (must fix first), each with an id that stays
+//               (F3), linked to its code, with "Add as comment" (nothing is posted otherwise)
 // The AI is the AI Chat's harness and model (its ⚙), asked in Ask mode (it only reads).
 
 import { api } from './api.js';
-import { h, toast, localGet, localSet, debounce, basename, dirname } from './util.js';
+import { h, toast, localGet, localSet, debounce, basename, dirname, copyText } from './util.js';
 import { renderMarkdown } from './markdown.js';
 import { applyEvent, renderBlocks } from './ai.js';
 import { ThreadBoxes, matchLine } from './mrboxes.js';
-import { mergeReview } from './review-merge.js';
+import { mergeReview, numberFindings, findingId, findingPlace, findingReference, findingMarkdown } from './review-merge.js';
 
 const ICON = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="4.5" r="1.8"/><circle cx="5.5" cy="15.5" r="1.8"/><circle cx="14.5" cy="15.5" r="1.8"/><path d="M5.5 6.3v7.4M14.5 13.7V9.5c0-2-1.5-3.5-3.5-3.5H8.5"/><path d="M10 4l-1.8 2 1.8 2"/></svg>';
 const SEV = {
@@ -143,7 +143,7 @@ export class MergeRequests {
     try {
       const r = await this.get('get', { number });
       Object.assign(this.cur, r, { loading: false, error: null });
-      this.cur.review = localGet(this.reviewKey(), null);
+      this.cur.review = this.savedReview(this.cur.repo, number);
       this.cur.ai = keep?.ai || null;
     } catch (e) { Object.assign(this.cur, { loading: false, error: e.message }); }
     this.drawMr();
@@ -517,7 +517,7 @@ export class MergeRequests {
       const fs = side === 'new' ? findings.filter((x) => (x.side || 'new') === 'new') : findings.filter((x) => x.side === 'old');
       this.decos[side] = e.createDecorationsCollection([
         ...ts.map((t) => ({ range: new monaco.Range(t.line, 1, t.line, 1), options: { isWholeLine: true, className: 'mr-line-comment', glyphMarginClassName: 'mr-glyph-comment' } })),
-        ...fs.map((x) => ({ range: new monaco.Range(x.line, 1, x.endLine || x.line, 1), options: { isWholeLine: true, className: `mr-line-finding ${SEV[x.severity]?.cls || ''}`, hoverMessage: { value: `**AI · ${SEV[x.severity]?.label || x.severity}: ${x.title}**\n\n${x.body || ''}` } } })),
+        ...fs.map((x) => ({ range: new monaco.Range(x.line, 1, x.endLine || x.line, 1), options: { isWholeLine: true, className: `mr-line-finding ${SEV[x.severity]?.cls || ''}`, hoverMessage: { value: `**${findingId(x)} · AI · ${SEV[x.severity]?.label || x.severity}: ${x.title}**\n\n${x.body || ''}` } } })),
       ]);
       e.updateOptions({ glyphMargin: true });
       this.diffBoxes[side].set(ts.map((t) => ({ thread: t, line: t.line })));
@@ -594,7 +594,7 @@ export class MergeRequests {
         h('span', { class: 'spacer' }),
         job.running ? h('button', { class: 'mr-link', onclick: () => this.stopAi(job) }, 'Stop') : null,
         job.blocks?.length ? h('button', { class: 'mr-link', onclick: () => { job.showRaw = !job.showRaw; this.drawMr(); } }, job.showRaw ? 'Hide its answer' : 'Its answer') : null));
-    if (job.showRaw && job.blocks?.length) el.append(h('div', { class: 'mr-ai-raw' }, ...renderBlocks(job, { ...this.ide.ai.mdOpts(), steps: 'fold' })));
+    if (job.showRaw && job.blocks?.length) el.append(h('div', { class: 'mr-ai-raw' }, ...renderBlocks(job, { ...this.ide.ai.mdOpts(), finding: null, steps: 'fold' })));
     return el;
   }
   /** The AI goes through the threads (all open ones, or `ids`): status, assessment, a reply to suggest. */
@@ -620,7 +620,7 @@ export class MergeRequests {
     const prev = c.review || c.prevReview || null;
     c.prevReview = prev;
     c.review = null;
-    const previous = (prev?.findings || []).map((x, i) => ({ id: `p${i + 1}`, severity: x.severity, title: x.title, file: x.file, line: x.line, body: x.body, dismissed: !!x.dismissed, posted: !!x.posted }));
+    const previous = (numberFindings(prev)?.findings || []).map((x) => ({ id: findingId(x), severity: x.severity, title: x.title, file: x.file, line: x.line, body: x.body, dismissed: !!x.dismissed, posted: !!x.posted }));
     c.reviewJob = { scope };
     this.runAi('review', { focus: c.focus || '', scope, previous }, c.reviewJob, (v) => {
       c.review = mergeReview(prev, v, { at: Date.now(), head: c.mr.sha?.head || null, by: c.reviewJob.harness, reviewed: c.reviewJob.response?.reviewed || { scope } });
@@ -634,9 +634,11 @@ export class MergeRequests {
     const c = this.cur;
     if (!c || c.localLoading) return;
     c.localLoading = true;
+    const was = JSON.stringify(c.local);
     try { c.local = await this.get('local', { number: c.number }); } catch (e) { c.local = { error: e.message }; }
     c.localLoading = false;
-    if (this.cur === c && c.tab === 'review') this.drawMr();
+    // only when it says something else: drawing again drops the text you selected
+    if (this.cur === c && c.tab === 'review' && JSON.stringify(c.local) !== was) this.drawMr();
   }
 
   // ------------------------------------------------------------------ AI review
@@ -675,7 +677,7 @@ export class MergeRequests {
     if (r.head && c.mr.sha?.head && r.head !== c.mr.sha.head) el.append(h('div', { class: 'mr-warn' }, 'The MR changed since this review (new commits): its lines may have moved.'));
     el.append(h('div', { class: 'mr-review-sum' },
       r.verdict ? h('span', { class: `mr-verdict v-${String(r.verdict).replace(/\s+/g, '-')}` }, r.verdict) : null,
-      this.md(r.summary || ''),
+      this.reviewMd(r.summary),
       r.compared ? h('div', { class: 'mr-since' }, `Since the last review (${ago(r.compared.at)}): `,
         h('b', { class: 'since-fixed' }, `${r.fixed?.length || 0} fixed`), ' · ',
         h('b', {}, `${r.findings.filter((x) => x.since === 'still').length} still there`), ' · ',
@@ -684,18 +686,18 @@ export class MergeRequests {
     const findings = r.findings.map((x, i) => ({ ...x, i }));
     if (!findings.length) el.append(h('div', { class: 'mr-empty' }, 'No findings.'));
     for (const sev of Object.keys(SEV)) {
-      const list = findings.filter((x) => x.severity === sev && !x.dismissed);
+      const list = findings.filter((x) => x.severity === sev && (!x.dismissed || x.n === c.peek));
       if (!list.length) continue;
       el.append(h('div', { class: `mr-sev-head ${SEV[sev].cls}` }, `${SEV[sev].label} · ${list.length}`));
       for (const x of list) el.append(this.findingEl(x));
     }
-    const gone = findings.filter((x) => x.dismissed);
+    const gone = findings.filter((x) => x.dismissed && x.n !== c.peek);
     if (gone.length) el.append(h('button', { class: 'mr-link', onclick: () => { for (const x of r.findings) delete x.dismissed; localSet(this.reviewKey(), r); this.drawMr(); } }, `Show ${gone.length} dismissed`));
     // the last review's findings this one no longer has
     const earlier = (list, label, title) => list?.length ? h('details', { class: 'mr-earlier' },
       h('summary', { title }, `${label} · ${list.length}`),
-      ...list.map((x) => h('div', { class: `mr-earlier-item ${SEV[x.severity]?.cls || ''}` },
-        h('span', { class: 'mr-earlier-sev' }, SEV[x.severity]?.label || x.severity || ''), ' ', h('b', {}, x.title || '(untitled)'),
+      ...list.map((x) => h('div', { class: `mr-earlier-item ${SEV[x.severity]?.cls || ''}`, 'data-finding': x.n },
+        this.idEl(x), ' ', h('span', { class: 'mr-earlier-sev' }, SEV[x.severity]?.label || x.severity || ''), ' ', h('b', {}, x.title || '(untitled)'),
         x.file ? h('span', { class: 'muted' }, ` · ${x.file}${x.line ? ':' + x.line : ''}`) : null,
         x.dismissed ? h('span', { class: 'muted' }, ' · dismissed') : null, x.posted ? h('span', { class: 'muted' }, ' · posted') : null))) : null;
     el.append(...[earlier(r.fixed, 'Fixed since the last review', 'The AI says the code fixes these now'),
@@ -707,21 +709,35 @@ export class MergeRequests {
     const c = this.cur;
     const r = c.review;
     const save = () => localSet(this.reviewKey(), r);
-    const el = h('div', { class: `mr-finding ${SEV[x.severity]?.cls || ''}` });
-    el.append(h('div', { class: 'mr-finding-head' }, h('b', {}, x.title || '(untitled)'),
+    const target = { n: x.n, repo: c.repo, number: c.number };
+    const el = h('div', { class: `mr-finding ${SEV[x.severity]?.cls || ''}`, 'data-finding': x.n,
+      oncontextmenu: (e) => this.ide.openMenu(e, 'finding', { ...target, selection: String(getSelection()) }) });
+    this.ide.ctx.bind(el, 'finding', target);
+    el.append(h('div', { class: 'mr-finding-head' }, this.idEl(x), ' ', h('b', {}, x.title || '(untitled)'),
+      x.dismissed ? h('span', { class: 'mr-badge' }, 'dismissed') : null,
       x.since === 'new' ? h('span', { class: 'mr-badge since-new', title: 'Not in the last review' }, 'new') : x.since === 'still' ? h('span', { class: 'mr-badge since-still', title: 'The last review found it too' }, 'still there') : null),
       x.file ? h('div', { class: 'mr-finding-loc' }, this.locLink(x.file, x.line, x.side || 'new', x.endLine)) : null,
-      this.md(x.body || ''));
+      this.reviewMd(x.body));
     if (x.suggestion) el.append(this.md('```' + (x.file?.split('.').pop() || '') + '\n' + x.suggestion + '\n```'));
     const posted = r.findings[x.i].posted;
     el.append(h('div', { class: 'mr-row-btns' },
       posted ? h('span', { class: 'mr-posted' }, '✓ added as a comment') : null,
       h('span', { class: 'spacer' }),
-      h('button', { class: 'mr-link', title: 'Not a comment: hide it', onclick: () => { r.findings[x.i].dismissed = true; save(); this.drawMr(); this.decorateOpenDiff(); } }, 'Dismiss'),
+      h('button', { class: 'mr-link', title: 'Copy the whole finding, as Markdown', onclick: () => this.copyFinding(x) }, 'Copy'),
+      x.dismissed
+        ? h('button', { class: 'mr-link', title: 'Back among the findings', onclick: () => { delete r.findings[x.i].dismissed; save(); this.drawMr(); this.decorateOpenDiff(); } }, 'Restore')
+        : h('button', { class: 'mr-link', title: 'Not a comment: hide it', onclick: () => { r.findings[x.i].dismissed = true; c.peek = null; save(); this.drawMr(); this.decorateOpenDiff(); } }, 'Dismiss'),
       h('button', { class: 'mr-link', title: 'Edit it in the comment box first', onclick: () => { c.draftText = this.findingComment(x); c.pending = x.file && x.line ? { file: x.file, oldFile: x.file, line: x.line, side: x.side || 'new' } : null; c.tab = 'discussion'; this.drawMr(); setTimeout(() => this.composerInput?.focus(), 0); } }, 'Edit as comment'),
       posted ? null : h('button', { class: 'btn-primary', title: x.file && x.line ? `A comment on ${x.file}:${x.line}` : 'A comment on the MR', onclick: () => this.postFinding(x) }, 'Add as comment')));
     return el;
   }
+  idEl(x) { return h('span', { class: `mr-fid ${SEV[x.severity]?.cls || ''}`, title: `${findingId(x)}: this finding's id, also in the AI Chat about this MR. It stays the same when you review again.` }, findingId(x)); }
+  async copyFinding(x, text = findingMarkdown(x, SEV[x.severity]?.label)) {
+    if (await copyText(text)) toast(`${findingId(x)} copied`); else toast('The browser did not allow copying', 'error');
+  }
+  /** What the AI wrote in its review: the findings it names are links. */
+  reviewMd(text) { return this.md(text || '', { finding: this.findingLinks(this.cur) }); }
+  /** As a comment for others: without the id, which only this browser knows. */
   findingComment(x) {
     const sev = SEV[x.severity]?.label || x.severity;
     let s = `**${sev}: ${x.title}**\n\n${x.body || ''}`;
@@ -825,7 +841,8 @@ export class MergeRequests {
   }
 
   // ------------------------------------------------------------------ helpers
-  md(text) { return renderMarkdown(text, { ...this.ide.ai.mdOpts(), codeActions: (code) => [{ label: 'Copy', run: () => navigator.clipboard.writeText(code).then(() => toast('Copied')) }] }); }
+  /** Markdown; F3 in it is a link only where our own AI wrote it (a colleague's F3 may be another review's). */
+  md(text, opts = {}) { return renderMarkdown(text, { ...this.ide.ai.mdOpts(), finding: null, codeActions: (code) => [{ label: 'Copy', run: () => navigator.clipboard.writeText(code).then(() => toast('Copied')) }], ...opts }); }
   /** file:line, opening the MR's diff there (or the file, when the MR did not change it). */
   locLink(file, line, side = 'new', endLine = null) {
     return h('a', { class: 'md-file', href: '#', title: `The MR's diff at ${file}${line ? ':' + line : ''}`, onclick: (e) => { e.preventDefault(); this.openAt(file, line, side); } },
@@ -929,11 +946,60 @@ Object.assign(MergeRequests.prototype, {
     const c = this.cur;
     this.ide.ai.discussMr({ repo: c.repo, number: c.number, ref: c.mr.ref, title: c.mr.title });
   },
+  /** The review kept in this browser for an MR (one from before the ids gets them, for good). */
+  savedReview(repo, number) {
+    const key = `mr.review:${repo}:${number}`;
+    const r = localGet(key, null);
+    if (r && !r.next) localSet(key, numberFindings(r));
+    return r;
+  },
+  /** Every finding the review knows, also the ones gone since the last: [{…, state}]. */
+  allFindings(repo, number) {
+    const r = this.savedReview(repo, number);
+    const as = (list, state) => (list || []).map((x) => ({ ...x, state }));
+    return r ? [...as(r.findings, 'open'), ...as(r.fixed, 'fixed'), ...as(r.unaccounted, 'not mentioned again')] : [];
+  },
   /** The review's findings, for the chat's prompt. */
   findingsFor(repo, number) {
-    const r = localGet(`mr.review:${repo}:${number}`, null);
-    return (r?.findings || []).map((x) => ({ severity: x.severity, title: x.title, file: x.file, line: x.line, body: x.body, posted: !!x.posted, dismissed: !!x.dismissed }));
+    return this.allFindings(repo, number).map((x) => ({ id: findingId(x), state: x.state, severity: x.severity, title: x.title, file: x.file, line: x.line, endLine: x.endLine, side: x.side, body: x.body, suggestion: x.suggestion, posted: !!x.posted, dismissed: !!x.dismissed }));
   },
+  finding({ repo, number, n }) { return this.allFindings(repo, number).find((x) => x.n === n) || null; },
+  /** For Markdown about an MR: n -> what the link F<n> says and opens, or null (no such finding). */
+  findingLinks({ repo, number }) {
+    let all = null; // read once, and only when the text names one
+    return (n) => {
+      all ||= new Map(this.allFindings(repo, number).map((x) => [x.n, x]));
+      const x = all.get(n);
+      return x ? { title: `${SEV[x.severity]?.label || x.severity}: ${x.title || ''}${x.file ? `\n${findingPlace(x)}` : ''}${x.state === 'open' ? '' : `\n(${x.state})`}`, open: () => this.showFinding({ repo, number, n }) } : null;
+    };
+  },
+  /** To a finding in the MR window (a dismissed one shows for now). */
+  async showFinding({ repo, number, n }) {
+    if (this.cur?.number !== number || this.cur?.repo !== repo) {
+      if (repo !== this.repo()) return toast(`Open the MR first: it is in ${basename(repo)}`);
+      await this.openMr(number, { tab: 'review' });
+    }
+    const c = this.cur;
+    if (c.error) return;
+    this.open();
+    this.view = 'mr';
+    c.tab = 'review';
+    c.peek = n;
+    this.drawMr();
+    const el = this.body.querySelector(`[data-finding="${n}"]`);
+    if (!el) return toast(c.reviewJob?.running ? `F${n}: a new review is running, the last one's findings are hidden until it is done` : `F${n} is not in this review any more`);
+    const box = el.closest('details');
+    if (box) box.open = true;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 1500);
+  },
+  /** The chat about the MR, with the finding's id in its input. */
+  askFinding({ repo, number, n }) {
+    const m = this.cur?.number === number && this.cur.repo === repo ? this.cur.mr : null;
+    if (m) this.ide.ai.askAboutMr({ repo, number, ref: m.ref, title: m.title }, `F${n}`);
+  },
+  copyFindingReference(x) { return this.copyFinding(x, findingReference(x)); },
   /** An mr-actions block of the chat: its proposals as buttons (posting needs your click). */
   actionsEl(code, mrOf) {
     let list;

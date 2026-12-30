@@ -173,6 +173,16 @@ export class AI {
     if (this.input) this.input.placeholder = `Ask about ${mr.ref}: its threads, the findings, what is left to do…`;
     return c;
   }
+  /** The chat about an MR (the one open, else its latest, else a new one), with `text` to go on writing after. */
+  askAboutMr(mr, text) {
+    const is = (c) => c?.mr?.repo === mr.repo && c.mr.number === mr.number;
+    const c = is(this.chat()) ? this.chat() : this.chats.find(is);
+    if (c) { this.chatId = c.id; this.save(); this.toggle(true); this.draw(); } else this.discussMr(mr);
+    const v = this.input.value;
+    this.input.value = `${v}${v && !/\s$/.test(v) ? ' ' : ''}${text} `;
+    this.autosize();
+    setTimeout(() => { this.input.focus(); this.input.setSelectionRange(this.input.value.length, this.input.value.length); }, 0);
+  }
   persist() {
     // what is kept: the messages, without long tool output
     const slim = this.chats.map((c) => ({ ...c, messages: c.messages.slice(-200).map((m) => (m.blocks ? { ...m, blocks: m.blocks.map((b) => (b.output && b.output.length > 2000 ? { ...b, output: b.output.slice(0, 2000) + '\n…' } : b)) } : m)) }));
@@ -421,7 +431,8 @@ export class AI {
   mdOpts(extra = {}) {
     const mr = this.chat()?.mr;
     return { steps: this.settings.steps, open_: this.openSteps ||= new Set(), answer: (run, q, a) => this.answer(run, q, a), resolve: (t, o) => this.resolve(t, o), open: (r) => this.open(r), short: (p) => this.short(p), codeActions: (code) => this.codeActions(code),
-      fence: (lang, code) => (lang === 'mr-actions' && mr && this.ide.mr ? this.ide.mr.actionsEl(code, mr) : null), ...extra };
+      fence: (lang, code) => (lang === 'mr-actions' && mr && this.ide.mr ? this.ide.mr.actionsEl(code, mr) : null),
+      finding: mr && this.ide.mr ? this.ide.mr.findingLinks(mr) : null, ...extra };
   }
   /**
    * Your command-line arguments for the harness (saved in the server's ai.json): for every mode,
@@ -927,7 +938,7 @@ class InlineAsk {
     if (m) {
       const q = this.chat.messages.filter((x) => x.role === 'user').at(-1);
       if (q) this.answer.append(h('div', { class: 'ai-inline-asked' }, q.text));
-      this.answer.append(...renderBlocks(m, this.ai.mdOpts({ codeActions: (code) => [
+      this.answer.append(...renderBlocks(m, this.ai.mdOpts({ finding: null, codeActions: (code) => [
         { label: 'Replace selection', title: 'Put this code in place of the selected lines', run: () => this.replace(code) },
         { label: 'Copy', run: () => navigator.clipboard.writeText(code).then(() => toast('Copied')) },
       ] })));

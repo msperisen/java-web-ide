@@ -182,7 +182,7 @@ export class ThreadBoxes {
         job.running ? h('span', { class: 'muted' }, `working${tools ? ` (${tools} steps)` : ''}…`) : null,
         job.running ? h('button', { class: 'mr-link', onclick: () => mr.stopAi(job) }, 'Stop') : h('button', { class: 'mr-link', title: 'Remove the answer', onclick: () => { st.ask = null; redraw(); } }, '×')),
       job.error ? h('div', { class: 'mr-error' }, job.error) : null,
-      answer ? mr.md(answer) : job.running && job.blocks?.length ? h('div', { class: 'mrb-steps' }, ...renderBlocks({ blocks: job.blocks.filter((x) => x.kind === 'tool') }, { ...mr.ide.ai.mdOpts(), steps: 'fold' })) : null,
+      answer ? mr.md(answer) : job.running && job.blocks?.length ? h('div', { class: 'mrb-steps' }, ...renderBlocks({ blocks: job.blocks.filter((x) => x.kind === 'tool') }, { ...mr.ide.ai.mdOpts(), finding: null, steps: 'fold' })) : null,
       job.reply ? h('div', { class: 'mrb-reply' }, h('div', { class: 'muted' }, 'Suggested reply:'), mr.md(job.reply),
         h('div', { class: 'mr-row-btns' }, h('span', { class: 'spacer' }),
           h('button', { onclick: () => { st.open = 'reply'; st.draft = job.reply; redraw(); } }, 'Edit as reply'),

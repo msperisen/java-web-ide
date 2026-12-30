@@ -78,6 +78,15 @@ npm test                           # unit tests for the Java/Groovy index
   `X-IDE-Token` with this value: for a parent that proxies to the IDE).
 * The page uses relative URLs only, so the IDE also works under a sub-path behind a proxy.
 * You can switch folders at runtime: click the project name (top left) → **Open Folder…**.
+* **Clone from GitLab or GitHub…**, in the same menu (also in Find Action), gets a project from
+  its server: a tab per server (the open project's, `$GITLAB_URL`'s, github.com), your repositories
+  there, last changed first, with a search; or paste any address, also of a repository's web page.
+  *Folder* is where the clone goes: proposed beside the open project (later: beside your last
+  clone), changed by hand or with *Browse…*. **Clone** shows git's progress and opens the clone;
+  closed meanwhile, it goes on and asks to open it when it is done. The list needs the login the
+  merge requests use (`gh auth login`; `$GITLAB_TOKEN`, glab or git's); the clone itself uses git's,
+  over HTTPS or SSH. For GitHub over HTTPS, gh's login is set up in the clone when git has none.
+  Inside atf-web the clone opens in a new IDE tab.
 * `JAVA_IDE_RESTART` – how *Restart* and *Update* start the IDE again: `self` (started by hand,
   the default: it starts a copy of itself with the same folder and port, then exits), `exit` (it
   exits: for a service manager that restarts it, e.g. systemd's `Restart=always` or Docker's
@@ -901,6 +910,7 @@ java-web-ide/
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
+│   ├── clone.js          a project from GitLab or GitHub: your repositories, git clone
 │   ├── maven.js          builds and tests: which tool, the poms, what a run runs, its output and the test reports
 │   ├── gradle.js         Gradle: which one, the builds' projects, its commands, `gradle tasks`
 │   ├── ide-init.gradle   the init script every Gradle run of the IDE gets

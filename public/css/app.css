@@ -984,6 +984,25 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 ::highlight(log-find) { background-color: rgba(242, 201, 76, .35); }
 ::highlight(log-find-current) { background-color: rgba(255, 150, 30, .85); color: #000; }
 
+/* ---------- clone a repository (clone.js) */
+.clone-dlg { width: min(720px, 94vw); }
+.clone-dlg .dlg-head .dtabs { margin-left: 6px; }
+.clone-dlg > * { flex: 0 0 auto; }
+.clone-dlg > .clone-list { flex: 0 1 240px; min-height: 78px; }
+.clone-list .row .label { flex: 0 0 auto; }
+.clone-list .row .hint { overflow: hidden; text-overflow: ellipsis; }
+.clone-empty { padding: 14px; color: var(--fg-muted); white-space: pre-wrap; }
+.clone-empty.error, .clone-note.error { color: var(--err); }
+.clone-dest { display: flex; gap: 6px; }
+.clone-dest button { flex: 0 0 auto; padding: 3px 10px; border: 1px solid var(--border-soft); border-radius: 5px; }
+.clone-folders .group { text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
+.clone-folders { height: 160px; margin-top: 6px; border: 1px solid var(--border-soft); border-radius: 5px; }
+.clone-note { margin-top: 8px; white-space: pre-wrap; user-select: text; }
+.clone-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.clone-dlg .dlg-foot button { flex: 0 0 auto; }
+.clone-dlg button:disabled { opacity: .5; cursor: default; }
+.clone-off { opacity: .5; pointer-events: none; }
+
 /* ---------- keymap (dialogs.js keymap()) */
 .dialog.keymap { width: min(820px, 94vw); height: 76vh; }
 .dialog.keymap:focus { outline: none; }

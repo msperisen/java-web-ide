@@ -27,6 +27,7 @@ import { loadSettings, saveSettings, normalize, normalizeKeymap, settingsFile, i
 import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
+import * as Clone from './clone.js';
 import { execFile } from 'node:child_process';
 import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
 import { gradleBuilds, gradleRootOf, findGradle, gradleVersion, listTasks } from './gradle.js';
@@ -229,6 +230,14 @@ app.get('/api/browse', route(async (req) => {
   }).sort((a, b) => a.name.localeCompare(b.name));
   return { dir, parent: path.dirname(dir), dirs };
 }));
+
+// a project from GitLab or GitHub (server/clone.js)
+const repoDirs = async () => (await repos().catch(() => [])).map((r) => r.dir);
+app.get('/api/clone/accounts', route(async () => Clone.accounts(await repoDirs())));
+app.get('/api/clone/projects', route(async (req) => Clone.projects(await repoDirs(), String(req.query.host || ''), String(req.query.q || ''))));
+app.post('/api/clone', route((req) => Clone.start(req.body || {})));
+app.get('/api/clone/status', route((req) => Clone.status(req.query.id)));
+app.post('/api/clone/cancel', route((req) => Clone.cancel(req.body.id)));
 
 app.get('/api/tree', route((req) => ws.list(String(req.query.path || ''))));
 app.get('/api/files', route(() => ws.files()));
@@ -602,7 +611,7 @@ app.post('/api/debug/breakpoints', route((req) => {
 }));
 // a program the IDE did not start: a JVM at host:port, or a workload's pods (server/remote.js)
 const kube = createKube({ settings: () => loadSettings().debug });
-process.on('exit', () => kube.stopAll());
+process.on('exit', () => { kube.stopAll(); Clone.stopAll(); });
 app.post('/api/debug/attach', route((req) => Remote.attach(req.body?.config || {}, { debug, kube, javaHome: loadSettings().build?.javaHome })));
 app.get('/api/debug/kube/contexts', route(async () => ({ contexts: await kube.contexts() })));
 app.post('/api/debug/kube/allow', route(async (req) => {

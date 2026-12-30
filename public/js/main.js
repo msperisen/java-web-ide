@@ -17,6 +17,7 @@ import { RightBar } from './rightbar.js';
 import { Keys } from './keys.js';
 import { ToolStack, LEFT_ICONS } from './toolstack.js';
 import { MergeRequests } from './mr.js';
+import { cloneDialog, canClone } from './clone.js';
 import { Settings } from './settings.js';
 import { IdeVersion } from './self-update.js';
 import { Build } from './build.js';
@@ -134,9 +135,14 @@ async function boot() {
   // ------------------------------------------------------------ toolbar
   $('#btn-project').onclick = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    if (project.fixedRoot) { toast(project.root); return; } // fixed to its folder (embedded)
+    const clone = { label: 'Clone from GitLab or GitHub…', run: () => cloneDialog(ide) };
+    if (project.fixedRoot) { // fixed to its folder (embedded): a clone opens beside it
+      if (canClone(ide)) contextMenu(r.left, r.bottom + 4, [clone]); else toast(project.root);
+      return;
+    }
     contextMenu(r.left, r.bottom + 4, [
       { label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
+      clone,
       '-',
       ...recentProjects.slice(1, 8).map((p) => ({ label: basename(p) + '  —  ' + p, run: async () => { await api.openProject(p); location.reload(); } })),
     ]);
@@ -426,6 +432,7 @@ function createActions(ide) {
     { id: 'aiAsk', label: 'AI: Ask About This…', keys: 'Mod+I', scope: 'editor', run: () => ide.ai.inlineAsk() },
     { id: 'aiAddSelection', label: 'AI: Add Selection to Chat', run: () => ide.ai.addSelection() },
     ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
+    ...(canClone(ide) ? [{ id: 'cloneRepository', label: 'Clone Repository from GitLab or GitHub…', run: () => cloneDialog(ide) }] : []),
     // embedded in atf-web: its coordinator and terminals
     ...(ide.host ? [
       { id: 'askCoordinator', label: 'Ask the ATF Coordinator About This…', keys: 'Ctrl+Alt+A', scope: 'editor', run: () => askCoordinator(ide) },

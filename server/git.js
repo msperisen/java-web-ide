@@ -35,7 +35,7 @@ export function gitlabEnv() {
  * configured are skipped there, nowhere else). The token stays in the environment: the helper
  * names the variable, so it is not on any command line.
  */
-function loginArgs() {
+export function loginArgs() {
   const g = gitlabEnv();
   if (!g) return [];
   const at = `${g.url.replace(/^http:/, 'https:')}`;
@@ -45,6 +45,12 @@ function loginArgs() {
   return out;
 }
 
+/**
+ * git's environment: never wait for a password prompt in the terminal, fail with git's message
+ * instead (an askpass program set up on purpose is kept: some company logins come through one).
+ */
+export const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: process.env.GIT_ASKPASS || '', SSH_ASKPASS: process.env.SSH_ASKPASS || '', GCM_INTERACTIVE: 'never', LC_ALL: 'C' });
+
 /** Runs git in `cwd`; resolves {out, err}; rejects with git's message (status 400) when it fails. */
 export function git(cwd, args, { timeout = 30_000, input = null, okCodes = [0], maxBuffer = 64 << 20 } = {}) {
   return new Promise((resolve, reject) => {
@@ -53,9 +59,7 @@ export function git(cwd, args, { timeout = 30_000, input = null, okCodes = [0], 
       timeout,
       maxBuffer,
       encoding: 'buffer',
-      // never wait for a password prompt in the terminal: fail with git's message instead (an
-      // askpass program set up on purpose is kept: some company logins come through one)
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: process.env.GIT_ASKPASS || '', SSH_ASKPASS: process.env.SSH_ASKPASS || '', GCM_INTERACTIVE: 'never', LC_ALL: 'C' },
+      env: gitEnv(),
     }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       if (err && !okCodes.includes(code)) {

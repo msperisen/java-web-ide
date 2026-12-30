@@ -42,7 +42,7 @@ export async function forgeOf(repo) {
 }
 
 // ------------------------------------------------------------------ requests
-function exec(cmd, args, { input = null, timeout = 30_000, env = {} } = {}) {
+export function execTool(cmd, args, { input = null, timeout = 30_000, env = {} } = {}) {
   return new Promise((resolve) => {
     const child = execFile(cmd, args, { timeout, maxBuffer: 64 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GLAB_NO_PROMPT: '1', ...env } }, (err, out, errOut) =>
       resolve({ ok: !err, code: err?.code, out: String(out || ''), err: String(errOut || err?.message || '') }));
@@ -51,10 +51,10 @@ function exec(cmd, args, { input = null, timeout = 30_000, env = {} } = {}) {
 }
 
 /** GitHub: `gh api`. */
-async function gh(f, method, route, body, { raw = false } = {}) {
+export async function gh(f, method, route, body, { raw = false } = {}) {
   const args = ['api', '--hostname', f.host, '-X', method, '-H', `Accept: application/vnd.github${raw ? '.raw' : '+json'}`, route];
   if (body !== undefined) args.push('--input', '-');
-  const r = await exec(process.env.JAVA_IDE_GH || 'gh', args, { input: body !== undefined ? JSON.stringify(body) : null });
+  const r = await execTool(process.env.JAVA_IDE_GH || 'gh', args, { input: body !== undefined ? JSON.stringify(body) : null });
   if (!r.ok) {
     if (r.code === 'ENOENT') throw httpError(400, 'gh (the GitHub CLI) is not installed: it is how the IDE talks to GitHub (gh auth login)');
     let msg = r.err.trim().split('\n').filter((l) => l && !/^\{/.test(l)).slice(-2).join(' ') || 'gh failed';
@@ -78,7 +78,7 @@ async function gitlabTokens(repo, f) {
   // $GITLAB_TOKEN: with $GITLAB_URL set, only for that GitLab (it is not sent to another server)
   const env = process.env.GITLAB_TOKEN || process.env.GITLAB_PRIVATE_TOKEN;
   if (env && (!process.env.GITLAB_URL || gitlabEnv()?.host === f.host)) out.push(env);
-  const g = await exec(process.env.JAVA_IDE_GLAB || 'glab', ['config', 'get', 'token', '--host', f.host], { timeout: 5000 });
+  const g = await execTool(process.env.JAVA_IDE_GLAB || 'glab', ['config', 'get', 'token', '--host', f.host], { timeout: 5000 });
   if (g.ok && g.out.trim()) out.push(g.out.trim());
   if (process.env.JAVA_IDE_GIT_CREDENTIALS !== 'off') { const c = await storedLogin(repo, f.host).catch(() => null); if (c) out.push(c); }
   return [...new Set(out)];
@@ -94,7 +94,7 @@ async function curl(method, url, headers, body, { raw = false } = {}) {
     cfg.push('header = "Content-Type: application/json"', `data-binary = "@${bodyFile.replace(/["\\]/g, '\\$&')}"`);
   }
   try {
-    const r = await exec('curl', ['-sS', '--max-time', '30', '-K', '-', '-w', '\n%{http_code}'], { input: cfg.join('\n') });
+    const r = await execTool('curl', ['-sS', '--max-time', '30', '-K', '-', '-w', '\n%{http_code}'], { input: cfg.join('\n') });
     const k = r.out.lastIndexOf('\n');
     const status = Number(r.out.slice(k + 1)) || 0;
     if (!status) return { status: 0, error: r.err.trim().split('\n')[0] || 'no answer' };
@@ -108,7 +108,7 @@ async function curl(method, url, headers, body, { raw = false } = {}) {
 }
 
 /** GitLab: its REST API with the first login that works (remembered per host). */
-async function gl(f, repo, method, route, body, { raw = false, own = false } = {}) {
+export async function gl(f, repo, method, route, body, { raw = false, own = false } = {}) {
   const url = `${gitlabBase(f)}/${route}`;
   const tries = [];
   const known = tokenCache.get(f.host);
@@ -160,7 +160,7 @@ const fromGithub = (p) => ({
 });
 
 const me = new Map(); // host -> login
-async function whoami(f, repo) {
+export async function whoami(f, repo) {
   if (me.has(f.host)) return me.get(f.host);
   const u = f.provider === 'github' ? await gh(f, 'GET', 'user') : await gl(f, repo, 'GET', 'user');
   const login = u?.login || u?.username || null;

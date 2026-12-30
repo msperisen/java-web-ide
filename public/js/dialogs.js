@@ -3,6 +3,7 @@
 // prompt / confirm / choice dialogs.
 
 import { api } from './api.js';
+import { cloneDialog } from './clone.js';
 import { display, fromEvent, reserved, parseQuery, findByKey, searchPress } from './keymap.js';
 
 /**
@@ -407,7 +408,7 @@ export class Dialogs {
       recent.length ? h('div', { class: 'dlg-body' }, h('label', {}, 'Recent projects'), ...recent.slice(0, 6).map((p) => h('div', { class: 'row', onclick: () => { dir = p; openIt(); } }, h('span', { class: 'ico ico-folder' }), h('span', { class: 'label' }, basename(p)), h('span', { class: 'hint' }, p)))) : null,
       h('div', { class: 'dlg-input' }, pathInput),
       list,
-      h('div', { class: 'dlg-foot' }, h('span', {}, 'Pick a folder containing one or more Maven/Gradle services.'), h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.close() }, 'Cancel'), h('button', { class: 'primary', onclick: openIt }, 'Open')));
+      h('div', { class: 'dlg-foot' }, h('button', { class: 'secondary', onclick: () => cloneDialog(this.ide) }, 'Clone from GitLab or GitHub…'), h('span', {}, 'Pick a folder containing one or more Maven/Gradle services.'), h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.close() }, 'Cancel'), h('button', { class: 'primary', onclick: openIt }, 'Open')));
     this.open(dlg);
     await load(dir);
     pathInput.focus();

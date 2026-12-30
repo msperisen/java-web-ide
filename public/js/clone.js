@@ -1,6 +1,7 @@
 // Clone Repository: a project from GitLab or GitHub (IntelliJ's Project from Version Control).
 // Your repositories on the servers the IDE knows, or any address pasted; the folder it goes to;
-// then git clone, with its progress, and the clone opened.
+// then git clone, with its progress, and the clone opened. A dialog in the IDE; atf-web's IDE tab
+// shows the same form where it opens projects (atf-workspace/client.mjs), so no IDE need be open.
 
 import { api } from './api.js';
 import { h, toast, localGet, localSet, debounce, basename, dirname } from './util.js';
@@ -27,16 +28,47 @@ async function openClone(ide, dir) {
   location.reload();
 }
 
-export async function cloneDialog(ide) {
+/** The clone form in a dialog of the IDE. */
+export function cloneDialog(ide) {
+  let closed = false;
+  const view = cloneView({
+    backend: {
+      accounts: () => api.get('/api/clone/accounts'),
+      projects: (host, q) => api.get(`/api/clone/projects?host=${encodeURIComponent(host)}&q=${encodeURIComponent(q)}`),
+      start: (o) => api.post('/api/clone', o),
+      status: (id) => api.get('/api/clone/status?id=' + id),
+      cancel: (id) => api.post('/api/clone/cancel', { id }),
+      browse: (dir) => api.browse(dir),
+    },
+    parent: dirname(ide.project.root) || ide.project.home,
+    onCancel: () => ide.dialogs.close(),
+    onDone: async (dir) => {
+      // closed meanwhile (esc, a click beside it): it went on, and asks now
+      if (closed && !(await ide.dialogs.confirm(`Cloned to ${dir}.\nOpen it?`, 'Open'))) return;
+      if (!closed) ide.dialogs.close();
+      try { await openClone(ide, dir); } catch (e) { toast(e.message, 'error'); }
+    },
+    onFailed: (error) => { if (closed) toast('Clone failed: ' + error, 'error', 10_000); },
+  });
+  view.el.classList.add('dialog');
+  view.el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); ide.dialogs.close(); } });
+  ide.dialogs.open(view.el, () => { closed = true; if (view.running()) toast('The clone goes on; the IDE asks to open it when it is done'); });
+  view.focus();
+}
+
+/**
+ * The form: {el, focus(), running()}. `backend`: the server's side (server/clone.js), each a
+ * promise; `parent`: the folder to propose until a clone was made; `onDone(dir)`: cloned.
+ */
+export function cloneView({ backend, parent: proposed, onCancel, onDone, onFailed = () => {} }) {
   let accounts = [];
   let host = null;
   let pick = null; // the repository chosen in the list
   let items = [];
   let ssh = localGet('clone.ssh', null);
-  let parent = localGet('clone.parent', null) || dirname(ide.project.root) || ide.project.home;
+  let parent = localGet('clone.parent', null) || proposed;
   let destEdited = false;
   let job = null;
-  let closed = false;
   let asked = 0;
 
   const tabs = h('div', { class: 'dtabs' });
@@ -77,7 +109,7 @@ export async function cloneDialog(ide) {
     if (!host) return;
     message('Loading…');
     try {
-      const r = await api.get(`/api/clone/projects?host=${encodeURIComponent(host)}&q=${encodeURIComponent(input.value.trim())}`);
+      const r = await backend.projects(host, input.value.trim());
       if (n !== asked) return;
       items = r.items;
       pick = items.find((x) => x.path === pick?.path) || (input.value.trim() ? items[0] : null) || null;
@@ -100,7 +132,8 @@ export async function cloneDialog(ide) {
   // Browse: the folder the clone's folder goes into
   const browse = async (dir) => {
     let r;
-    try { r = await api.browse(dir); } catch (e) { return toast(e.message, 'error'); }
+    try { r = await backend.browse(dir); } catch (e) { return say(e.message, true); }
+    say('');
     parent = r.dir;
     destEdited = false;
     update();
@@ -111,9 +144,9 @@ export async function cloneDialog(ide) {
   };
 
   const cancel = async () => {
-    if (!job) return ide.dialogs.close();
+    if (!job) return onCancel();
     btnCancel.disabled = true;
-    try { await api.post('/api/clone/cancel', { id: job.id }); } catch { /* it has ended */ }
+    try { await backend.cancel(job.id); } catch { /* it has ended */ }
   };
   const busy = (on) => {
     for (const el of [input, dest, btnBrowse]) el.disabled = on;
@@ -128,50 +161,44 @@ export async function cloneDialog(ide) {
     const dir = dest.value.trim();
     if (!u || job || btnClone.disabled) return;
     say('');
-    try { job = await api.post('/api/clone', { url: u, dir }); } catch (e) { return say(e.message, true); }
+    try { job = await backend.start({ url: u, dir }); } catch (e) { return say(e.message, true); }
     busy(true);
-    // the dialog closed (esc, a click beside it): it goes on, and asks when it is done
     let misses = 0;
     while (job.state === 'running') {
       foot.textContent = job.text;
       await new Promise((r) => setTimeout(r, 400));
-      try { job = await api.get('/api/clone/status?id=' + job.id); misses = 0; } catch (e) { if (e.status === 404 || ++misses > 10) job = { ...job, state: 'failed', error: e.message }; }
+      try { job = await backend.status(job.id); misses = 0; } catch (e) { if (e.status === 404 || ++misses > 10) job = { ...job, state: 'failed', error: e.message }; }
     }
     const { state, error } = job;
     const to = job.dir;
     job = null;
     if (state === 'done') {
       localSet('clone.parent', dirname(to));
-      if (closed && !(await ide.dialogs.confirm(`Cloned to ${to}.\nOpen it?`, 'Open'))) return;
-      if (!closed) ide.dialogs.close();
-      try { await openClone(ide, to); } catch (e) { toast(e.message, 'error'); }
-      return;
+      foot.textContent = 'Done';
+      return onDone(to);
     }
-    if (closed) { if (state === 'failed') toast('Clone failed: ' + error, 'error', 10_000); return; }
+    if (state === 'failed') onFailed(error);
     busy(false);
     say(state === 'cancelled' ? 'Stopped.' : error, state === 'failed');
   };
 
   const btnBrowse = h('button', { class: 'secondary', onclick: () => { if (folders.hidden) browse(parent); else folders.hidden = true; } }, 'Browse…');
-  const dlg = h('div', { class: 'dialog clone-dlg' },
+  const el = h('div', { class: 'clone-dlg' },
     h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Clone Repository'), tabs, h('span', { class: 'spacer' }), proto),
     h('div', { class: 'dlg-input' }, input),
     list,
     h('div', { class: 'dlg-body' }, h('label', {}, 'Folder'), h('div', { class: 'clone-dest' }, dest, btnBrowse), folders, note),
     h('div', { class: 'dlg-foot' }, foot, h('span', { class: 'spacer' }), btnCancel, btnClone));
-  dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); ide.dialogs.close(); } });
-  ide.dialogs.open(dlg, () => { closed = true; if (job) toast('The clone goes on; the IDE asks to open it when it is done'); });
   drawProto();
   update();
-  input.focus();
   message('Loading…');
-  try {
-    const r = await api.get('/api/clone/accounts');
+  backend.accounts().then((r) => {
     accounts = r.accounts;
     host = accounts[0]?.host || null;
     if (ssh === null) ssh = r.ssh; // as the open project's own
     drawProto();
     drawTabs();
     load();
-  } catch (e) { message(e.message, 'error'); }
+  }).catch((e) => message(e.message, 'error'));
+  return { el, focus: () => input.focus(), running: () => !!job };
 }

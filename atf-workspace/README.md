@@ -8,7 +8,7 @@ worktree, or any other project. Files are edited **in place**.
 
 ```
 ┌ atf-web ─ [Cockpit] [Files] [Kubernetes] [Shells] [IDE] ──────────────────── ⌘K ─┐
-│ ● T1 · java-web-ide  ● demo-services  + Open folder       …/T1-…/java-web-ide >_ │
+│ ● T1 · java-web-ide  ● demo-services  + Open              …/T1-…/java-web-ide >_ │
 │ ┌──────────────────────────────────────────────────────────────────────────────┐ │
 │ │  java-web-ide (iframe, /app/java-ide/i/<id>/)                                │ │
 │ │  project tree │ tabs │ Monaco editor  (jdtls through atf-web's proxy)        │ │
@@ -42,8 +42,8 @@ atf-web restart --web-only      # loads server.mjs; agents keep running
 `atf-web restart` prints a sign-in link: open it in your browser, don't share it.
 
 **3. Open it.** Reload the cockpit: the **☕ IDE** tab is there (if not, *Settings › Yours ›
-Workspaces* says why). **+ Open folder** picks an ATF project, a plan's task directory or
-any folder.
+Workspaces* says why). **+ Open** picks an ATF project, a plan's task directory or
+any folder, or clones a repository from GitLab or GitHub.
 
 **4. A language server: cafebabe** (Java, Groovy and Spock, `pom.xml`, Spring's
 `application*.yml` / `.properties`; Lombok built in)
@@ -81,9 +81,12 @@ how many idle minutes an IDE stops (default 30), how many IDEs run at most (defa
 
 ## Using it
 
-- **Open a folder**: `+ Open folder` lists the open plans' **task directories** (and the
+- **Open a project**: `+ Open` lists the open plans' **task directories** (and the
   repository worktrees in them), the **ATF projects** (and their repositories), **recent**
   folders, a **path field** (`~` works) and a **folder browser** for anything else.
+- **Clone from GitLab or GitHub…**, at the top of `+ Open` (and in ⌘K), for a project that is not
+  on the machine yet: your repositories or any address, the folder for it, then the clone opens
+  in a tab. Go elsewhere meanwhile and it goes on; `+ Open` then lists it under *Just cloned*.
 - **Tabs**: one per open folder. A task's worktree is named after its task
   (`T1 · java-web-ide`). `×` closes it and stops its IDE. The open folders survive a
   restart of atf-web; an IDE that was stopped starts again when it is shown.

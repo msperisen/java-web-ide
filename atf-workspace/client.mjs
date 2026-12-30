@@ -2,8 +2,8 @@
 //
 // A tab per open IDE (one folder each), the IDE itself in an iframe of atf-web's own origin
 // (/app/java-ide/i/<id>/, see server.mjs), and a picker for the folder: ATF's projects, the
-// plans' task directories, recent folders, or any folder on disk. The IDE edits the files
-// in place.
+// plans' task directories, recent folders, any folder on disk, or a clone from GitLab or GitHub.
+// The IDE edits the files in place.
 //
 // The IDE and this page talk through window.__javaIdeHost (this page's hooks: ask the
 // coordinator, open a shell) and the IDE's window.ideBridge (open a file, what is shown).
@@ -89,6 +89,8 @@ export default function mount(host, atf) {
     active: localStorage.getItem('ws.java-ide.active') || null, // an instance id, or null: the picker
     places: null,
     browse: null, // the folder browsed in the picker
+    clone: null, // the clone form, shown in place of the picker's lists
+    cloned: [], // folders cloned while something else was shown
     home: '',
   };
   const frames = new Map(); // id → iframe
@@ -219,7 +221,7 @@ export default function mount(host, atf) {
           el('button', { class: 'jx-x', title: 'Close (stops this IDE)', onclick: (e) => (e.stopPropagation(), close(x.id)) }, '×'),
         ),
       ),
-      el('button', { class: `jx-tab jx-add${state.active ? '' : ' on'}`, title: 'Open a folder in the IDE', onclick: () => show(null) }, '+ Open folder'),
+      el('button', { class: `jx-tab jx-add${state.active ? '' : ' on'}`, title: 'Open a project in the IDE: a folder, or from GitLab or GitHub', onclick: () => show(null) }, '+ Open'),
       el('span', { class: 'jx-spacer' }),
       activeInstance() && el('span', { class: 'meta jx-path', title: activeInstance().dir }, short(activeInstance().dir, state.home)),
       activeInstance() && el('button', { class: 'btn jx-small', title: 'A shell in this folder (terminal panel)', onclick: () => atf.newShell('', activeInstance().dir, { show: true }) }, '>_ Shell'),
@@ -256,6 +258,7 @@ export default function mount(host, atf) {
 
   /** Opens (starts) the IDE of a folder and shows it; with a file, opens it there. */
   async function openDir(dir, { file, line } = {}) {
+    state.cloned = state.cloned.filter((d) => d !== dir);
     let x = state.instances.find((i) => i.dir === dir);
     if (!x || x.state !== 'running') {
       atf.toast(`Starting the IDE for ${base(dir)}…`);
@@ -306,13 +309,63 @@ export default function mount(host, atf) {
     show(state.active);
   }
 
-  // ---- the folder picker
+  // ---- a project from GitLab or GitHub: the IDE's own form (public/js/clone.js)
+  async function showClone() {
+    let ui;
+    try {
+      ui = await import(`/app/${NAME}/ui/clone.js`);
+    } catch (e) {
+      return atf.toast(`IDE: the clone form did not load (${e.message}); after an update: atf-web restart --web-only`, true);
+    }
+    const recent = state.places?.recent?.[0]?.dir;
+    const view = ui.cloneView({
+      backend: {
+        accounts: () => atf.fetch('clone-accounts'),
+        projects: (h, q) => atf.fetch(`clone-projects?host=${encodeURIComponent(h)}&q=${encodeURIComponent(q)}`),
+        start: (o) => atf.fetch('clone', o),
+        status: (id) => atf.fetch(`clone-status?id=${id}`),
+        cancel: (id) => atf.fetch('clone-cancel', { id }),
+        browse: async (dir) => {
+          const r = await atf.fetch(`folders?path=${encodeURIComponent(dir)}`);
+          return { dir: r.dir, parent: r.parent, dirs: r.dirs.map((d) => ({ name: d.name, path: d.dir, module: d.build })) };
+        },
+      },
+      parent: recent ? recent.replace(/\/[^/]+$/, '') || '/' : state.home || '~',
+      onCancel: () => leaveClone(),
+      onDone: (dir) => {
+        const shown = !state.active && view.el.offsetParent; // the form is in view: open it
+        state.places = null;
+        leaveClone();
+        if (shown) return openDir(dir);
+        state.cloned.unshift(dir);
+        atf.toast(`Cloned to ${short(dir, state.home)}: open it with + Open`);
+        if (!state.active) drawPicker();
+      },
+      onFailed: (error) => { if (state.active || !view.el.offsetParent) atf.toast(`Clone failed: ${error}`, true); },
+    });
+    view.el.classList.add('jx-clone');
+    view.el.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // not atf-web's keys
+      if (e.key === 'Escape' && !view.running()) leaveClone();
+    });
+    state.clone = view;
+    drawPicker();
+    view.focus();
+  }
+  function leaveClone() {
+    state.clone = null;
+    if (!state.active) drawPicker();
+  }
+
+  // ---- the picker
   async function drawPicker() {
+    if (state.clone) return picker.firstChild === state.clone.el ? undefined : picker.replaceChildren(state.clone.el);
     if (!state.places) {
       picker.replaceChildren(el('p', { class: 'meta' }, 'Loading…'));
       try {
         state.places = await atf.fetch('places');
         state.home = state.places.home;
+        if (state.clone) return; // asked for meanwhile
       } catch (e) {
         picker.replaceChildren(el('p', { class: 'meta err' }, e.message));
         return;
@@ -337,9 +390,10 @@ export default function mount(host, atf) {
     const browser = el('div', { class: 'jx-browser' });
     put(
       picker,
-      el('h2', {}, 'Open a folder in the IDE'),
-      el('p', { class: 'meta' }, 'Any folder works: an ATF project, a task directory, or any project on disk. Files are edited in place.'),
-      el('div', { class: 'jx-open' }, input, el('button', { class: 'btn', onclick: () => input.value.trim() && openDir(input.value.trim()) }, 'Open')),
+      el('h2', {}, 'Open a project in the IDE'),
+      el('p', { class: 'meta' }, 'Any folder works: an ATF project, a task directory, or any project on disk. Files are edited in place. Not on this machine yet? Clone it from GitLab or GitHub.'),
+      el('div', { class: 'jx-open' }, input, el('button', { class: 'btn', onclick: () => input.value.trim() && openDir(input.value.trim()) }, 'Open'), el('button', { class: 'btn primary', title: 'Clone one of your repositories, or any address, and open it', onclick: showClone }, 'Clone from GitLab or GitHub…')),
+      section('Just cloned', state.cloned.map((dir) => row({ dir }, base(dir), short(dir, P.home)))),
       section(
         'Task directories (open plans)',
         P.tasks.flatMap((t) => [
@@ -391,7 +445,8 @@ export default function mount(host, atf) {
   }
 
   // ---- the frame
-  atf.command({ label: 'IDE: open a folder…', words: 'java groovy editor project', run: () => (atf.switchTo(NAME), show(null)) });
+  atf.command({ label: 'IDE: open a project…', words: 'java groovy editor project', run: () => (atf.switchTo(NAME), show(null)) });
+  atf.command({ label: 'IDE: clone from GitLab or GitHub…', words: 'open project repository git checkout', run: async () => { await atf.switchTo(NAME); show(null); if (!state.clone) showClone(); } });
   atf.command({
     label: 'IDE: open the project of the plan in view',
     words: 'java groovy editor',

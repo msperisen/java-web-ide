@@ -6,13 +6,16 @@
 //
 //   /app/java-ide/i/<id>/…   → that IDE (pages, API, its WebSocket), behind atf-web's sign-in
 //
-// Routes (/api/ws/java-ide/…): instances, open, stop, places, folders, log, symbols.
+//   /app/java-ide/ui/clone.js (and what it imports) → the IDE's clone form, for the page
+//
+// Routes (/api/ws/java-ide/…): instances, open, stop, places, folders, log, symbols, clone*.
 import { fork } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as Clone from '../server/clone.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IDE = path.join(HERE, '..', 'server', 'index.js');
@@ -39,6 +42,7 @@ function codeStamp() {
   stampCache = { at: Date.now(), v: String(newest) };
   return stampCache.v;
 }
+const UI = path.join(HERE, '..', 'public', 'js');
 const NAME = 'java-ide';
 
 const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : String(p));
@@ -82,7 +86,15 @@ export default function routes(atf) {
     try { plans = atf.plans(p.root); } catch {}
     return { root: p.root, dir: p.dir, repo: real, plans };
   };
+  /** Where the servers to clone from are read: the remotes of the repositories known here. */
+  const clonesFrom = () => [...new Set([...[...instances.values()].map((x) => x.dir), ...recent().filter(isDirOk), ...atf.projects().flatMap((p) => [p.dir, ...subRepos(p.dir).map((r) => r.dir)])])].filter((d) => fs.existsSync(path.join(d, '.git')));
   return {
+    // a project from GitLab or GitHub (../server/clone.js): cloned here, then opened as any folder
+    'GET clone-accounts': () => Clone.accounts(clonesFrom()),
+    'GET clone-projects': (q) => Clone.projects(clonesFrom(), String(q.host || ''), String(q.q || '')),
+    'GET clone-status': (q) => Clone.status(q.id),
+    'POST clone': (_q, b) => Clone.start(b || {}),
+    'POST clone-cancel': (_q, b) => Clone.cancel(b?.id),
     'GET instances': () => ({ instances: [...instances.values()].map(view) }),
     'POST open': async (_q, b) => view(await open(folder(b?.dir))),
     'POST stop': (_q, b) => {
@@ -329,6 +341,7 @@ function makeCore(atf) {
   reaper.unref();
   const stopAll = () => {
     for (const x of instances.values()) if (x.proc) x.proc.kill('SIGTERM');
+    Clone.stopAll();
   };
   process.once('exit', stopAll);
 
@@ -383,6 +396,8 @@ function makeCore(atf) {
 export function app(atf) {
   return {
     async request(req, res, rest) {
+      const ui = /^\/ui\/(clone|api|util)\.js(\?.*)?$/.exec(rest);
+      if (ui) return void res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }).end(fs.readFileSync(path.join(UI, `${ui[1]}.js`)));
       const m = /^\/i\/([0-9a-f]{12})(\/.*)?$/.exec(rest);
       if (!m) return void res.writeHead(404, { 'Content-Type': 'text/plain' }).end('no such IDE\n');
       if (!m[2]) return void res.writeHead(302, { Location: `/app/${NAME}/i/${m[1]}/` }).end();

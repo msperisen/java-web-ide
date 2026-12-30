@@ -31,3 +31,34 @@
 .jx-atf { color: var(--accent); }
 .jx-crumb { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .jx-dirs { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius, 6px); padding: 4px; }
+
+/* the IDE's clone form (public/js/clone.js) in place of the picker's lists */
+.jx-clone { display: flex; flex-direction: column; gap: 10px; max-width: 760px; height: 100%; max-height: 560px; font-size: 13px; }
+.jx-clone [hidden] { display: none; }
+.jx-clone .dlg-head, .jx-clone .clone-dest, .jx-clone .dlg-foot, .jx-clone .dtabs { display: flex; align-items: center; gap: 6px; }
+.jx-clone .title { font-size: 17px; font-weight: 600; margin-right: 8px; }
+.jx-clone .spacer { flex: 1; }
+.jx-clone button { background: var(--surface0); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; padding: 3px 10px; font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.jx-clone button:hover { background: var(--surface1); }
+.jx-clone button:disabled { opacity: .5; cursor: default; }
+.jx-clone .dtabs button { background: none; border-color: transparent; color: var(--subtext0); }
+.jx-clone .dtabs button.active { background: var(--surface0); border-color: var(--surface1); color: var(--fg); }
+.jx-clone button.primary { background: var(--accent); border-color: var(--accent); color: var(--crust); font-weight: 600; }
+.jx-clone input { width: 100%; box-sizing: border-box; padding: 6px 9px; background: var(--crust); color: var(--fg); border: 1px solid var(--surface1); border-radius: var(--radius, 6px); font-family: var(--mono); font-size: 13px; }
+.jx-clone input:focus { outline: none; border-color: var(--accent); }
+.jx-clone label { display: block; margin-bottom: 4px; color: var(--subtext0); font-size: 12px; }
+.jx-clone .dlg-list { overflow: auto; border: 1px solid var(--line); border-radius: var(--radius, 6px); padding: 4px; }
+.jx-clone > * { flex: 0 0 auto; }
+.jx-clone > .clone-list { flex: 1 1 0; min-height: 90px; } /* the buttons stay in view beside an open terminal panel */
+.jx-clone .clone-folders { height: 150px; margin-top: 6px; }
+.jx-clone .row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.jx-clone .row:hover { background: var(--surface0); }
+.jx-clone .row.selected { background: var(--surface1); }
+.jx-clone .row .hint { margin-left: auto; color: var(--subtext0); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.jx-clone .ico-folder::before { content: '▸'; color: var(--subtext0); }
+.jx-clone .group { padding: 4px 8px; color: var(--subtext0); font-size: 12px; overflow-wrap: anywhere; }
+.jx-clone .clone-empty { padding: 10px; color: var(--subtext0); white-space: pre-wrap; }
+.jx-clone .clone-note { margin-top: 8px; white-space: pre-wrap; user-select: text; }
+.jx-clone .clone-empty.error, .jx-clone .clone-note.error { color: var(--err); }
+.jx-clone .clone-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--subtext0); }
+.jx-clone .clone-off { opacity: .5; pointer-events: none; }

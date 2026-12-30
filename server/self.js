@@ -156,7 +156,7 @@ export function update({ onLine = () => {}, dir = APP_ROOT, npm = 'npm' } = {}) 
 }
 
 /**
- * The arguments to start the IDE again with: its own, with the folder it shows now (Open Folder
+ * The arguments to start the IDE again with: its own, with the folder it shows now (Open Project
  * may have changed it) and the port it listens on (also when it was started with --port 0).
  */
 export function restartArgs(argv, { root, port }) {

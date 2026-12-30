@@ -1,5 +1,5 @@
 // Popups: Search Everywhere (classes / files / symbols / actions),
-// Recent Files, Find in Files with live preview, Open Folder, and small
+// Recent Files, Find in Files with live preview, Open Project, and small
 // prompt / confirm / choice dialogs.
 
 import { api } from './api.js';
@@ -383,7 +383,7 @@ export class Dialogs {
     else render();
   }
 
-  // ------------------------------------------------------------ open folder
+  // ------------------------------------------------------------ open project: a folder, or a clone
   async openFolder() {
     let dir = this.ide.project.root;
     const pathInput = h('input', { value: dir, spellcheck: 'false' });
@@ -404,11 +404,11 @@ export class Dialogs {
     };
     const recent = localGet('recentProjects', []).filter((p) => p !== this.ide.project.root);
     const dlg = h('div', { class: 'dialog' },
-      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Open Folder'), h('span', { class: 'spacer' })),
+      h('div', { class: 'dlg-head' }, h('span', { class: 'title' }, 'Open Project'), h('span', { class: 'spacer' }), h('button', { class: 'dlg-clone', title: 'Clone one of your repositories, or any address, and open it', onclick: () => cloneDialog(this.ide) }, 'Clone from GitLab or GitHub…')),
       recent.length ? h('div', { class: 'dlg-body' }, h('label', {}, 'Recent projects'), ...recent.slice(0, 6).map((p) => h('div', { class: 'row', onclick: () => { dir = p; openIt(); } }, h('span', { class: 'ico ico-folder' }), h('span', { class: 'label' }, basename(p)), h('span', { class: 'hint' }, p)))) : null,
       h('div', { class: 'dlg-input' }, pathInput),
       list,
-      h('div', { class: 'dlg-foot' }, h('button', { class: 'secondary', onclick: () => cloneDialog(this.ide) }, 'Clone from GitLab or GitHub…'), h('span', {}, 'Pick a folder containing one or more Maven/Gradle services.'), h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.close() }, 'Cancel'), h('button', { class: 'primary', onclick: openIt }, 'Open')));
+      h('div', { class: 'dlg-foot' }, h('span', {}, 'Pick a folder containing one or more Maven/Gradle services.'), h('span', { class: 'spacer' }), h('button', { class: 'secondary', onclick: () => this.close() }, 'Cancel'), h('button', { class: 'primary', onclick: openIt }, 'Open')));
     this.open(dlg);
     await load(dir);
     pathInput.focus();

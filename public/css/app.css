@@ -985,7 +985,9 @@ body.dragging.resize, body.dragging.resize * { cursor: nwse-resize !important; }
 ::highlight(log-find-current) { background-color: rgba(255, 150, 30, .85); color: #000; }
 
 /* ---------- clone a repository (clone.js) */
-.clone-dlg { width: min(720px, 94vw); }
+.dlg-clone { padding: 3px 10px; border: 1px solid var(--accent); border-radius: 5px; color: var(--accent); }
+.dlg-clone:hover { background: var(--bg-hover); }
+.dialog.clone-dlg { width: min(720px, 94vw); }
 .clone-dlg .dlg-head .dtabs { margin-left: 6px; }
 .clone-dlg > * { flex: 0 0 auto; }
 .clone-dlg > .clone-list { flex: 0 1 240px; min-height: 78px; }

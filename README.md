@@ -71,14 +71,14 @@ npm test                           # unit tests for the Java/Groovy index
 * `--no-lsp` – don't start jdtls (index only, instant start-up).
 * `--port 0` – any free port; started by a parent with an IPC channel (`fork`), the server
   reports it as `{type: 'listening', port}`.
-* `--fixed-root` (or `IDE_FIXED_ROOT=1`) – stays on its folder (no *Open Folder…*).
+* `--fixed-root` (or `IDE_FIXED_ROOT=1`) – stays on its folder (no *Open Project…*).
 * Env vars: `PORT`, `HOST`, `IDE_ROOT`, `JDTLS_HOME` (unpacked jdtls), `JDTLS_CMD` (custom launcher),
   `LOMBOK_JAR` (the Lombok jar for jdtls; `off`: none; default: the newest in `~/.m2` or Gradle's cache),
   `IDE_TOKEN` (every request, the page and the WebSocket included, must carry the header
   `X-IDE-Token` with this value: for a parent that proxies to the IDE).
 * The page uses relative URLs only, so the IDE also works under a sub-path behind a proxy.
-* You can switch folders at runtime: click the project name (top left) → **Open Folder…**.
-* **Clone from GitLab or GitHub…**, in the same menu (also in Find Action), gets a project from
+* You can switch folders at runtime: click the project name (top left) → **Open Project…**.
+* **Clone from GitLab or GitHub…**, in that dialog (also in Find Action), gets a project from
   its server: a tab per server (the open project's, `$GITLAB_URL`'s, github.com), your repositories
   there, last changed first, with a search; or paste any address, also of a repository's web page.
   *Folder* is where the clone goes: proposed beside the open project (later: beside your last
@@ -86,7 +86,7 @@ npm test                           # unit tests for the Java/Groovy index
   closed meanwhile, it goes on and asks to open it when it is done. The list needs the login the
   merge requests use (`gh auth login`; `$GITLAB_TOKEN`, glab or git's); the clone itself uses git's,
   over HTTPS or SSH. For GitHub over HTTPS, gh's login is set up in the clone when git has none.
-  Inside atf-web the clone opens in a new IDE tab.
+  Inside atf-web it is under **+ Open**, also with no project open; the clone gets an IDE tab.
 * `JAVA_IDE_RESTART` – how *Restart* and *Update* start the IDE again: `self` (started by hand,
   the default: it starts a copy of itself with the same folder and port, then exits), `exit` (it
   exits: for a service manager that restarts it, e.g. systemd's `Restart=always` or Docker's

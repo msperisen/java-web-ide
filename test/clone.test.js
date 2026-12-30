@@ -113,3 +113,24 @@ test('the folder’s name, and the repository of a web page’s address', () => 
   assert.equal(repoUrl('https://github.com/o/r.git'), 'https://github.com/o/r.git');
   assert.equal(repoUrl('git@h:g/r.git'), 'git@h:g/r.git');
 });
+
+test('atf-web’s IDE tab: clones without an open IDE, and gets the form’s files, no others', async () => {
+  const { default: routes, app } = await import('../atf-workspace/server.mjs');
+  const stateDir = path.join(tmp, 'atf-state');
+  fs.mkdirSync(stateDir);
+  const atf = { stateDir: () => stateDir, projects: () => [], plans: () => [], settings: async () => ({}), log() {} };
+  const r = routes(atf);
+  assert.deepEqual((await r['GET clone-accounts']()).accounts.map((a) => a.host), ['github.com', 'gitlab.com']); // nothing opened yet
+  const dir = path.join(tmp, 'from-atf');
+  const { id } = await r['POST clone']({}, { url: 'https://gitlab.example.com/grp/proj.git', dir });
+  assert.equal((await finished(id)).state, 'done');
+  assert.deepEqual([r['GET clone-status']({ id }).state, fs.existsSync(path.join(dir, 'A.java'))], ['done', true]);
+  // a folder opened before: its server is offered first
+  fs.writeFileSync(path.join(stateDir, 'recent.json'), JSON.stringify([dir]));
+  assert.equal((await r['GET clone-accounts']()).accounts[0].host, 'gitlab.example.com');
+  const get = async (rest) => { let status, body; await app(atf).request({ method: 'GET' }, { writeHead(s) { status = s; return this; }, end(b) { body = String(b || ''); } }, rest); return { status, body }; };
+  assert.match((await get('/ui/clone.js')).body, /export function cloneView/);
+  for (const m of (await get('/ui/clone.js')).body.matchAll(/^import .* from '\.\/(.+)';$/gm)) assert.equal((await get('/ui/' + m[1])).status, 200, m[1]);
+  assert.equal((await get('/ui/main.js')).status, 404);
+  assert.equal((await get('/ui/../../package.json')).status, 404);
+});

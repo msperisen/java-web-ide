@@ -8,7 +8,7 @@
 // picks a free port and, when started by a parent with an IPC channel, reports it as
 // {type: 'listening', port}; IDE_TOKEN in the environment makes every request (pages,
 // API, WebSocket) need the header X-IDE-Token with that value (the parent's proxy adds
-// it); --fixed-root (or IDE_FIXED_ROOT=1) keeps it on its folder (no Open Folder).
+// it); --fixed-root (or IDE_FIXED_ROOT=1) keeps it on its folder (no Open Project).
 
 import express from 'express';
 import fs from 'node:fs';
@@ -219,7 +219,7 @@ app.post('/api/project', route(async (req) => {
   return { root: ws.root, name: ws.name };
 }));
 
-// directory chooser for "Open Folder…"
+// directory chooser for "Open Project…"
 app.get('/api/browse', route(async (req) => {
   const dir = path.resolve(String(req.query.dir || os.homedir()).replace(/^~(?=$|\/)/, os.homedir()));
   const entries = await fsp.readdir(dir, { withFileTypes: true });

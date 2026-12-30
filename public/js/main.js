@@ -135,14 +135,9 @@ async function boot() {
   // ------------------------------------------------------------ toolbar
   $('#btn-project').onclick = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const clone = { label: 'Clone from GitLab or GitHub…', run: () => cloneDialog(ide) };
-    if (project.fixedRoot) { // fixed to its folder (embedded): a clone opens beside it
-      if (canClone(ide)) contextMenu(r.left, r.bottom + 4, [clone]); else toast(project.root);
-      return;
-    }
+    if (project.fixedRoot) { toast(project.root); return; } // fixed to its folder (embedded)
     contextMenu(r.left, r.bottom + 4, [
-      { label: 'Open Folder…', run: () => ide.dialogs.openFolder() },
-      clone,
+      { label: 'Open Project…', run: () => ide.dialogs.openFolder() },
       '-',
       ...recentProjects.slice(1, 8).map((p) => ({ label: basename(p) + '  —  ' + p, run: async () => { await api.openProject(p); location.reload(); } })),
     ]);
@@ -431,7 +426,7 @@ function createActions(ide) {
     { id: 'aiNewChat', label: 'AI: New Chat', run: () => { ide.ai.toggle(true); ide.ai.newChat(); } },
     { id: 'aiAsk', label: 'AI: Ask About This…', keys: 'Mod+I', scope: 'editor', run: () => ide.ai.inlineAsk() },
     { id: 'aiAddSelection', label: 'AI: Add Selection to Chat', run: () => ide.ai.addSelection() },
-    ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Folder…', run: () => ide.dialogs.openFolder() }]),
+    ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Project… (a folder, or from GitLab or GitHub)', run: () => ide.dialogs.openFolder() }]),
     ...(canClone(ide) ? [{ id: 'cloneRepository', label: 'Clone Repository from GitLab or GitHub…', run: () => cloneDialog(ide) }] : []),
     // embedded in atf-web: its coordinator and terminals
     ...(ide.host ? [

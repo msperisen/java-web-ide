@@ -28,6 +28,7 @@ import * as G from './git.js';
 import * as AI from './ai.js';
 import * as F from './forge.js';
 import * as Clone from './clone.js';
+import { Asr } from './asr.js';
 import { execFile } from 'node:child_process';
 import { Maven, findMaven, reactorOf, mavenVersion, mavenProjects } from './maven.js';
 import { gradleBuilds, gradleRootOf, findGradle, gradleVersion, listTasks } from './gradle.js';
@@ -446,6 +447,16 @@ app.post('/api/mr/ai', gitRoute(async (repo, b) => {
     }
   }
   return AI.start({ harness: b.harness, model: b.model, thinking: b.thinking, mode: 'ask', session: null, prompt, cwd: repo, interactive: false }, (ev, run) => broadcast({ type: 'ai', run, ev }));
+}));
+// ---- voice input (server/asr.js): the recognizer and its models, for the browser
+const asr = new Asr();
+app.get('/api/asr', route(() => asr.list()));
+app.post('/api/asr/languages/:id/download', route((req) => asr.download(req.params.id)));
+app.delete('/api/asr/languages/:id', route((req) => asr.remove(req.params.id)));
+app.get('/api/asr/files/:rev/:name', route((req, res) => {
+  const f = asr.file(req.params.name);
+  if (!f) return res.status(404).json({ error: 'not downloaded' });
+  res.sendFile(f, { maxAge: '30d', immutable: true, dotfiles: 'allow' });
 }));
 app.post('/api/ai/extract', route((req) => {
   const v = AI.extractJson(String(req.body.text || ''));

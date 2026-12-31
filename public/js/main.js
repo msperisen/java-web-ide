@@ -425,6 +425,7 @@ function createActions(ide) {
     { id: 'aiChat', label: 'AI Chat', keys: 'Shift+Mod+I', scope: 'global', run: () => ide.ai.toggle() },
     { id: 'aiNewChat', label: 'AI: New Chat', run: () => { ide.ai.toggle(true); ide.ai.newChat(); } },
     { id: 'aiAsk', label: 'AI: Ask About This…', keys: 'Mod+I', scope: 'editor', run: () => ide.ai.inlineAsk() },
+    { id: 'aiVoice', label: 'AI: Voice Input (start / stop)', scope: 'global', run: () => ide.ai.toggleVoice() },
     { id: 'aiAddSelection', label: 'AI: Add Selection to Chat', run: () => ide.ai.addSelection() },
     ...(ide.project.fixedRoot ? [] : [{ id: 'openFolder', label: 'Open Project… (a folder, or from GitLab or GitHub)', run: () => ide.dialogs.openFolder() }]),
     ...(canClone(ide) ? [{ id: 'cloneRepository', label: 'Clone Repository from GitLab or GitHub…', run: () => cloneDialog(ide) }] : []),

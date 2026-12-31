@@ -554,6 +554,15 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-mode { padding: 2px 4px; font-size: 12px; }
 .ai-model { color: var(--fg-muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 4px; border-radius: 4px; }
 button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
+.ai-mic { display: inline-flex; padding: 4px; border-radius: 5px; color: var(--fg-muted); }
+.ai-mic:hover { background: var(--bg-hover); color: var(--fg); }
+.ai-mic.loading, .ai-mic.ending { color: var(--accent); opacity: .6; }
+.ai-mic.on { color: #fff; background: var(--err); animation: ai-mic 1.6s ease-in-out infinite; }
+@keyframes ai-mic { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .ai-mic.on { animation: none; } }
+.ai-voice-lang { font-size: 10.5px; font-weight: 600; color: var(--fg-muted); padding: 3px 4px; border-radius: 4px; }
+.ai-voice-lang:hover { background: var(--bg-hover); color: var(--fg); }
+.ai-voice-note { font-size: 11.5px; line-height: 1.45; }
 .ai-send { width: 28px; height: 26px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 700; }
 .ai-send:disabled { opacity: .4; cursor: default; }
 .ai-send.stop { background: var(--bg-hover); color: var(--fg); font-size: 11px; }

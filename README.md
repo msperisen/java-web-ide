@@ -292,6 +292,22 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   tools only, Copilot without write and shell); *Agent* may edit files and run commands
   (`acceptEdits`, `workspace-write`, `build`, Copilot's `--allow-all-tools`). Files it changes
   reload in the editor and the tree.
+- **Voice input** (⚙ › *Voice input › On*, or the action *AI: Voice Input*, which can get a
+  key): a microphone under the input; what you say is written at the cursor while you speak.
+  Correct or type in between as you like. ⏎ sends and it goes on listening, for the next
+  message; a click on the microphone or Esc stops it, as does a minute without words.
+  - It is recognized in this browser by [tinyasr](https://github.com/dkaraush/tinyasr)
+    (Apache-2.0): no sound leaves it, and none is kept. The IDE's server downloads the
+    recognizer and a model per language once (about 35 MB, *download*) from its GitHub
+    repository, at a fixed version and checked, into `~/.cache/java-web-ide/tinyasr`
+    (`$XDG_CACHE_HOME`), for every IDE on that computer; it takes about 100 MB of memory while
+    the page is open.
+  - **German or English**, one at a time: *DE* / *EN* beside the microphone switches. English
+    terms in a German sentence are often misheard; **Words** (⚙) takes the few you use most
+    (*Merge Request, Backend*), which are then recognized more often. With many, wrong ones
+    turn up.
+  - Browsers allow a microphone only on `https` or `localhost`: an IDE on another machine needs
+    its port forwarded to localhost, or https.
 - **Arguments** (⚙): your own command-line arguments for the harness, for every mode and
   (*per mode*) for Default, Ask or Agent only, e.g. `--add-dir /srv/shared`, Copilot's
   `--allow-tool 'shell(git:*)'`, Codex's `-c key=value`. Written as a shell would (quotes
@@ -901,6 +917,7 @@ All `/api` requests must send `X-IDE: 1` (see [Security](#security)). Positions 
 | `POST /api/mr/fetch` · `GET /api/mr/draft` · `POST /api/mr/create` | `{repo, number}` · `{repo, target?}` · `{repo, source, target, title, description, draft}` | its code as `refs/ide/mr/<n>`: `{base, head, ref}` · what a new MR from the branch starts with · the new MR |
 | `POST /api/mr/comment` · `POST /api/mr/resolve` | `{repo, number, body, thread? \| file, line, side, otherLine?}` · `{repo, number, thread, resolved}` | a comment on the MR, on a line, or a reply · a thread resolved (GitLab) |
 | `POST /api/mr/ai` · `POST /api/ai/extract` | `{repo, number, task: review \| comments \| describe, harness, model, thinking, focus?, threads?, scope?: pushed \| local, previous?: [findings]}` · `{text}` | `{run}` (a review: also `reviewed`, what it read), its events as `ai` messages · the JSON at the end of an answer (findings by severity) |
+| `GET /api/asr` · `POST /api/asr/languages/<id>/download` · `DELETE /api/asr/languages/<id>` · `GET /api/asr/files/<rev>/<name>` | | voice input: the languages, downloaded or how far · starts a download · deletes a model · a file of the recognizer |
 | `GET /api/ai/plans` | | the ATF project around the folder, its open plans, the folder's plan |
 | `POST /api/ai/coordinator` · `GET /api/ai/coordinator?plan=&after=` | `{plan, text, context, cwd}` | the note's `seq` · what the coordinator said since |
 | `WS /ws` | `{type:'lsp', payload}` both ways; server pushes `lspStatus`, `lspCapabilities`, `fs`, `git`, `index`, `projectChanged`, `ai`, `build`, `run`, `debug` | |
@@ -918,6 +935,7 @@ java-web-ide/
 │   ├── self.js           the IDE itself: its version, updating its checkout, restarting
 │   ├── git.js            git: status, refs, log, compare, commit, pull/push, worktrees
 │   ├── ai.js             AI: harness CLIs (runs, output parsers), an ATF plan's coordinator, MR prompts
+│   ├── asr.js            voice input: downloads the recognizer (tinyasr) and its models
 │   ├── forge.js          merge requests: GitLab's API, GitHub through gh
 │   ├── clone.js          a project from GitLab or GitHub: your repositories, git clone
 │   ├── maven.js          builds and tests: which tool, the poms, what a run runs, its output and the test reports
@@ -928,7 +946,7 @@ java-web-ide/
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, contexts (what actions act on), menu-actions (the context menus), log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, voice (its microphone: mic-worklet; recognizing: asr-worker, asr-core; into the input: dictation), mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, contexts (what actions act on), menu-actions (the context menus), log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)

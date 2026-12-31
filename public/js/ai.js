@@ -5,13 +5,16 @@
 // the IDE's server, server/ai.js) or to the coordinator of an ATF plan (your message is the
 // human's plan note; its replies come back). Which one, the model, the thinking level, the mode
 // (Ask: reads only; Agent: changes files) and what the IDE adds as context are the chat's
-// settings (⚙). References to code in answers open it in the IDE.
+// settings (⚙). References to code in answers open it in the IDE. A message can be dictated
+// (the microphone under the input: voice.js; the words into the input: dictation.js).
 
 import { api } from './api.js';
 import { CopilotUsage } from './copilot-usage.js';
 import { h, $, toast, contextMenu, localGet, localSet, splitter, debounce, isMac } from './util.js';
 import { renderMarkdown } from './markdown.js';
 import { InputHistory, sentMessages } from './chat-history.js';
+import { Voice, micProblem } from './voice.js';
+import { Dictation } from './dictation.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -24,6 +27,9 @@ const DEFAULTS = {
   cwd: 'root', // 'root' | 'repo' | 'project'
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
+  // voice input: `on` (⚙: the microphone under the input), the language spoken (null: the
+  // browser's, if offered), names and terms to expect
+  voice: { on: false, lang: null, words: '' },
 };
 // what the harness may do; whatever its settings say to ask about, it asks in the chat
 export const MODES = [
@@ -37,6 +43,7 @@ const modeLabel = (id) => (MODES.find((x) => x.id === id) || MODES[0]).label;
 const MAX_CHATS = 40;
 const POLL_MS = 4000;
 const SPARK = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M10 2.5l1.7 4.6 4.6 1.7-4.6 1.7L10 15.1l-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M15.5 13l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>';
+const MIC = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg>';
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 export class AI {
@@ -47,6 +54,10 @@ export class AI {
     // chats start with the harness's own permission settings (Ask was the default before)
     if (!this.settings.modes2) { this.settings.mode = 'default'; this.settings.modes2 = true; }
     this.settings.ctx = { ...DEFAULTS.ctx, ...(this.settings.ctx || {}) };
+    this.settings.voice = { ...DEFAULTS.voice, ...(this.settings.voice || {}) };
+    this.asr = null; // the languages voice input has (/api/asr)
+    this.voice = new Voice({ onWords: (w) => this.dictated(w), onState: () => this.voiceState(), onError: (text, kind = 'error') => toast(text, kind, 7000) });
+    addEventListener('pagehide', () => this.voice.stop());
     this.chats = localGet('ai.chats:' + this.root, []);
     this.chatId = localGet('ai.chat:' + this.root, null);
     if (!this.chats.find((c) => c.id === this.chatId)) this.chatId = this.chats[0]?.id || null;
@@ -64,6 +75,7 @@ export class AI {
     ide.socket.on('fs', ({ changes }) => { if (changes.some((c) => c.kind !== 'changed')) refreshFiles(); });
     this.load();
     this.resumeRuns();
+    if (this.settings.voice.on) this.loadAsr();
   }
 
   // ------------------------------------------------------------------ layout
@@ -96,11 +108,14 @@ export class AI {
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.sendFromInput(); }
+      if (e.key === 'Escape' && this.voice.active) { e.preventDefault(); this.voice.stop(); return; }
       if (e.key === 'Escape') { e.preventDefault(); this.ide.editors.focus(); }
     });
     this.input.addEventListener('input', () => this.autosize());
     this.ctxRow = h('div', { class: 'ai-ctx' });
     this.footRow = h('div', { class: 'ai-foot' });
+    // its buttons do not take the focus from the input (they are redrawn on a click: it would be lost)
+    this.footRow.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
     // the input's height: dragged at the line over it (kept; a double click: as tall as its text)
     this.inputH = localGet('ai.inputHeight', null);
     const grip = h('div', { class: 'ai-grip', title: 'Drag to resize the input (double-click: fit the text)' });
@@ -252,6 +267,9 @@ export class AI {
     this.input.value = '';
     this.inputHistory.reset();
     this.autosize();
+    // still listening: what is said now is the next message
+    this.voice.reset();
+    this.dictation = new Dictation(this.input);
     const ctx = this.context();
     this.pinned = null;
     await this.send(c, text, ctx);
@@ -494,6 +512,103 @@ export class AI {
   }
 
   // ------------------------------------------------------------------ drawing
+  // ------------------------------------------------------------------ voice input
+  /** The languages: which are downloaded, which download (again every ¾ s while one does). */
+  async loadAsr() {
+    clearTimeout(this.asrTimer);
+    try { this.asr = await api.get('/api/asr'); } catch (e) { this.asr = { languages: [], error: e.message }; }
+    if (this.showSettings && this.isOpen() && !this.settingsEl.contains(document.activeElement)) this.drawSettings();
+    this.drawFoot();
+    if (this.asr.languages.some((l) => l.download && !l.download.error)) this.asrTimer = setTimeout(() => this.loadAsr(), 750);
+  }
+  /** The language spoken: the chosen one, else the browser's, else English. */
+  voiceLang() {
+    const all = this.asr?.languages || [];
+    const of = (id) => all.find((l) => l.id === id);
+    return of(this.settings.voice.lang) || of((navigator.language || '').slice(0, 2).toLowerCase()) || of('en') || null;
+  }
+  setVoiceLang(id) {
+    this.settings.voice.lang = id;
+    this.save();
+    if (this.voice.active) { this.voiceAgain = true; this.voice.stop(); }
+    this.drawFoot();
+    this.drawSettings();
+  }
+  async asrDo(what) {
+    try { await what(); } catch (e) { toast(e.message, 'error'); }
+    this.loadAsr();
+  }
+  /** The microphone under the input, or the action: listen, or stop. */
+  async toggleVoice() {
+    this.toggle(true);
+    if (this.voice.active) return this.voice.stop();
+    if (this.voice.state !== 'off') return; // the last words still come
+    const v = this.settings.voice;
+    if (!v.on) { v.on = true; this.save(); }
+    if (!this.asr || this.asr.error) await this.loadAsr();
+    const l = this.voiceLang();
+    if (!l?.installed) {
+      this.showSettings = true;
+      this.drawSettings(); this.drawHead(); this.drawFoot();
+      return toast(l ? `Voice input: download ${l.name} first (⚙, ${l.mb} MB)` : `Voice input: ${this.asr.error || 'no languages'}`);
+    }
+    this.input.focus();
+    this.dictation = new Dictation(this.input);
+    this.voice.start({ lang: l.id, model: l.model, words: v.words, rev: this.asr.rev });
+  }
+  /** Words from the microphone: into the input, as if typed. */
+  dictated(words) {
+    const to = this.dictation?.update(words, this.input);
+    if (!to) return;
+    this.input.value = to.value;
+    this.input.setSelectionRange(to.start, to.end);
+    this.input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (to.end === to.value.length) this.input.scrollTop = this.input.scrollHeight;
+  }
+  voiceState() {
+    this.drawFoot();
+    // another language was picked while it listened: on in that one
+    if (this.voice.state === 'off' && this.voiceAgain) { this.voiceAgain = false; this.toggleVoice(); }
+  }
+  /** The microphone's button, and the language's beside it when there are more here. */
+  voiceButtons() {
+    if (!this.settings.voice.on) return [];
+    const l = this.voiceLang(), st = this.voice.state;
+    const here = (this.asr?.languages || []).filter((x) => x.installed);
+    const next = here[(here.findIndex((x) => x.id === l?.id) + 1) % here.length];
+    const mic = h('button', { class: `ai-mic ${st}`, 'aria-pressed': String(this.voice.active), disabled: st === 'ending',
+      title: { off: `Voice input${l ? `: ${l.name}` : ''} (click, and speak)`, loading: 'Listening; the recognizer still loads (click or Esc: stop)', on: `Listening: ${l?.name} (click or Esc: stop)`, ending: 'The last words…' }[st], onclick: () => this.toggleVoice() });
+    mic.innerHTML = MIC;
+    return [
+      here.length > 1 && l ? h('button', { class: 'ai-voice-lang', title: `You speak ${l.name} (click: ${next.name})`, disabled: st === 'ending', onclick: () => this.setVoiceLang(next.id) }, l.id.toUpperCase()) : null,
+      mic,
+    ].filter(Boolean);
+  }
+  /** Settings › Voice input: on, the language and its model, expected words. */
+  voiceFields(row) {
+    const v = this.settings.voice;
+    const fields = [row('Voice input', h('div', { class: 'ai-checks' },
+      h('label', { title: 'A microphone under the input: what you say is written into it. Recognized in this browser; the sound goes nowhere' },
+        h('input', { type: 'checkbox', checked: !!v.on, onchange: (e) => { v.on = e.target.checked; this.save(); if (v.on) this.loadAsr(); else this.voice.stop(); this.drawFoot(); this.drawSettings(); } }), 'On')))];
+    if (!v.on) return fields;
+    const note = (text) => row('', h('span', { class: 'muted ai-voice-note' }, text));
+    const problem = micProblem();
+    if (problem) fields.push(note(problem));
+    if (!this.asr) return [...fields, note('loading the languages…')];
+    if (this.asr.error) return [...fields, note(this.asr.error)];
+    const l = this.voiceLang(), d = l.download, url = `/api/asr/languages/${l.id}`;
+    fields.push(
+      row('You speak',
+        h('select', { onchange: (e) => this.setVoiceLang(e.target.value) }, ...this.asr.languages.map((x) => h('option', { value: x.id, selected: x.id === l.id }, `${x.installed ? '✓ ' : ''}${x.name}`))),
+        l.installed ? h('button', { class: 'ai-link muted', title: `Delete its model from ${this.asr.dir}`, onclick: () => { this.voice.stop(); this.asrDo(() => api.del(url)); } }, 'remove')
+          : d && !d.error ? h('span', { class: 'muted' }, `${Math.floor((100 * d.loaded) / (d.total || 1))} %`)
+          : h('button', { class: 'ai-link', title: d?.error || `Download it once, into ${this.asr.dir}`, onclick: () => this.asrDo(() => api.post(`${url}/download`)) }, d?.error ? 'retry' : `download ${l.mb} MB`)),
+      ...(d?.error ? [note(d.error)] : []),
+      row('Words', h('input', { value: v.words, placeholder: 'e.g. Merge Request, Backend, Maven', spellcheck: 'false', title: 'Names and terms you use, commas between them: recognized more often. A few: with many, wrong ones turn up', onchange: (e) => { v.words = e.target.value.trim(); this.save(); } })),
+      note(`Recognized in this browser by tinyasr, downloaded once by the IDE’s server into ${this.asr.dir}.`));
+    return fields;
+  }
+
   async draw() {
     if (!this.isOpen()) return;
     await this.ensureFiles();
@@ -572,7 +687,7 @@ export class AI {
     const send = busy
       ? h('button', { class: 'ai-send stop', title: 'Stop', onclick: () => this.stop() }, '■')
       : h('button', { class: 'ai-send', title: 'Send (⏎)', disabled: coord ? false : !hh?.available, onclick: () => this.sendFromInput() }, '↑');
-    this.footRow.replaceChildren(mode, model, h('span', { class: 'spacer' }), send);
+    this.footRow.replaceChildren(mode, model, h('span', { class: 'spacer' }), ...this.voiceButtons(), send);
   }
   modelMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -651,6 +766,7 @@ export class AI {
         h('option', { value: 'root', selected: s.cwd === 'root' }, 'this folder'),
         h('option', { value: 'repo', selected: s.cwd === 'repo' }, 'the current file’s repository'),
         h('option', { value: 'project', selected: s.cwd === 'project' }, 'the ATF project'))),
+      ...this.voiceFields(row),
       h('div', { class: 'ai-settings-foot muted' }, 'A harness or plan applies to new chats. Your own harnesses: ', h('code', {}, this.configPath || '~/.config/java-web-ide/ai.json'), ' ', h('button', { class: 'ai-link', onclick: () => { this.loadPlans(); this.load(); } }, 'reload')),
     );
     el.replaceChildren(...fields);

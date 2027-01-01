@@ -600,7 +600,7 @@ export class AI {
     fields.push(
       row('You speak',
         h('select', { onchange: (e) => this.setVoiceLang(e.target.value) }, ...this.asr.languages.map((x) => h('option', { value: x.id, selected: x.id === l.id }, `${x.installed ? '✓ ' : ''}${x.name}`))),
-        l.installed ? h('button', { class: 'ai-link muted', title: `Delete its model from ${this.asr.dir}`, onclick: () => { this.voice.stop(); this.asrDo(() => api.del(url)); } }, 'remove')
+        l.installed ? h('button', { class: 'ai-link muted', title: `Delete its model from ${this.asr.dir} (other programs may use it, too)`, onclick: () => { this.voice.stop(); this.asrDo(() => api.del(url)); } }, 'remove')
           : d && !d.error ? h('span', { class: 'muted' }, `${Math.floor((100 * d.loaded) / (d.total || 1))} %`)
           : h('button', { class: 'ai-link', title: d?.error || `Download it once, into ${this.asr.dir}`, onclick: () => this.asrDo(() => api.post(`${url}/download`)) }, d?.error ? 'retry' : `download ${l.mb} MB`)),
       ...(d?.error ? [note(d.error)] : []),

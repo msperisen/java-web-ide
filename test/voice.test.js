@@ -107,7 +107,7 @@ test('download: a wrong file is refused, nothing half stays; again, then served;
   assert.deepEqual(a.download('de'), { started: true }, 'not twice');
   await until(() => lang(a, 'de').download?.error);
   assert.match(lang(a, 'de').download.error, /not the file expected/);
-  const dir = path.join(tmp, 'java-web-ide', 'tinyasr', a.list().rev);
+  const dir = path.join(tmp, 'tinyasr', a.list().rev);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['silero_vad.onnx.gz', 'tinyasr-relaxed.wasm', 'tinyasr.wasm']);
   assert.equal(a.file('fr-de.tzf.gz'), null);
 

@@ -1,9 +1,9 @@
 // Voice input for the AI chat (public/js/voice.js): tinyasr, a small speech recognizer that runs
 // in the browser (WebAssembly; https://github.com/dkaraush/tinyasr, Apache-2.0). This server
 // downloads it and a model per language once, from its repository at one commit (each file
-// checked against its git hash), into ~/.cache/java-web-ide/tinyasr, shared by every IDE on this
-// computer, and serves the files from there: the browser needs no internet, and no audio
-// leaves it.
+// checked against its git hash), into ~/.cache/tinyasr/<commit> (tinyasr's own folder, not the
+// IDE's: other programs on this computer can use the same files), and serves them from there:
+// the browser needs no internet, and no audio leaves it.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ import path from 'node:path';
 
 const REV = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84';
 const REPO = `https://raw.githubusercontent.com/dkaraush/tinyasr/${REV}`;
-const cacheDir = () => path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'java-web-ide', 'tinyasr', REV.slice(0, 12));
+const cacheDir = () => path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'tinyasr', REV.slice(0, 12));
 
 // name → where it is in the repository, its size and its git blob hash
 export const FILES = {

@@ -299,9 +299,10 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   - It is recognized in this browser by [tinyasr](https://github.com/dkaraush/tinyasr)
     (Apache-2.0): no sound leaves it, and none is kept. The IDE's server downloads the
     recognizer and a model per language once (about 35 MB, *download*) from its GitHub
-    repository, at a fixed version and checked, into `~/.cache/java-web-ide/tinyasr`
-    (`$XDG_CACHE_HOME`), for every IDE on that computer; it takes about 100 MB of memory while
-    the page is open.
+    repository, at a fixed version and checked, into `~/.cache/tinyasr/<commit>`
+    (under `$XDG_CACHE_HOME`, if set). The folder is tinyasr's, not the IDE's, so other
+    programs on that computer can use the same files (*remove* deletes a model for them,
+    too). It takes about 100 MB of memory while the page is open.
   - **German or English**, one at a time: *DE* / *EN* beside the microphone switches. English
     terms in a German sentence are often misheard; **Words** (⚙) takes the few you use most
     (*Merge Request, Backend*), which are then recognized more often. With many, wrong ones

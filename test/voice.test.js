@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Transcript, textOf } from '../public/js/asr-core.js';
 import { Dictation } from '../public/js/dictation.js';
 import { micProblem } from '../public/js/voice.js';
+import { holding, QUICK } from '../public/js/hold.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asr-'));
 process.env.XDG_CACHE_HOME = tmp;
@@ -130,4 +131,30 @@ test('download: a wrong file is refused, nothing half stays; again, then served;
 test('every language has its files', () => {
   for (const l of LANGUAGES) assert.ok(FILES[l.model], l.id);
   for (const [n, [, size, h]] of Object.entries(FILES)) assert.ok(size > 0 && /^[0-9a-f]{40}$/.test(h), n);
+});
+
+test('the microphone held: a click, a release, lost, cancelled; once', () => {
+  const press = () => {
+    const win = new EventTarget(), got = [];
+    let at = 1000;
+    holding(win, 7, { now: () => at, release: (r) => got.push(r), cancel: () => got.push('cancel') });
+    const fire = (type, props = {}) => { const e = Object.assign(new Event(type, { cancelable: true }), props); win.dispatchEvent(e); return e; };
+    return { got, fire, wait: (ms) => { at += ms; } };
+  };
+  let p = press();
+  p.wait(QUICK - 1); p.fire('pointerup', { pointerId: 7 }); p.fire('pointerup', { pointerId: 7 });
+  assert.deepEqual(p.got, [{ quick: true, lost: false }]);
+  p = press();
+  p.wait(QUICK); p.fire('pointerup', { pointerId: 8 });
+  assert.deepEqual(p.got, [], 'another finger');
+  p.fire('pointerup', { pointerId: 7 }); p.fire('blur');
+  assert.deepEqual(p.got, [{ quick: false, lost: false }]);
+  p = press();
+  p.wait(2000); p.fire('blur');
+  assert.deepEqual(p.got, [{ quick: false, lost: true }]);
+  p = press();
+  p.fire('keydown', { key: 'a' });
+  assert.equal(p.fire('keydown', { key: 'Escape' }).defaultPrevented, true);
+  p.fire('pointerup', { pointerId: 7 });
+  assert.deepEqual(p.got, ['cancel']);
 });

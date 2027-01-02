@@ -554,7 +554,7 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-mode { padding: 2px 4px; font-size: 12px; }
 .ai-model { color: var(--fg-muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 4px; border-radius: 4px; }
 button.ai-model:hover { background: var(--bg-hover); color: var(--fg); }
-.ai-mic { display: inline-flex; padding: 4px; border-radius: 5px; color: var(--fg-muted); }
+.ai-mic { touch-action: none; user-select: none; -webkit-user-select: none; display: inline-flex; padding: 4px; border-radius: 5px; color: var(--fg-muted); }
 .ai-mic:hover { background: var(--bg-hover); color: var(--fg); }
 .ai-mic.loading, .ai-mic.ending { color: var(--accent); opacity: .6; }
 .ai-mic.on { color: #fff; background: var(--err); animation: ai-mic 1.6s ease-in-out infinite; }

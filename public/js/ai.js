@@ -15,6 +15,7 @@ import { renderMarkdown } from './markdown.js';
 import { InputHistory, sentMessages } from './chat-history.js';
 import { Voice, micProblem } from './voice.js';
 import { Dictation } from './dictation.js';
+import { holding } from './hold.js';
 
 const monaco = window.monaco;
 const DEFAULTS = {
@@ -28,8 +29,9 @@ const DEFAULTS = {
   steps: 'show', // the agent's tool calls: 'show' | 'fold' (one line per run of them) | 'hide'
   plan: null,
   // voice input: `on` (⚙: the microphone under the input), the language spoken (null: the
-  // browser's, if offered), names and terms to expect
-  voice: { on: false, lang: null, words: '' },
+  // browser's, if offered), names and terms to expect, and what letting go of the held
+  // microphone does ('send', or 'keep' the text in the input)
+  voice: { on: false, lang: null, words: '', release: 'send' },
 };
 // what the harness may do; whatever its settings say to ask about, it asks in the chat
 export const MODES = [
@@ -56,7 +58,7 @@ export class AI {
     this.settings.ctx = { ...DEFAULTS.ctx, ...(this.settings.ctx || {}) };
     this.settings.voice = { ...DEFAULTS.voice, ...(this.settings.voice || {}) };
     this.asr = null; // the languages voice input has (/api/asr)
-    this.voice = new Voice({ onWords: (w) => this.dictated(w), onState: () => this.voiceState(), onError: (text, kind = 'error') => toast(text, kind, 7000) });
+    this.voice = new Voice({ onWords: (w) => this.dictated(w), onState: () => this.voiceState(), onDone: () => this.talked(), onError: (text, kind = 'error') => toast(text, kind, 7000) });
     addEventListener('pagehide', () => this.voice.stop());
     this.chats = localGet('ai.chats:' + this.root, []);
     this.chatId = localGet('ai.chat:' + this.root, null);
@@ -538,14 +540,49 @@ export class AI {
     try { await what(); } catch (e) { toast(e.message, 'error'); }
     this.loadAsr();
   }
-  /** The microphone under the input, or the action: listen, or stop. */
-  async toggleVoice() {
+  /** The microphone pressed: a click listens until the next one, held it listens while it is. */
+  pressMic(e) {
+    if (e.button !== 0) return;
+    if (this.voice.active) return this.voice.stop();
+    const { value, selectionStart, selectionEnd } = this.input;
+    const talk = this.talk = { send: false, over: false };
+    holding(window, e.pointerId, {
+      release: ({ quick, lost }) => {
+        if (this.talk !== talk) return;
+        if (quick) { this.talk = null; return; }
+        talk.over = true;
+        // only a message said as a whole: what was in the input already may not be finished
+        talk.send = !lost && !value.trim() && this.settings.voice.release !== 'keep';
+        this.voice.stop();
+        if (this.voice.state === 'off') this.talk = null;
+      },
+      cancel: () => {
+        if (this.talk !== talk) return;
+        talk.over = true;
+        this.talk = null;
+        this.voice.cancel();
+        this.input.value = value;
+        this.input.setSelectionRange(selectionStart, selectionEnd);
+        this.input.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+    });
+    this.toggleVoice(talk);
+  }
+  /** Stopped, the last words in: what was said while the microphone was held is sent. */
+  talked() {
+    const t = this.talk;
+    this.talk = null;
+    if (t?.send && this.input.value.trim()) this.sendFromInput();
+  }
+  /** The microphone under the input, or the action: listen, or stop. `talk`: while it is held. */
+  async toggleVoice(talk = null) {
     this.toggle(true);
     if (this.voice.active) return this.voice.stop();
     if (this.voice.state !== 'off') return; // the last words still come
     const v = this.settings.voice;
     if (!v.on) { v.on = true; this.save(); }
     if (!this.asr || this.asr.error) await this.loadAsr();
+    if (talk?.over) return; // let go meanwhile
     const l = this.voiceLang();
     if (!l?.installed) {
       this.showSettings = true;
@@ -577,7 +614,9 @@ export class AI {
     const here = (this.asr?.languages || []).filter((x) => x.installed);
     const next = here[(here.findIndex((x) => x.id === l?.id) + 1) % here.length];
     const mic = h('button', { class: `ai-mic ${st}`, 'aria-pressed': String(this.voice.active), disabled: st === 'ending',
-      title: { off: `Voice input${l ? `: ${l.name}` : ''} (click, and speak)`, loading: 'Listening; the recognizer still loads (click or Esc: stop)', on: `Listening: ${l?.name} (click or Esc: stop)`, ending: 'The last words…' }[st], onclick: () => this.toggleVoice() });
+      title: { off: `Voice input${l ? `: ${l.name}` : ''} (click, and speak; or hold it: ${this.settings.voice.release === 'keep' ? 'it listens until you let go' : 'sent when you let go'})`, loading: 'Listening; the recognizer still loads (click or Esc: stop)', on: `Listening: ${l?.name} (click or Esc: stop)`, ending: 'The last words…' }[st],
+      onpointerdown: (e) => this.pressMic(e), oncontextmenu: (e) => e.preventDefault(),
+      onclick: (e) => { if (!e.detail) this.toggleVoice(); } }); // (by the keyboard)
     mic.innerHTML = MIC;
     return [
       here.length > 1 && l ? h('button', { class: 'ai-voice-lang', title: `You speak ${l.name} (click: ${next.name})`, disabled: st === 'ending', onclick: () => this.setVoiceLang(next.id) }, l.id.toUpperCase()) : null,
@@ -604,6 +643,8 @@ export class AI {
           : d && !d.error ? h('span', { class: 'muted' }, `${Math.floor((100 * d.loaded) / (d.total || 1))} %`)
           : h('button', { class: 'ai-link', title: d?.error || `Download it once, into ${this.asr.dir}`, onclick: () => this.asrDo(() => api.post(`${url}/download`)) }, d?.error ? 'retry' : `download ${l.mb} MB`)),
       ...(d?.error ? [note(d.error)] : []),
+      row('On release', h('select', { title: 'The microphone held while you speak (push to talk): what letting go does', onchange: (e) => { v.release = e.target.value; this.save(); this.drawFoot(); } },
+        h('option', { value: 'send', selected: v.release !== 'keep' }, 'Held microphone: send what you said'), h('option', { value: 'keep', selected: v.release === 'keep' }, 'Held microphone: keep it in the input'))),
       row('Words', h('input', { value: v.words, placeholder: 'e.g. Merge Request, Backend, Maven', spellcheck: 'false', title: 'Names and terms you use, commas between them: recognized more often. A few: with many, wrong ones turn up', onchange: (e) => { v.words = e.target.value.trim(); this.save(); } })),
       note(`Recognized in this browser by tinyasr, downloaded once by the IDE’s server into ${this.asr.dir}.`));
     return fields;

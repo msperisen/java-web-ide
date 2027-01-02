@@ -296,6 +296,10 @@ right edge (⇧⌘I), as IntelliJ's AI plugins have it, and questions asked in t
   key): a microphone under the input; what you say is written at the cursor while you speak.
   Correct or type in between as you like. ⏎ sends and it goes on listening, for the next
   message; a click on the microphone or Esc stops it, as does a minute without words.
+  - **Push to talk**: hold the microphone while you speak; letting go sends what you said, once
+    the last words are in (⚙ › *On release*: or keeps it in the input). Only inserted, too, when
+    there was text in the input already, or when the window lost the focus meanwhile. Esc while
+    you hold it: as if nothing was said.
   - It is recognized in this browser by [tinyasr](https://github.com/dkaraush/tinyasr)
     (Apache-2.0): no sound leaves it, and none is kept. The IDE's server downloads the
     recognizer and a model per language once (about 35 MB, *download*) from its GitHub
@@ -947,7 +951,7 @@ java-web-ide/
 │   └── indexer/          tokenizer.js, parser.js, index.js (ProjectIndex)
 ├── public/
 │   ├── index.html, css/app.css
-│   └── js/  main, editors, tree, panels, dialogs, git, ai, voice (its microphone: mic-worklet; recognizing: asr-worker, asr-core; into the input: dictation), mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, contexts (what actions act on), menu-actions (the context menus), log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
+│   └── js/  main, editors, tree, panels, dialogs, git, ai, voice (its microphone: mic-worklet; recognizing: asr-worker, asr-core; into the input: dictation; held: hold), mr, build, maven-panel, gradle-panel, test-finder, run, debug, debug-expr, contexts (what actions act on), menu-actions (the context menus), log-find, rightbar, markdown (AI answers), markdown-view and md-doc (the preview of .md files), intel, lsp-client, languages, api, util
 ├── debugger/IdeDebugger.java  the debug adapter: JDI, JSON lines (runs from source)
 ├── atf-workspace/        the IDE as a workspace of atf-web (README.md there)
 ├── samples/demo-services/  order-service (Java/Maven) + inventory-service (Groovy/Gradle)
